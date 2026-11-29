@@ -256,3 +256,35 @@ interface Settings {
 - `System.ServiceStatus(ctx)` / `System.TunStatus(ctx)` / `System.InstallService(ctx)` / `System.UninstallService(ctx)` / `System.RepairService(ctx)` / `System.SetTun(ctx, on)`：采用 Clash Verge Rev 风格的一次性 UAC（`ShellExecuteExW("runas")`）安装 `FerryCore` 服务，并以 ProgramData 管理员保护目录 + 二进制 SHA-256 + 256 位随机密钥 + 用户 SID/PID 双向管道校验替代强制 SPKI；桌面端公布 `system.service`、`system.tun`。
 - `System.TestInbound(ctx)`、`System.OpenConfigDir(ctx)`、`System.OpenLogDir(ctx)` 与 `Window.SetLightweight(ctx, on)`：本地入站探测、目录打开与轻量模式；能力名 `system.tools`、`settings.automation`。
 - `Update.GetState(ctx)`、`System.CheckUpdate(ctx, channel)`、`System.ApplyUpdate(ctx)` 与 `update:state` 事件：封装 ed25519 验签与原子暂存；未配置生产公钥/地址时返回未配置提示，仅配置生产源时公布 `update.online`。
+
+## 9. 2026-11-28 v0.3.0 与 v0.4.0 接口扩展
+
+### 9.1 v0.3.0（自定义规则集、分流 DNS、连接命中溯源与懒人预设）
+- `RuleSets.Presets(ctx)` / `RuleSets.Save(ctx, rs)` / `RuleSets.Remove(ctx, id)`：管理自定义远程 HTTPS `.srs` 规则集（`ruleset:<id>`），支持按条目独立配置自动刷新间隔与社区预设。
+- `Settings.dns.servers` / `Settings.dns.rules`：支持自定义/内网 DNS 服务器与域名/规则集分流 DNS 规则。
+- `Rules.DefaultLazyPreset(ctx)` / `Rules.ApplyLazyPreset(ctx, opts)` 与 `AppGroups.AddApp(ctx, groupId, app)`：一键应用懒人分流预设、从实时连接快速追加应用到分组。
+- `Connection.network` / `Connection.ruleId` / `Connection.ruleDetail` / `Connection.inbound`：提供实时连接规则命中溯源与入站来源标识；概览页「本次会话下载」仅统计经代理出站的流量。
+
+### 9.2 v0.4.0（链式代理、多入站端口、TUN 自愈、网络场景与跨机加密备份）
+- **出站链式代理（`nodes.detour`）**：
+  - `Node` 新增可选字段 `detour?: string`、`detourName?: string`。
+  - `Nodes.SetDetour(ctx, nodeId, detourId string) error`：设置或清除节点前置中转代理（节点 ID 或策略组 ID），严格禁止指向 `direct`/`block`/自身，后端执行有向图环检测（含节点→策略组→节点间接环）与最大 4 跳校验，并在运行中原子热重建内核。
+  - Clash YAML（`dialer-proxy`）与 sing-box JSON（`detour`，含 WireGuard endpoint）导入导出均支持双向映射；目标缺失或成环时记录清晰跳过原因而不静默丢弃。
+- **多入站端口绑定（`inbounds.extra`）**：
+  - `Settings` 新增 `extraInbounds: PortBinding[]`（上限 16 条，字段 `id, name, port, allowLan, target, enabled`，端口 `1024–65535`，禁止与主 `mixedPort` 或其他已启用绑定重复）。
+  - 编译为独立 `mixed` inbound（tag `in-bind-<id>`），并在 `hijack-dns` 之后、常规分流规则之前插入 `inbound -> outbound` 规则；`CompiledRuleMeta` 与连接溯源同步展示来源入站与规则名。
+- **TUN 复杂网络自愈与排除预设（`tun.selfheal`）**：
+  - `System.DetectVirtualAdapters(ctx) ([]VirtualAdapter, error)`：纯 Go 零 CGO 只读枚举 Windows 活跃虚拟网卡（WSL / Hyper-V / Docker / Tailscale / ZeroTier 等）实际 CIDR，供设置页勾选加入 `tun.excludes`。
+  - `System.TunExcludePresets(ctx) ([]ExcludePreset, error)`：返回局域网与保留网段、Docker Desktop 等分类预设。
+  - 后台基于 `WM_POWERBROADCAST`（休眠唤醒）与 `NotifyIpInterfaceChange`/`NotifyRouteChange2`（网卡/路由变更）执行 2.5s 防抖 + 15s 冷却 + 连续 3 次失败 5 分钟退避的受控 TUN 恢复，并在遥测日志记录触发原因与恢复耗时。
+- **按网络环境自动切换场景（`scenes.auto`）**：
+  - `Settings` 新增 `autoSceneEnabled: boolean` 与 `scenes: NetworkScene[]`（按顺序匹配 Wi-Fi SSID / 活跃默认路由子网 CIDR / 默认网关，支持默认兜底场景，可覆盖 `proxyMode`、`primaryOutbound`、`toggleRuleSetIds`、`enableIntranetDns`）。
+  - Wails 服务 `ferry/internal/app.Scenes`：`Status()`、`SetPaused(paused)`、`EvaluateNow()`、`CurrentNetwork()`；事件 `scene:status` 推送当前命中场景、网络指纹、暂停态与手动覆盖保护态。
+  - 用户手动修改模式/节点/系统代理/TUN 后自动锁定当前网络指纹为手动覆盖，直至网络指纹实质变更。
+- **跨机可移植加密备份（`backup.portable`）**：
+  - `System.InspectBackup(ctx, path) (BackupInfo, error)`：自动识别 `dpapi`（旧本机格式）与 `portable`（`ferry-portable-v1`）。
+  - `System.ExportPortableBackup(ctx, path, passphrase string) error`：使用 Argon2id（`t=3, m=64 MiB, p=4, keyLen=32`）+ AES-256-GCM（随机 16B salt + 12B nonce + 元信息 AAD），口令 >= 8 位，不落盘不打印并清零密钥切片。
+  - `System.RestorePortableBackup(ctx, path, passphrase string) error`：自动兼容 DPAPI 与口令加密格式，解密并经 `RunSpec` 与 schema 全量校验后留存恢复前 DPAPI 快照并原子写入。
+- **导入节点流量用量自动检测与离线切节点**：
+  - `Subscription` 新增可选字段 `remainingBytes?: number`；除解析 HTTP `subscription-userinfo` 响应头（兼容大小写与浮点/科学计数法）外，对粘贴/文件/二维码/URL 导入的文本注释（`# subscription-userinfo:`、`STATUS=...`）及节点名称（如 `已用流量：... / 总量：...`、`剩余流量：...`、`套餐到期：...`）自动提取已用流量、总流量、剩余流量与到期时间，并在列表读取时为既有导入记录自动补全。
+  - `Core.SelectNode(ctx, groupId, nodeId)` 支持在内核未启动时预先切换并持久化选中节点（`state.dat` `selected` 字段向后兼容），内核启动后自动应用至对应策略组。

@@ -9,12 +9,20 @@ import type { SettingsValue } from './types';
 export function cloneSettings(value: SettingsValue): SettingsValue {
   return {
     ...value,
+    extraInbounds: (value.extraInbounds ?? []).map((b) => ({ ...b })),
     tun: { ...value.tun, excludes: [...value.tun.excludes] },
     dns: {
       ...value.dns,
       servers: (value.dns.servers ?? []).map((srv) => ({ ...srv })),
       rules: (value.dns.rules ?? []).map((rule) => ({ ...rule, domains: [...rule.domains] })),
     },
+    scenes: (value.scenes ?? []).map((sc) => ({
+      ...sc,
+      ssids: [...(sc.ssids ?? [])],
+      subnets: [...(sc.subnets ?? [])],
+      gateways: [...(sc.gateways ?? [])],
+      toggleRuleSetIds: [...(sc.toggleRuleSetIds ?? [])],
+    })),
   };
 }
 
@@ -27,6 +35,7 @@ export function createDefaultSettings(): SettingsValue {
     theme: 'system',
     mixedPort: 7890,
     allowLan: false,
+    extraInbounds: [],
     sysProxyOnStart: false,
     tun: {
       stack: 'mixed',
@@ -42,6 +51,8 @@ export function createDefaultSettings(): SettingsValue {
       servers: [],
       rules: [],
     },
+    autoSceneEnabled: false,
+    scenes: [],
     ruleSetAutoUpdate: false,
     ruleSetUpdateHours: 24,
     subscriptionUA: 'clash.meta',

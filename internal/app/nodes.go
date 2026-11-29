@@ -6,6 +6,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"ferry/internal/spec"
 )
 
 type Node struct {
@@ -16,6 +18,8 @@ type Node struct {
 	Type          string `json:"type"`
 	Server        string `json:"server"`
 	Port          uint16 `json:"port"`
+	Detour        string `json:"detour,omitempty"`
+	DetourName    string `json:"detourName,omitempty"`
 	LatencyMs     int    `json:"latencyMs"`
 	LatencyStatus string `json:"latencyStatus"`
 	Selected      bool   `json:"selected"`
@@ -51,31 +55,56 @@ func (n *Nodes) List(context.Context) (NodeList, error) {
 	if len(list.Groups) == 0 && len(n.session.config.Nodes) > 0 {
 		list.Groups = n.defaultGroup()
 	}
+	targetNames := n.detourLabelMap()
 	for _, node := range n.session.config.Nodes {
-		var display struct {
-			Type   string `json:"type"`
-			Server string `json:"server"`
-			Port   uint16 `json:"server_port"`
-		}
-		if json.Unmarshal(node.Outbound, &display) != nil {
-			return NodeList{}, errors.New("节点数据无效")
-		}
-		v := Node{ID: node.ID, Tag: node.Tag, Name: node.Tag, Type: display.Type, Server: display.Server, Port: display.Port, LatencyMs: -1, LatencyStatus: "idle", Favorite: n.session.favorites[node.ID]}
-		n.session.inspection.mu.Lock()
-		if measured, ok := n.session.inspection.latencies[node.ID]; ok {
-			v.LatencyMs, v.LatencyStatus = measured.Milliseconds, measured.Status
-		}
-		n.session.inspection.mu.Unlock()
-		for _, group := range list.Groups {
-			if slices.Contains(group.Members, node.ID) {
-				v.GroupID = group.ID
-				v.Selected = group.Selected == node.ID
-				break
-			}
+		v, err := n.buildNodeView(node, list.Groups, targetNames)
+		if err != nil {
+			return NodeList{}, err
 		}
 		list.Nodes = append(list.Nodes, v)
 	}
 	return list, nil
+}
+
+func (n *Nodes) detourLabelMap() map[string]string {
+	labels := make(map[string]string, len(n.session.config.Nodes)+len(n.session.config.Groups))
+	for _, node := range n.session.config.Nodes {
+		labels[node.ID] = node.Tag
+	}
+	for _, g := range n.session.config.Groups {
+		labels[g.ID] = g.Name
+	}
+	return labels
+}
+
+func (n *Nodes) buildNodeView(node spec.Node, groups []Group, targetNames map[string]string) (Node, error) {
+	var display struct {
+		Type   string `json:"type"`
+		Server string `json:"server"`
+		Port   uint16 `json:"server_port"`
+	}
+	if json.Unmarshal(node.Outbound, &display) != nil {
+		return Node{}, errors.New("节点数据无效")
+	}
+	detour, _ := node.EffectiveDetour()
+	v := Node{
+		ID: node.ID, Tag: node.Tag, Name: node.Tag, Type: display.Type,
+		Server: display.Server, Port: display.Port, Detour: detour, DetourName: targetNames[detour],
+		LatencyMs: -1, LatencyStatus: "idle", Favorite: n.session.favorites[node.ID],
+	}
+	n.session.inspection.mu.Lock()
+	if measured, ok := n.session.inspection.latencies[node.ID]; ok {
+		v.LatencyMs, v.LatencyStatus = measured.Milliseconds, measured.Status
+	}
+	n.session.inspection.mu.Unlock()
+	for _, group := range groups {
+		if slices.Contains(group.Members, node.ID) {
+			v.GroupID = group.ID
+			v.Selected = group.Selected == node.ID
+			break
+		}
+	}
+	return v, nil
 }
 
 func (n *Nodes) defaultGroup() []Group {

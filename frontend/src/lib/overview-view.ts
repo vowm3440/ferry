@@ -39,11 +39,12 @@ function autoText(sub: Subscription): string {
 }
 
 function toRow(sub: Subscription, now: number): UsageRow {
-  const usage = usageView(sub.usedBytes, sub.totalBytes);
+  const usage = usageView(sub.usedBytes, sub.totalBytes, sub.remainingBytes ?? 0);
   const expiry = expiryView(sub.expiresAt, now);
   let usageText = MISSING;
   if (usage.hasTotal) usageText = `${usage.usedText} / ${usage.totalText}`;
-  else if (!usage.empty) usageText = t(`已用 ${usage.usedText}`, `Used ${usage.usedText}`);
+  else if (usage.usedText !== MISSING) usageText = t(`已用 ${usage.usedText}`, `Used ${usage.usedText}`);
+  else if (usage.remainingText !== '') usageText = t(`剩余 ${usage.remainingText}`, `Left ${usage.remainingText}`);
   return {
     id: sub.id,
     name: sub.name,

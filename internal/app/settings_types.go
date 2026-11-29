@@ -9,6 +9,7 @@ type TunSettings struct {
 	MTU         uint32   `json:"mtu"`
 	FakeIP      bool     `json:"fakeIp"`
 }
+
 type DNSSettings struct {
 	Remote   string           `json:"remote"`
 	Direct   string           `json:"direct"`
@@ -16,22 +17,40 @@ type DNSSettings struct {
 	Servers  []spec.DNSServer `json:"servers,omitempty"`
 	Rules    []spec.DNSRule   `json:"rules,omitempty"`
 }
+
+type NetworkScene struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Enabled           bool     `json:"enabled"`
+	IsDefault         bool     `json:"isDefault,omitempty"`
+	SSIDs             []string `json:"ssids"`
+	Subnets           []string `json:"subnets"`
+	Gateways          []string `json:"gateways"`
+	ProxyMode         string   `json:"proxyMode,omitempty"`
+	PrimaryOutbound   string   `json:"primaryOutbound,omitempty"`
+	ToggleRuleSetIDs  []string `json:"toggleRuleSetIds,omitempty"`
+	EnableIntranetDNS *bool    `json:"enableIntranetDns,omitempty"`
+}
+
 type SettingsValue struct {
-	AutoStart               bool        `json:"autoStart"`
-	StartMinimized          bool        `json:"startMinimized"`
-	Lightweight             bool        `json:"lightweight"`
-	Language                string      `json:"language"`
-	Theme                   string      `json:"theme"`
-	MixedPort               int         `json:"mixedPort"`
-	AllowLAN                bool        `json:"allowLan"`
-	SysProxyOnStart         bool        `json:"sysProxyOnStart"`
-	Tun                     TunSettings `json:"tun"`
-	DNS                     DNSSettings `json:"dns"`
-	RuleSetAutoUpdate       bool        `json:"ruleSetAutoUpdate"`
-	RuleSetUpdateHours      int         `json:"ruleSetUpdateHours,omitempty"`
-	SubscriptionUA          string      `json:"subscriptionUA"`
-	SubscriptionUpdateHours int         `json:"subscriptionUpdateHours"`
-	LogLevel                string      `json:"logLevel"`
-	UpdateChannel           string      `json:"updateChannel"`
-	ClashAPIMode            string      `json:"clashApiMode"`
+	AutoStart               bool               `json:"autoStart"`
+	StartMinimized          bool               `json:"startMinimized"`
+	Lightweight             bool               `json:"lightweight"`
+	Language                string             `json:"language"`
+	Theme                   string             `json:"theme"`
+	MixedPort               int                `json:"mixedPort"`
+	AllowLAN                bool               `json:"allowLan"`
+	ExtraInbounds           []spec.PortBinding `json:"extraInbounds,omitempty"`
+	SysProxyOnStart         bool               `json:"sysProxyOnStart"`
+	Tun                     TunSettings        `json:"tun"`
+	DNS                     DNSSettings        `json:"dns"`
+	AutoSceneEnabled        bool               `json:"autoSceneEnabled,omitempty"`
+	Scenes                  []NetworkScene     `json:"scenes,omitempty"`
+	RuleSetAutoUpdate       bool               `json:"ruleSetAutoUpdate"`
+	RuleSetUpdateHours      int                `json:"ruleSetUpdateHours,omitempty"`
+	SubscriptionUA          string             `json:"subscriptionUA"`
+	SubscriptionUpdateHours int                `json:"subscriptionUpdateHours"`
+	LogLevel                string             `json:"logLevel"`
+	UpdateChannel           string             `json:"updateChannel"`
+	ClashAPIMode            string             `json:"clashApiMode"`
 }

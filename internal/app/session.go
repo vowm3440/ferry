@@ -49,6 +49,8 @@ type Session struct {
 	updater          updateRuntime
 	lastRuleSetSync  int64
 	customSetSync    map[string]int64
+	tunHealer        *tunHealer
+	sceneRT          *sceneRuntime
 }
 
 func NewSession(remote Remote) *Session {

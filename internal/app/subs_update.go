@@ -38,18 +38,15 @@ func (s *Subs) Update(ctx context.Context, id string) (err error) {
 	if err != nil {
 		return err
 	}
-	if len(parsed.Skipped) > 0 {
-		return errors.New("订阅包含不支持或无效的节点，已保留上次可用配置；请检查订阅内容")
-	}
 	s.progress(id, "apply", "")
-	if err = s.applyUpdate(ctx, id, revision, parsed, headers); err != nil {
+	if err = s.applyUpdate(ctx, id, revision, string(body), parsed, headers); err != nil {
 		return err
 	}
 	s.progress(id, "done", "")
 	return nil
 }
 
-func (s *Subs) applyUpdate(ctx context.Context, id string, revision uint64, parsed convert.Result, headers http.Header) error {
+func (s *Subs) applyUpdate(ctx context.Context, id string, revision uint64, rawBody string, parsed convert.Result, headers http.Header) error {
 	s.session.mu.Lock()
 	defer s.session.mu.Unlock()
 	if revision != s.session.revision {
@@ -74,8 +71,10 @@ func (s *Subs) applyUpdate(ctx context.Context, id string, revision uint64, pars
 	}
 	ua := effectiveSubUA(sub.CustomUA, next.Settings.SubscriptionUA)
 	view := subscriptionMetadata(headers, sub.URL, ua, sub.View.AutoUpdate, sub.View.IntervalHours)
-	view.ID, view.Name, view.NodeCount = id, sub.View.Name, len(fresh)
-	view.GroupCount = len(groupIDs)
+	applyDetectedUsage(&view, rawBody, parsed.Nodes)
+	view.ID, view.Name, view.NodeCount, view.GroupCount = id, sub.View.Name, len(fresh), len(groupIDs)
+	view.Warnings = mergeSubWarnings(view.Warnings, parsed.Warnings)
+	view.Skipped = skipped
 	view.LastUpdatedAt, view.Status = time.Now().UnixMilli(), "ok"
 	next.Subs[i] = savedSubscription{View: view, NodeIDs: nodeIDs(fresh), GroupIDs: groupIDs, URL: sub.URL, CustomUA: sub.CustomUA}
 	for _, removed := range sub.NodeIDs {

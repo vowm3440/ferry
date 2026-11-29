@@ -1,4 +1,4 @@
-param([string]$Version = '0.3.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$DevTools)
+param([string]$Version = '0.4.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$DevTools)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw "Invalid build version: $Version" }
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -45,6 +45,9 @@ try {
     $guiLdflags = "-s -w -H windowsgui -X ferry/internal/release.Version=$Version"
     $coreOut = Join-Path $resolvedBin 'ferry-core.exe'
     $guiOut = Join-Path $resolvedBin 'Ferry.exe'
+    $sysoOut = Join-Path $projectRoot 'cmd\ferry\ferry_windows_amd64.syso'
+    & go run ./scripts/gen-syso.go -ico (Join-Path $projectRoot 'build\ferry.ico') -manifest (Join-Path $projectRoot 'build\Ferry.exe.manifest') -version $Version -out $sysoOut
+    if ($LASTEXITCODE -ne 0) { throw 'Windows resource (.syso) generation failed.' }
     Step-AsideIfLocked $coreOut
     & go build -trimpath -tags 'with_gvisor,with_quic,with_utls,with_clash_api,with_wireguard' -ldflags $coreLdflags -o $coreOut ./cmd/ferry-core
     if ($LASTEXITCODE -ne 0) { throw 'Core build failed.' }

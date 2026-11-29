@@ -21,6 +21,7 @@
   import GeneralRows from './settings/GeneralRows.svelte';
   import NetworkRows from './settings/NetworkRows.svelte';
   import SaveBar from './settings/SaveBar.svelte';
+  import ScenesRows from './settings/ScenesRows.svelte';
   import SettingSection from './settings/SettingSection.svelte';
   import SubsRows from './settings/SubsRows.svelte';
   import TunRows from './settings/TunRows.svelte';
@@ -36,6 +37,7 @@
     { id: 'set-dns', label: 'DNS' },
     { id: 'set-core', label: tr('内核', 'Core') },
     { id: 'set-tun', label: tr('TUN 与服务', 'TUN & Service') },
+    { id: 'set-scenes', label: tr('网络场景', 'Network Scenes') },
     { id: 'set-subs', label: tr('订阅与规则集', 'Subs & Rule Sets') },
     { id: 'set-backup', label: tr('备份与诊断', 'Backup & Diagnostics') },
     { id: 'set-dev', label: tr('开发配置', 'Dev Config') },
@@ -47,6 +49,7 @@
     'set-dns',
     'set-core',
     'set-tun',
+    'set-scenes',
     'set-subs',
     'set-backup',
     'set-dev',
@@ -249,6 +252,9 @@
         </SettingSection>
         <SettingSection id="set-tun" title={tr('TUN 与服务', 'TUN & Service')}>
           <TunRows {value} disabled={settings.saving} onChange={setDraft} />
+        </SettingSection>
+        <SettingSection id="set-scenes" title={tr('网络场景', 'Network Scenes')}>
+          <ScenesRows {value} disabled={settings.saving} onChange={setDraft} />
         </SettingSection>
         <SettingSection id="set-subs" title={tr('订阅与规则集', 'Subs & Rule Sets')}>
           <SubsRows {value} {uaError} disabled={settings.saving} onChange={setDraft} />

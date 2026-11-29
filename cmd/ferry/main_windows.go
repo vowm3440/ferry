@@ -26,10 +26,17 @@ type launchOptions struct {
 	afterServiceInstall bool
 	autoStartCore       bool
 	restoreSysProxy     bool
+	quitRunning         bool
 }
 
 func main() {
 	opts := parseLaunchOptions(os.Args[1:])
+	if opts.quitRunning {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = instance.ForwardQuit(ctx)
+		return
+	}
 	lock, err := acquireInstanceLock(opts.afterServiceInstall)
 	if err != nil {
 		if handleRunningInstance(err, opts.deepLink) {
@@ -91,7 +98,7 @@ func runDesktop(session *app.Session, router *ipc.Router, lock *instance.Lock, e
 			application.NewService(session.Connections()), application.NewService(session.Logs()),
 			application.NewService(session.Rules()), application.NewService(session.AppGroups()),
 			application.NewService(session.RuleSets()), application.NewService(session.Window()),
-			application.NewService(session.Update()),
+			application.NewService(session.Update()), application.NewService(session.Scenes()),
 		},
 		Assets:     application.AssetOptions{Handler: application.AssetFileServerFS(ui.Assets())},
 		Windows:    devToolsOptions(),
@@ -99,14 +106,16 @@ func runDesktop(session *app.Session, router *ipc.Router, lock *instance.Lock, e
 	})
 	session.SetEmitter(func(name string, value any) { desktop.Event.Emit(name, value) })
 	go session.RunBackground(ctx)
+	go session.RunNetworkAutomation(ctx)
 	cfg, _ := settings.Get(ctx)
 	startMinimized := cfg.StartMinimized && !opts.afterServiceInstall
 	winCtrl := newDesktopWindowController(desktop, startMinimized, cfg.Lightweight)
 	session.SetLightweightHook(func(on bool) error { winCtrl.SetLightweight(on); return nil })
-	session.SetUpdateInstaller(nil, func() { winCtrl.MarkQuitting(); desktop.Quit() })
+	requestQuit := func() { winCtrl.MarkQuitting(); shutdownAll(); desktop.Quit() }
+	session.SetUpdateInstaller(nil, requestQuit)
 	session.SetServiceRestarter(makeServiceRestarter(executable, winCtrl, shutdownAll, lock.Close, desktop.Quit))
 	setupTray(desktop, winCtrl, session, cfg.Language)
-	startDeepLinkListener(ctx, desktop, winCtrl, opts.deepLink)
+	startDeepLinkListener(ctx, desktop, winCtrl, requestQuit, opts.deepLink)
 	if opts.afterServiceInstall && opts.autoStartCore {
 		go autoStartPostServiceInstall(ctx, desktop, core, session, opts.restoreSysProxy)
 	}
@@ -219,6 +228,8 @@ func parseLaunchOptions(args []string) launchOptions {
 			opts.autoStartCore = true
 		case trimmed == "--restore-sysproxy":
 			opts.restoreSysProxy = true
+		case trimmed == "--quit":
+			opts.quitRunning = true
 		case opts.deepLink == "" && (strings.HasPrefix(lower, "ferry://") || strings.HasPrefix(lower, "clash://") || strings.HasPrefix(lower, "sing-box://")):
 			opts.deepLink = trimmed
 		}
@@ -226,8 +237,14 @@ func parseLaunchOptions(args []string) launchOptions {
 	return opts
 }
 
-func startDeepLinkListener(ctx context.Context, desktop *application.App, winCtrl *windowController, initial string) {
+func startDeepLinkListener(ctx context.Context, desktop *application.App, winCtrl *windowController, requestQuit func(), initial string) {
 	deliver := func(raw string) {
+		if raw == instance.QuitToken {
+			if requestQuit != nil {
+				requestQuit()
+			}
+			return
+		}
 		if raw == instance.ActivateToken {
 			winCtrl.Show()
 			return

@@ -38,7 +38,7 @@ func parseDocument(text string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	result, names, groups, err := documentNodes(items, kind)
+	result, names, groups, pending, err := documentNodes(items, kind)
 	if err != nil {
 		return Result{}, err
 	}
@@ -51,18 +51,21 @@ func parseDocument(text string) (Result, error) {
 			}
 		}
 	}
-	result.Groups, err = convertGroups(groups, kind, names)
+	var groupSkipped []Skipped
+	result.Groups, groupSkipped, err = convertGroups(groups, kind, names)
 	if err != nil {
 		return Result{}, err
 	}
-	result.Skipped = append(result.Skipped, documentWarnings(document)...)
+	result.Skipped = append(result.Skipped, groupSkipped...)
+	resolveDocumentDetours(&result, pending, names)
+	result.Warnings = append(result.Warnings, documentWarnings(document)...)
 	return result, nil
 }
 
-func documentWarnings(document map[string]any) []Skipped {
+func documentWarnings(document map[string]any) []string {
 	for _, key := range []string{"rules", "route", "inbounds", "rule-providers"} {
 		if _, exists := document[key]; exists {
-			return []Skipped{{Reason: "此处仅导入节点和分组，文档中的规则或入站设置未应用"}}
+			return []string{"此处仅导入节点和分组，文档中的规则或入站设置未应用"}
 		}
 	}
 	return nil
@@ -81,54 +84,77 @@ func boundedYAML(node *yaml.Node, depth int, count *int) bool {
 	return true
 }
 
-func documentNodes(items []any, kind string) (Result, map[string]string, []any, error) {
+func documentNodes(items []any, kind string) (Result, map[string]string, []any, []pendingDetour, error) {
 	result := Result{Nodes: []spec.Node{}, Groups: []spec.Group{}, Skipped: []Skipped{}}
-	names := map[string]string{"DIRECT": "__direct"}
+	names := map[string]string{"DIRECT": "__direct", "REJECT": "__block", "REJECT-DROP": "__block", "PASS": "__direct"}
 	seen := map[string]bool{}
 	groups := []any{}
+	pending := []pendingDetour{}
 	for index, item := range items {
 		raw, ok := item.(map[string]any)
 		if !ok {
-			return result, nil, nil, errors.New("节点条目格式无效")
+			return result, nil, nil, nil, errors.New("节点条目格式无效")
 		}
 		if kind == "singbox" && (raw["type"] == "selector" || raw["type"] == "urltest") {
 			groups = append(groups, raw)
 			continue
 		}
-		if kind == "singbox" && raw["type"] == "direct" {
-			for key := range raw {
-				if key != "type" && key != "tag" {
-					return result, nil, nil, errors.New("直连出站含无法保留的参数，导入已取消")
-				}
+		if kind == "singbox" && (raw["type"] == "direct" || raw["type"] == "block") {
+			if err := recordBuiltinOutbound(raw, names); err != nil {
+				return result, nil, nil, nil, err
 			}
-			name, _ := raw["tag"].(string)
-			names[name] = "__direct"
 			continue
 		}
-		draft, reason := documentDraft(raw, kind)
-		var node spec.Node
-		if reason == "" {
-			node, reason = finish(draft)
-		}
+		node, name, detour, reason := parseDocumentNode(raw, kind)
 		if reason != "" {
 			result.Skipped = append(result.Skipped, Skipped{Line: index + 1, Reason: reason})
 			continue
 		}
-		name := draft.name
-		if name == "" {
-			name = node.Tag
-		}
 		if previous, exists := names[name]; exists && previous != node.ID {
-			return result, nil, nil, errors.New("订阅含重复或保留的节点名称")
+			return result, nil, nil, nil, errors.New("订阅含重复或保留的节点名称")
 		}
 		names[name] = node.ID
 		if seen[node.ID] {
 			continue
 		}
 		seen[node.ID] = true
+		if detour != "" {
+			pending = append(pending, pendingDetour{nodeID: node.ID, targetName: detour, line: index + 1})
+		}
 		result.Nodes = append(result.Nodes, node)
 	}
-	return result, names, groups, nil
+	return result, names, groups, pending, nil
+}
+
+func recordBuiltinOutbound(raw map[string]any, names map[string]string) error {
+	for key := range raw {
+		if key != "type" && key != "tag" {
+			return errors.New("直连出站含无法保留的参数，导入已取消")
+		}
+	}
+	name, _ := raw["tag"].(string)
+	if raw["type"] == "block" {
+		names[name] = "__block"
+	} else {
+		names[name] = "__direct"
+	}
+	return nil
+}
+
+func parseDocumentNode(raw map[string]any, kind string) (spec.Node, string, string, string) {
+	d, reason := documentDraft(raw, kind)
+	if reason != "" {
+		return spec.Node{}, "", "", reason
+	}
+	node, reason := finish(d)
+	if reason != "" {
+		return spec.Node{}, "", "", reason
+	}
+	name := d.name
+	if name == "" {
+		name = node.Tag
+	}
+	return node, name, d.detour, ""
 }
 
 func documentItems(document map[string]any) ([]any, string, error) {
@@ -178,12 +204,21 @@ func documentDraft(raw map[string]any, kind string) (draft, string) {
 		nameKey = "remarks"
 		outbound["type"] = "shadowsocks"
 	}
+	var detour string
 	for key, value := range raw {
 		if key == nameKey || (kind == "sip008" && key == "id") {
+			continue
+		}
+		if kind == "singbox" && key == "detour" {
+			parsed, reason := parseDetourField(value)
+			if reason != "" {
+				return draft{}, reason
+			}
+			detour = parsed
 			continue
 		}
 		outbound[key] = value
 	}
 	name, _ := raw[nameKey].(string)
-	return draft{name: name, outbound: outbound}, ""
+	return draft{name: name, detour: detour, outbound: outbound}, ""
 }

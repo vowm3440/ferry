@@ -123,6 +123,9 @@ func validateGroup(group Group) error {
 			return errors.New("测速间隔必须在 1 分钟到 24 小时之间")
 		}
 	}
+	if group.Tolerance > 60000 {
+		return errors.New("分组测速容差无效")
+	}
 	return nil
 }
 

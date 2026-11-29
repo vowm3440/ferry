@@ -192,7 +192,7 @@ func buildPresetDNS(base spec.DNS, opts LazyPresetOptions) spec.DNS {
 	dns.Servers = slices.Clone(base.Servers)
 	intranetTarget := "direct"
 	if addr := strings.TrimSpace(opts.IntranetDNS); addr != "" {
-		srv := spec.DNSServer{ID: "corp-intranet", Name: "公司内网 DNS", Address: addr, Detour: "direct"}
+		srv := spec.DNSServer{ID: "corp-intranet", Name: "公司内网 DNS", Address: addr, Detour: "direct", IsIntranet: true}
 		dns.Servers = upsertDNSServer(dns.Servers, srv)
 		intranetTarget = srv.ID
 	}

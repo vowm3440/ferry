@@ -16,6 +16,8 @@ const (
 	MaxCustomRuleSets   = 64
 	MaxDNSServers       = 32
 	MaxDNSRules         = 128
+	MaxDetourHops       = 4
+	MaxExtraInbounds    = 16
 )
 
 type RunSpec struct {
@@ -41,16 +43,18 @@ type RuleSet struct {
 type Node struct {
 	ID       string          `json:"id"`
 	Tag      string          `json:"tag"`
+	Detour   string          `json:"detour,omitempty"`
 	Outbound json.RawMessage `json:"outbound"`
 }
 
 type Group struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Type     string   `json:"type"`
-	Members  []string `json:"members"`
-	TestURL  string   `json:"testUrl"`
-	Interval string   `json:"interval"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Type      string   `json:"type"`
+	Members   []string `json:"members"`
+	TestURL   string   `json:"testUrl"`
+	Interval  string   `json:"interval"`
+	Tolerance uint16   `json:"tolerance,omitempty"`
 }
 
 type Rule struct {
@@ -74,10 +78,11 @@ type AppGroup struct {
 }
 
 type DNSServer struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Address string `json:"address"`
-	Detour  string `json:"detour,omitempty"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Address    string `json:"address"`
+	Detour     string `json:"detour,omitempty"`
+	IsIntranet bool   `json:"isIntranet,omitempty"`
 }
 
 type DNSRule struct {
@@ -97,10 +102,20 @@ type DNS struct {
 	Rules    []DNSRule   `json:"rules,omitempty"`
 }
 
+type PortBinding struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Port     uint16 `json:"port"`
+	AllowLAN bool   `json:"allowLan"`
+	Target   string `json:"target"`
+	Enabled  bool   `json:"enabled"`
+}
+
 type Inbound struct {
-	MixedPort uint16 `json:"mixedPort"`
-	AllowLAN  bool   `json:"allowLan"`
-	Tun       Tun    `json:"tun"`
+	MixedPort     uint16        `json:"mixedPort"`
+	AllowLAN      bool          `json:"allowLan"`
+	Tun           Tun           `json:"tun"`
+	ExtraInbounds []PortBinding `json:"extraInbounds,omitempty"`
 }
 
 type Tun struct {

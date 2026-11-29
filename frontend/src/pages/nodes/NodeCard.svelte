@@ -18,9 +18,10 @@
     /** 切换结束后兑现（无论成功与否），用来在按钮消失时安置键盘焦点。 */
     onSelect: (member: MemberView) => Promise<void>;
     onFavorite: (member: MemberView, next: boolean) => void;
+    onDetour?: (member: MemberView) => void;
   }
 
-  let { member, groupId, manual, selectable, onSelect, onFavorite }: Props = $props();
+  let { member, groupId, manual, selectable, onSelect, onFavorite, onDetour }: Props = $props();
 
   const isNode = $derived(member.kind === 'node');
   const busy = $derived(nodes.isSwitching(groupId, member.id));
@@ -56,6 +57,17 @@
       {#if member.selected}
         <span class="pill proxy"><Icon name="check" size={11} />{tr('当前', 'Active')}</span>
       {/if}
+      {#if member.detour !== ''}
+        <button
+          type="button"
+          class="pill chain"
+          disabled={onDetour === undefined}
+          title={tr(`点击修改前置代理：${member.detourName || member.detour}`, `Click to change pre-proxy: ${member.detourName || member.detour}`)}
+          onclick={() => onDetour?.(member)}
+        >
+          <Icon name="link" size={11} />{tr(`经由: ${member.detourName || member.detour}`, `Via: ${member.detourName || member.detour}`)}
+        </button>
+      {/if}
     </div>
     <div class="desc">
       {member.protocol}{#if member.address !== ''}<span class="sep">·</span><span class="mono selectable"
@@ -68,6 +80,18 @@
     <div class="tail">
       {#if isNode}
         <span class="lat {latency.level}" class:busy={latency.busy}>{latency.text}</span>
+        {#if onDetour !== undefined}
+          <button
+            type="button"
+            class="btn sm chain-btn"
+            class:chain-on={member.detour !== ''}
+            aria-label={tr('设置前置代理 ' + member.name, 'Set pre-proxy for ' + member.name)}
+            title={tr('设置前置中转代理（链式代理）', 'Set upstream pre-proxy (chain)')}
+            onclick={() => onDetour(member)}
+          >
+            <Icon name="link" size={13} /><span>{member.detour !== '' ? tr('链式', 'Chain') : tr('前置', 'Detour')}</span>
+          </button>
+        {/if}
         {#if caps.has(CAP_SHARE)}
           <button
             type="button"
@@ -192,6 +216,33 @@
 
   .star.on {
     color: var(--warn);
+  }
+
+  .chain-btn {
+    flex: none;
+    gap: 4px;
+    padding: 3px 8px;
+    font-size: 12px;
+  }
+
+  .chain-on {
+    color: var(--accent);
+    border-color: var(--accent-ring);
+    background: var(--accent-soft);
+  }
+
+  .pill.chain {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 0;
+    cursor: pointer;
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .pill.chain:disabled {
+    cursor: default;
   }
 
   .mini :global(svg.i) {

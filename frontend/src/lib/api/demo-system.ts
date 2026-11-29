@@ -3,32 +3,33 @@
  * 系统代理只是内存里的一个开关，不会改动本机的任何设置。
  */
 
-import type { SystemApi } from './backend';
+import type { ScenesApi, SystemApi } from './backend';
 import { rejected, unsupported, type DemoWorld } from './demo-world';
 import {
   CAP_APP_GROUPS,
   CAP_CONNECTIONS,
+  CAP_EXTRA_INBOUNDS,
   CAP_LATENCY,
   CAP_LOGS,
+  CAP_NODE_DETOUR,
   CAP_NODE_GROUPS,
   CAP_RULES,
   CAP_RULE_SETS,
+  CAP_SCENES_AUTO,
   CAP_SHARE,
   CAP_SUBS_UA,
   CAP_SUBS_URL,
   CAP_SYS_PROXY,
 } from './types-inspect';
 
-/**
- * 只公布演示后端真的模拟了的能力。
- * 不公布：settings.persist（数据关掉页面就没有了）、qr 与 share.lan（没有模拟二维码和局域网分享）、
- * backup 与 diagnostics（演示模式不读写本机文件）。
- */
 const DEMO_CAPABILITIES: readonly string[] = [
   'subs.text',
   CAP_SUBS_URL,
   CAP_SUBS_UA,
   CAP_NODE_GROUPS,
+  CAP_NODE_DETOUR,
+  CAP_EXTRA_INBOUNDS,
+  CAP_SCENES_AUTO,
   CAP_SHARE,
   CAP_RULES,
   CAP_APP_GROUPS,
@@ -41,12 +42,21 @@ const DEMO_CAPABILITIES: readonly string[] = [
 
 const BYPASS: readonly string[] = ['<local>', 'localhost', '127.*', '[::1]'];
 
-export function createDemoSystem(world: DemoWorld): SystemApi {
+export function createDemoSystem(world: DemoWorld): SystemApi & ScenesApi {
   let sysProxy = false;
+  let scenePaused = false;
+  const demoNetwork = { ssid: 'Demo-WiFi', subnets: ['192.168.1.0/24'], gateways: ['192.168.1.1'], hash: 'demo-net' };
 
   // 与真实后端一致：停止内核会一并关闭系统代理。
   world.onCoreChange((running) => {
     if (!running) sysProxy = false;
+  });
+
+  const buildSceneStatus = () => ({
+    autoEnabled: world.settings.autoSceneEnabled,
+    paused: scenePaused,
+    manualOverride: false,
+    network: demoNetwork,
   });
 
   return {
@@ -99,8 +109,31 @@ export function createDemoSystem(world: DemoWorld): SystemApi {
       throw unsupported();
     },
 
+    async inspectBackup() {
+      throw unsupported();
+    },
+
+    async exportPortableBackup() {
+      throw unsupported();
+    },
+
+    async restorePortableBackup() {
+      throw unsupported();
+    },
+
     async exportDiagnostics() {
       throw unsupported();
+    },
+
+    async detectVirtualAdapters() {
+      return [];
+    },
+
+    async tunExcludePresets() {
+      return [
+        { id: 'lan', name: '局域网与保留网段', nameEn: 'LAN & Reserved', cidrs: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', 'fc00::/7', 'fe80::/10'] },
+        { id: 'docker', name: 'Docker Desktop 常用网段', nameEn: 'Docker Desktop Subnets', cidrs: ['172.17.0.0/16', '192.168.65.0/24'] },
+      ];
     },
 
     async testInbound() {
@@ -145,6 +178,23 @@ export function createDemoSystem(world: DemoWorld): SystemApi {
 
     async installUpdate() {
       throw unsupported();
+    },
+
+    async scenesStatus() {
+      return buildSceneStatus();
+    },
+
+    async scenesSetPaused(paused) {
+      scenePaused = paused;
+      return buildSceneStatus();
+    },
+
+    async scenesEvaluateNow() {
+      return buildSceneStatus();
+    },
+
+    async scenesCurrentNetwork() {
+      return demoNetwork;
     },
   };
 }

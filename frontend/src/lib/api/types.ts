@@ -39,6 +39,9 @@ export interface Node {
   type: string;
   server: string;
   port: number;
+  detour?: string;
+  detourName?: string;
+  region?: string;
   latencyMs: number;
   latencyStatus: string;
   selected: boolean;
@@ -79,6 +82,8 @@ export interface Subscription {
   usedBytes: number;
   /** 0 表示套餐总量未知。 */
   totalBytes: number;
+  /** 可选：仅检测到剩余流量时的字节数。 */
+  remainingBytes?: number;
   /** Unix 毫秒；0 表示到期时间未知。 */
   expiresAt: number;
   lastUpdatedAt: number;
@@ -111,6 +116,8 @@ export interface DnsServer {
   address: string;
   /** direct | proxy */
   detour?: string;
+  /** 是否为内网 DNS（供网络场景开关定向控制） */
+  isIntranet?: boolean;
 }
 
 export interface DnsRule {
@@ -130,6 +137,29 @@ export interface DnsSettings {
   rules: DnsRule[];
 }
 
+export interface PortBinding {
+  id: string;
+  name: string;
+  port: number;
+  allowLan: boolean;
+  target: string;
+  enabled: boolean;
+}
+
+export interface NetworkScene {
+  id: string;
+  name: string;
+  enabled: boolean;
+  isDefault?: boolean;
+  ssids: string[];
+  subnets: string[];
+  gateways: string[];
+  proxyMode?: string;
+  primaryOutbound?: string;
+  toggleRuleSetIds?: string[];
+  enableIntranetDns?: boolean | null;
+}
+
 /** Settings.Get() / Settings.Set() 的取值（internal/app.SettingsValue）。 */
 export interface SettingsValue {
   autoStart: boolean;
@@ -139,9 +169,12 @@ export interface SettingsValue {
   theme: string;
   mixedPort: number;
   allowLan: boolean;
+  extraInbounds: PortBinding[];
   sysProxyOnStart: boolean;
   tun: TunSettings;
   dns: DnsSettings;
+  autoSceneEnabled: boolean;
+  scenes: NetworkScene[];
   ruleSetAutoUpdate: boolean;
   ruleSetUpdateHours: number;
   subscriptionUA: string;
@@ -161,6 +194,7 @@ export const EVENT_SUBS_PROGRESS = 'subs:progress';
 export const EVENT_RULES_APPLIED = 'rules:applied';
 export const EVENT_DEEPLINK = 'deeplink:received';
 export const EVENT_UPDATE_STATE = 'update:state';
+export const EVENT_SCENE_STATUS = 'scene:status';
 
 export type BackendEvent =
   | typeof EVENT_CORE_STATE
@@ -171,7 +205,8 @@ export type BackendEvent =
   | typeof EVENT_SUBS_PROGRESS
   | typeof EVENT_RULES_APPLIED
   | typeof EVENT_DEEPLINK
-  | typeof EVENT_UPDATE_STATE;
+  | typeof EVENT_UPDATE_STATE
+  | typeof EVENT_SCENE_STATUS;
 
 /** 代理模式。与 Core.SetMode 校验的三个取值一致。 */
 export const PROXY_MODES = ['rule', 'global', 'direct'] as const;

@@ -73,6 +73,26 @@ func TestCompileAcceptedByBox(t *testing.T) {
 	}
 }
 
+func TestCompileBlockGroupMemberAndToleranceAcceptedByBox(t *testing.T) {
+	s := fixture()
+	s.Groups = []spec.Group{
+		{ID: "g-ad", Name: "去广告", Type: "select", Members: []string{"__block", "__direct"}},
+		{ID: "g-fb", Name: "故障转移", Type: "urltest", Members: []string{"n1"}, Interval: "5m", TestURL: "https://example.com", Tolerance: 5000},
+	}
+	options, err := Compile(s)
+	if err != nil {
+		t.Fatalf("Compile with __block and Tolerance failed: %v", err)
+	}
+	ctx := service.ExtendContext(include.Context(context.Background()))
+	instance, err := box.New(box.Options{Context: ctx, Options: options})
+	if err != nil {
+		t.Fatalf("box.New rejected __block/Tolerance config: %v", err)
+	}
+	if err := instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCompileRejectsNoNodesAndUnsafeSpec(t *testing.T) {
 	if _, err := Compile(spec.Default()); err == nil {
 		t.Fatal("没有节点却可以启动")

@@ -8,6 +8,7 @@ import { core } from '../../lib/stores/core.svelte';
 import { logs } from '../../lib/stores/logs.svelte';
 import { nodes } from '../../lib/stores/nodes.svelte';
 import { rules } from '../../lib/stores/rules.svelte';
+import { scenes } from '../../lib/stores/scenes.svelte';
 import { settings } from '../../lib/stores/settings.svelte';
 import { subs } from '../../lib/stores/subs.svelte';
 import { system } from '../../lib/stores/system.svelte';
@@ -23,5 +24,6 @@ export async function reloadAll(): Promise<void> {
     conns.refresh(),
     logs.refresh(),
     system.refresh(),
+    scenes.refresh(),
   ]);
 }

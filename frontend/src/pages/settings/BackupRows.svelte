@@ -1,6 +1,16 @@
 <script lang="ts">
-  import { CAP_BACKUP, CAP_DIAGNOSTICS, CAP_SYSTEM_TOOLS, hasFileDialogs, messageOfError, pickOpenFile, pickSaveFile } from '../../lib/api';
+  import {
+    CAP_BACKUP,
+    CAP_BACKUP_PORTABLE,
+    CAP_DIAGNOSTICS,
+    CAP_SYSTEM_TOOLS,
+    hasFileDialogs,
+    messageOfError,
+    pickOpenFile,
+    pickSaveFile,
+  } from '../../lib/api';
   import ConfirmDialog from '../../lib/components/ConfirmDialog.svelte';
+  import Dialog from '../../lib/components/Dialog.svelte';
   import { i18n, tr } from '../../lib/i18n/index.svelte';
   import { caps } from '../../lib/stores/caps.svelte';
   import { connection } from '../../lib/stores/connection.svelte';
@@ -20,19 +30,26 @@
   import { reloadAll } from './reload-all';
   import SettingRow from './SettingRow.svelte';
 
-  type Action = 'backup' | 'restore' | 'diagnostics';
+  type Action = 'backup' | 'portable' | 'restore' | 'diagnostics';
 
   const dialogs = hasFileDialogs();
 
   /** 各行最近一次失败的说明（后端原文），下次操作开始时清掉。 */
-  let errors = $state.raw<Readonly<Record<Action, string>>>({ backup: '', restore: '', diagnostics: '' });
+  let errors = $state.raw<Readonly<Record<Action, string>>>({ backup: '', portable: '', restore: '', diagnostics: '' });
   /** 已选好、等待确认的备份文件；非 null 时显示确认框。 */
   let restorePath = $state<string | null>(null);
+  let restoreFormat = $state<'dpapi' | 'portable'>('dpapi');
+  let restorePass = $state('');
+  let portableExportOpen = $state(false);
+  let exportPass = $state('');
+  let exportPassConfirm = $state('');
+  let exportPassError = $state('');
   let diagnosticsOpen = $state(false);
   /** 系统的文件选择框正开着。 */
   let picking = $state(false);
 
   const backupBlock = $derived((void i18n.locale, fileActionBlock({ capsLoaded: caps.loaded, capable: caps.has(CAP_BACKUP), dialogs })));
+  const portableCapable = $derived(caps.has(CAP_BACKUP_PORTABLE));
   const diagnosticsBlock = $derived((void i18n.locale, fileActionBlock({ capsLoaded: caps.loaded, capable: caps.has(CAP_DIAGNOSTICS), dialogs })));
   const replacesList = $derived((void i18n.locale, restoreReplaces()));
   const diagContains = $derived((void i18n.locale, diagnosticsContains()));
@@ -71,7 +88,7 @@
     if (busy) return;
     setError('backup', '');
     const path = await pick('backup', () =>
-      pickSaveFile({ title: tr('导出备份', 'Export Backup'), filename: backupFilename(Date.now()), kinds: [...backupKinds()] }),
+      pickSaveFile({ title: tr('导出本机备份', 'Export Local Backup'), filename: backupFilename(Date.now()), kinds: [...backupKinds()] }),
     );
     if (path === null) return;
     const result = await system.exportBackup(path);
@@ -79,16 +96,75 @@
     else setError('backup', result.message);
   }
 
+  function openPortableExport(): void {
+    if (busy) return;
+    setError('portable', '');
+    exportPass = '';
+    exportPassConfirm = '';
+    exportPassError = '';
+    portableExportOpen = true;
+  }
+
+  async function confirmPortableExport(): Promise<void> {
+    exportPassError = '';
+    if (exportPass.length < 8) {
+      exportPassError = tr('口令长度至少 8 位字符', 'Passphrase must be at least 8 characters');
+      return;
+    }
+    if (exportPass !== exportPassConfirm) {
+      exportPassError = tr('两次输入的口令不一致', 'Passphrases do not match');
+      return;
+    }
+    const pass = exportPass;
+    portableExportOpen = false;
+    exportPass = '';
+    exportPassConfirm = '';
+    const path = await pick('portable', () =>
+      pickSaveFile({
+        title: tr('导出跨机加密备份', 'Export Portable Encrypted Backup'),
+        filename: backupFilename(Date.now()),
+        kinds: [...backupKinds()],
+      }),
+    );
+    if (path === null) return;
+    const result = await system.exportPortableBackup(path, pass);
+    if (result.ok) toasts.ok(tr(`跨机加密备份已导出：${path}`, `Portable backup exported: ${path}`));
+    else setError('portable', result.message);
+  }
+
   async function chooseRestore(): Promise<void> {
     if (busy) return;
     setError('restore', '');
-    restorePath = await pick('restore', () => pickOpenFile({ title: tr('选择备份文件', 'Select Backup File'), kinds: [...backupKinds()] }));
+    const selected = await pick('restore', () => pickOpenFile({ title: tr('选择备份文件', 'Select Backup File'), kinds: [...backupKinds()] }));
+    if (selected === null) return;
+    restorePass = '';
+    restoreFormat = 'dpapi';
+    const backend = connection.backend;
+    if (backend !== null && portableCapable) {
+      try {
+        const info = await backend.inspectBackup(selected);
+        if (info.format === 'portable') restoreFormat = 'portable';
+      } catch (cause: unknown) {
+        setError('restore', messageOfError(cause));
+        return;
+      }
+    }
+    restorePath = selected;
   }
 
   async function restore(): Promise<void> {
     const path = restorePath;
     if (path === null || system.task !== '') return;
-    const result = await system.restoreBackup(path);
+    if (restoreFormat === 'portable' && restorePass === '') {
+      setError('restore', tr('请输入解密口令', 'Enter backup passphrase'));
+      return;
+    }
+    const pass = restorePass;
+    restorePass = '';
+    const result =
+      restoreFormat === 'portable'
+        ? await system.restorePortableBackup(path, pass)
+        : await system.restoreBackup(path);
     restorePath = null;
     // 失败时后端也可能已经改动了一部分状态，一律重新读取，界面以后端为准。
     await reloadAll();
@@ -114,12 +190,34 @@
   }
 </script>
 
-<SettingRow title={tr('导出备份', 'Export Backup')} tag={backupBlock} error={errors.backup}>
+{#if portableCapable}
+  <SettingRow
+    title={tr('跨机加密备份（推荐）', 'Portable Encrypted Backup')}
+    desc={tr('使用 Argon2id + AES-256-GCM 口令加密，可在不同 Windows 设备间安全迁移完整配置', 'Encrypted with Argon2id + AES-256-GCM passphrase; transferable across Windows machines')}
+    tag={backupBlock}
+    error={errors.portable}
+  >
+    <button type="button" class="btn primary" data-action="backup-export-portable" disabled={backupBlock !== ''} aria-disabled={busy} onclick={openPortableExport}>
+      {system.task === 'backup' ? tr('正在导出…', 'Exporting…') : tr('导出跨机备份…', 'Export Portable…')}
+    </button>
+  </SettingRow>
+{/if}
+<SettingRow
+  title={tr('导出本机备份（DPAPI）', 'Export Local Backup (DPAPI)')}
+  desc={tr('绑定当前 Windows 账户，无需输入口令', 'Bound to current Windows account, no passphrase needed')}
+  tag={backupBlock}
+  error={errors.backup}
+>
   <button type="button" class="btn" data-action="backup-export" disabled={backupBlock !== ''} aria-disabled={busy} onclick={() => void exportBackup()}>
     {system.task === 'backup' ? tr('正在导出…', 'Exporting…') : tr('导出备份…', 'Export Backup…')}
   </button>
 </SettingRow>
-<SettingRow title={tr('从备份恢复', 'Restore from Backup')} tag={backupBlock} error={errors.restore}>
+<SettingRow
+  title={tr('从备份恢复', 'Restore from Backup')}
+  desc={tr('自动识别跨机口令备份与本机 DPAPI 备份，恢复前自动留存快照', 'Auto-detects portable passphrase and local DPAPI backups; snapshots before restoring')}
+  tag={backupBlock}
+  error={errors.restore}
+>
   <button type="button" class="btn" data-action="backup-restore" disabled={backupBlock !== ''} aria-disabled={busy} onclick={() => void chooseRestore()}>
     {system.task === 'restore' ? tr('正在恢复…', 'Restoring…') : tr('从备份恢复…', 'Restore Backup…')}
   </button>
@@ -147,15 +245,47 @@
   </SettingRow>
 {/if}
 
+<Dialog
+  open={portableExportOpen}
+  title={tr('设置跨机备份口令', 'Set Portable Backup Passphrase')}
+  onclose={() => {
+    portableExportOpen = false;
+    exportPass = '';
+    exportPassConfirm = '';
+  }}
+>
+  <div class="pass-form">
+    <p class="lead">
+      {tr('请设置至少 8 位口令。口令不会被记录或保存，遗忘后将无法解密备份文件。', 'Enter a passphrase of at least 8 characters. It is never logged or stored; losing it means the backup cannot be recovered.')}
+    </p>
+    <label class="input">
+      <input type="password" autocomplete="new-password" placeholder={tr('输入加密口令（至少 8 位）', 'Passphrase (min 8 chars)')} bind:value={exportPass} />
+    </label>
+    <label class="input">
+      <input type="password" autocomplete="new-password" placeholder={tr('再次确认加密口令', 'Confirm passphrase')} bind:value={exportPassConfirm} />
+    </label>
+    {#if exportPassError !== ''}
+      <p class="err-text" role="alert">{exportPassError}</p>
+    {/if}
+    <div class="dialog-foot">
+      <button type="button" class="btn" onclick={() => (portableExportOpen = false)}>{tr('取消', 'Cancel')}</button>
+      <button type="button" class="btn primary" onclick={() => void confirmPortableExport()}>{tr('选择保存位置', 'Choose Save Location')}</button>
+    </div>
+  </div>
+</Dialog>
+
 <ConfirmDialog
   open={restorePath !== null}
-  title={tr('从备份恢复', 'Restore from Backup')}
+  title={restoreFormat === 'portable' ? tr('从跨机加密备份恢复', 'Restore Portable Encrypted Backup') : tr('从备份恢复', 'Restore from Backup')}
   confirmLabel={tr('替换并恢复', 'Replace & Restore')}
   busyLabel={tr('正在恢复…', 'Restoring…')}
   danger
   busy={system.task === 'restore'}
   onconfirm={() => void restore()}
-  oncancel={() => (restorePath = null)}
+  oncancel={() => {
+    restorePath = null;
+    restorePass = '';
+  }}
 >
   <p class="lead">{tr('恢复会用备份里的内容替换当前的：', 'Restoring will overwrite your current:')}</p>
   <ul class="list">
@@ -163,6 +293,18 @@
       <li>{item}</li>
     {/each}
   </ul>
+  {#if restoreFormat === 'portable'}
+    <div class="pass-wrap">
+      <label class="input">
+        <input
+          type="password"
+          autocomplete="off"
+          placeholder={tr('输入此跨机备份的解密口令', 'Enter backup passphrase')}
+          bind:value={restorePass}
+        />
+      </label>
+    </div>
+  {/if}
   <p class="lead">
     {core.running
       ? tr('当前的内容不会保留，此操作无法撤销。内核正在运行，恢复后会自动重启，现有连接会中断。', 'Current data will not be kept and this cannot be undone. Running core will restart and drop active connections.')
@@ -214,5 +356,27 @@
   .dir-actions {
     display: flex;
     gap: 8px;
+  }
+
+  .pass-form {
+    display: grid;
+    gap: 10px;
+  }
+
+  .pass-wrap {
+    margin: 8px 0;
+  }
+
+  .err-text {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--err);
+  }
+
+  .dialog-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 4px;
   }
 </style>

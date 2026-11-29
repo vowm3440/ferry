@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CAP_LATENCY, CAP_NODE_GROUPS, type Group } from '../lib/api';
+  import { CAP_LATENCY, CAP_NODE_DETOUR, CAP_NODE_GROUPS, type Group, type Node } from '../lib/api';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import Segmented from '../lib/components/Segmented.svelte';
@@ -13,6 +13,7 @@
   import { toasts } from '../lib/stores/toasts.svelte';
   import GroupDialog from './nodes/GroupDialog.svelte';
   import GroupSection from './nodes/GroupSection.svelte';
+  import NodeDetourDialog from './nodes/NodeDetourDialog.svelte';
 
   let query = $state('');
   let sort = $state<NodeSort>('default');
@@ -21,17 +22,20 @@
   let collapsed = $state.raw<readonly string[]>([]);
   let groupDialogOpen = $state(false);
   let editingGroup = $state.raw<Group | null>(null);
+  let detourDialogOpen = $state(false);
+  let editingDetourNode = $state.raw<Node | null>(null);
 
   const filter = $derived<NodeFilter>({ query, favoritesOnly, sort });
   const groups = $derived((void i18n.locale, buildGroupViews(nodes.list, filter)));
   const hasNodes = $derived(nodes.list.groups.length > 0 || nodes.list.nodes.length > 0);
   const filtering = $derived(query.trim() !== '' || favoritesOnly);
   const noMatch = $derived(filtering && groups.every((group) => group.members.length === 0));
-  const selectable = $derived(core.running && !core.transitioning);
+  const selectable = $derived(!core.transitioning);
   /** 内核正在处理别的操作：相关按钮暂不响应，但不禁用，以免丢掉键盘焦点。 */
   const coreBusy = $derived(core.pending !== null || core.transitioning);
   const canLatency = $derived(caps.has(CAP_LATENCY));
   const canEditGroups = $derived(caps.has(CAP_NODE_GROUPS));
+  const canDetour = $derived(caps.has(CAP_NODE_DETOUR));
   const sortOptions = $derived<ReadonlyArray<{ value: NodeSort; label: string }>>([
     { value: 'default', label: tr('默认', 'Default') },
     ...(canLatency ? [{ value: 'latency' as const, label: tr('延迟', 'Latency') }] : []),
@@ -96,6 +100,13 @@
     if (found === null) return;
     editingGroup = found;
     groupDialogOpen = true;
+  }
+
+  function openNodeDetour(member: MemberView): void {
+    const found = nodes.list.nodes.find((n) => n.id === member.id) ?? null;
+    if (found === null) return;
+    editingDetourNode = found;
+    detourDialogOpen = true;
   }
 </script>
 
@@ -170,8 +181,8 @@
         <Icon name="info" />
         <span class="grow">
           {canLatency
-            ? tr('内核未运行：启动后才能切换出口节点和测速，收藏不受影响。', 'Core stopped: start core to switch nodes and test latency; favorites still work.')
-            : tr('内核未运行：启动后才能切换出口节点，收藏不受影响。', 'Core stopped: start core to switch nodes; favorites still work.')}
+            ? tr('内核未运行：已支持预先切换出口节点（启动后自动生效），测速需先启动内核。', 'Core stopped: you can pre-select exit nodes (applied on start); start core to test latency.')
+            : tr('内核未运行：已支持预先切换出口节点（启动后自动生效）。', 'Core stopped: you can pre-select exit nodes (applied on start).')}
         </span>
         <button
           type="button"
@@ -216,6 +227,7 @@
             onToggle={() => toggleGroup(group.id)}
             onSelect={(member: MemberView) => selectMember(group.id, member)}
             onFavorite={(member: MemberView, next: boolean) => void setFavorite(member, next)}
+            onDetour={canDetour ? openNodeDetour : undefined}
             onTest={canLatency ? () => void testLatency(group.id) : undefined}
             onEdit={canEditGroups && group.id !== '' ? () => openEditGroup(group.id) : undefined}
             testing={nodes.testing}
@@ -231,6 +243,13 @@
   target={editingGroup}
   list={nodes.list}
   onclose={() => (groupDialogOpen = false)}
+/>
+
+<NodeDetourDialog
+  open={detourDialogOpen}
+  target={editingDetourNode}
+  list={nodes.list}
+  onclose={() => (detourDialogOpen = false)}
 />
 
 <style>

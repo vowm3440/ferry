@@ -52,6 +52,9 @@ func (s *System) RestoreBackup(ctx context.Context, path string) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("备份路径须为绝对路径")
 	}
+	if raw, err := readBoundedBackup(path); err == nil && store.DetectBackupFormat(raw) == "portable" {
+		return errors.New("此备份为跨机口令加密格式，请使用口令恢复")
+	}
 	data, err := store.New(path).Load()
 	if err != nil {
 		return err
@@ -68,6 +71,7 @@ func (s *System) RestoreBackup(ctx context.Context, path string) error {
 	}
 	s.session.mu.Lock()
 	defer s.session.mu.Unlock()
+	s.session.savePreRestoreSnapshot()
 	return s.session.reconfigure(ctx, next)
 }
 

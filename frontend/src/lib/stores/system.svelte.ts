@@ -205,6 +205,14 @@ class SystemStore {
     return this.#run('restore', (backend) => backend.restoreBackup(path));
   }
 
+  exportPortableBackup(path: string, passphrase: string): Promise<ActionResult> {
+    return this.#run('backup', (backend) => backend.exportPortableBackup(path, passphrase));
+  }
+
+  restorePortableBackup(path: string, passphrase: string): Promise<ActionResult> {
+    return this.#run('restore', (backend) => backend.restorePortableBackup(path, passphrase));
+  }
+
   exportDiagnostics(path: string): Promise<ActionResult> {
     return this.#run('diagnostics', (backend) => backend.exportDiagnostics(path));
   }

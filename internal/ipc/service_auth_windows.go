@@ -110,27 +110,39 @@ func WriteServiceAuthFiles(paths InstallPaths, meta ServiceMeta) error {
 	if err := meta.Validate(); err != nil {
 		return err
 	}
+	if err := ProtectDataDir(paths.DataDir); err != nil {
+		return err
+	}
 	if err := ProtectDataDir(paths.ServiceDir); err != nil {
 		return err
 	}
 	if err := ProtectClientAuthDir(paths.ClientAuthDir, meta.AuthorizedUserSID); err != nil {
 		return err
 	}
-	metaBytes, err := json.Marshal(meta)
-	if err != nil {
-		return errors.New("无法编码服务元数据")
+	if err := writeProtectedAuthFile(paths.ServiceMetaPath, meta, ""); err != nil {
+		return errors.New("无法写入受保护服务元数据")
 	}
-	if err := os.WriteFile(paths.ServiceMetaPath, metaBytes, 0o600); err != nil {
-		return errors.New("无法写入服务元数据")
-	}
-	clientBytes, err := json.Marshal(clientAuthForMeta(meta))
-	if err != nil {
-		return errors.New("无法编码服务客户端凭据")
-	}
-	if err := os.WriteFile(paths.ClientAuthPath, clientBytes, 0o600); err != nil {
-		return errors.New("无法写入服务客户端凭据")
+	if err := writeProtectedAuthFile(paths.ClientAuthPath, clientAuthForMeta(meta), meta.AuthorizedUserSID); err != nil {
+		return errors.New("无法写入受保护服务客户端凭据")
 	}
 	return nil
+}
+
+func writeProtectedAuthFile(path string, payload any, clientReadSID string) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(path, data, 0o600); err != nil {
+		return err
+	}
+	if clientReadSID == "" {
+		return ProtectAdminFile(path)
+	}
+	if err := takeAdminOwnership(path); err != nil {
+		return err
+	}
+	return ProtectClientReadFile(path, clientReadSID)
 }
 
 func clientAuthForMeta(meta ServiceMeta) ClientAuth {

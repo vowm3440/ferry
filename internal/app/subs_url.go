@@ -32,6 +32,7 @@ func (s *Subs) AddFromURL(ctx context.Context, name, raw string, autoUpdate bool
 		return Subscription{}, err
 	}
 	view := subscriptionMetadata(headers, raw, settings.SubscriptionUA, autoUpdate, settings.SubscriptionUpdateHours)
+	applyDetectedUsage(&view, string(body), parsed.Nodes)
 	return s.add(ctx, name, parsed, strings.TrimSpace(raw), view)
 }
 

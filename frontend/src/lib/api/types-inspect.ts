@@ -12,6 +12,7 @@ export interface Connection {
   host: string;
   port: number;
   network?: string;
+  inbound?: string;
   ruleName: string;
   ruleId?: string;
   ruleDetail?: string;
@@ -135,6 +136,40 @@ export interface TunStatus {
   error?: string;
 }
 
+export interface BackupInfo {
+  format: string;
+}
+
+export interface VirtualAdapter {
+  name: string;
+  description: string;
+  category: string;
+  cidrs: string[];
+}
+
+export interface ExcludePreset {
+  id: string;
+  name: string;
+  nameEn: string;
+  cidrs: string[];
+}
+
+export interface NetworkFingerprint {
+  ssid: string;
+  subnets: string[];
+  gateways: string[];
+  hash: string;
+}
+
+export interface SceneStatus {
+  autoEnabled: boolean;
+  paused: boolean;
+  manualOverride: boolean;
+  activeSceneId?: string;
+  activeSceneName?: string;
+  network: NetworkFingerprint;
+}
+
 /**
  * System.Capabilities() 公布的能力名。后端只公布已实现的方法组；
  * 未公布的能力界面不得调用对应接口。
@@ -142,6 +177,8 @@ export interface TunStatus {
 export const CAP_SUBS_URL = 'subs.url';
 export const CAP_SUBS_UA = 'subs.ua';
 export const CAP_NODE_GROUPS = 'nodes.groups';
+export const CAP_NODE_DETOUR = 'nodes.detour';
+export const CAP_EXTRA_INBOUNDS = 'inbounds.extra';
 export const CAP_SHARE = 'share';
 export const CAP_SHARE_LAN = 'share.lan';
 export const CAP_QR = 'qr';
@@ -152,14 +189,17 @@ export const CAP_RULES = 'rules';
 export const CAP_APP_GROUPS = 'rules.appgroups';
 export const CAP_RULE_SETS = 'rulesets';
 export const CAP_BACKUP = 'backup';
+export const CAP_BACKUP_PORTABLE = 'backup.portable';
 export const CAP_DIAGNOSTICS = 'diagnostics';
 export const CAP_SYS_PROXY = 'system.proxy';
 export const CAP_SERVICE = 'system.service';
 export const CAP_TUN = 'system.tun';
+export const CAP_TUN_SELFHEAL = 'tun.selfheal';
 export const CAP_LATENCY = 'core.latency';
 export const CAP_CONNECTIONS = 'connections';
 export const CAP_LOGS = 'logs';
 export const CAP_PERSIST = 'settings.persist';
 export const CAP_AUTOMATION = 'settings.automation';
+export const CAP_SCENES_AUTO = 'scenes.auto';
 export const CAP_SYSTEM_TOOLS = 'system.tools';
 export const CAP_UPDATE_ONLINE = 'update.online';

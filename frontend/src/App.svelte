@@ -17,6 +17,7 @@
   import { nav, PAGES, type PageId } from './lib/stores/nav.svelte';
   import { nodes } from './lib/stores/nodes.svelte';
   import { rules } from './lib/stores/rules.svelte';
+  import { scenes } from './lib/stores/scenes.svelte';
   import { settings } from './lib/stores/settings.svelte';
   import { shareRequest } from './lib/stores/share-request.svelte';
   import { subs } from './lib/stores/subs.svelte';
@@ -56,11 +57,13 @@
       void conns.attach(backend);
       void logs.attach(backend);
       void system.attach(backend);
+      scenes.attach(backend);
       deepLink.attach(backend);
     });
     return () => {
       shareRequest.close();
       deepLink.detach();
+      scenes.detach();
       caps.detach();
       core.detach();
       nodes.detach();

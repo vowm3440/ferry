@@ -64,7 +64,7 @@ func (n *Nodes) RemoveGroup(ctx context.Context, id string) error {
 		next.Subs[i].View.GroupCount = len(next.Subs[i].GroupIDs)
 	}
 	if err := next.Config.Validate(); err != nil {
-		return errors.New("其它分组或规则仍引用此分组，请先移除对应引用")
+		return errors.New("其它分组、前置代理、额外入站或规则仍引用此分组，请先移除对应引用")
 	}
 	delete(next.Selected, id)
 	return n.session.reconfigure(ctx, next)

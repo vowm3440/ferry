@@ -196,5 +196,9 @@ func (s *System) applyTun(ctx context.Context, on bool) error {
 	defer s.session.mu.Unlock()
 	next := s.session.snapshot()
 	next.Config.Inbound.Tun.Enabled = on
-	return s.session.reconfigure(ctx, next)
+	if err := s.session.reconfigure(ctx, next); err != nil {
+		return err
+	}
+	s.session.markSceneManualOverrideLocked()
+	return nil
 }

@@ -76,3 +76,60 @@
   无（通过对照测试 Chrome 默认 / `--disable-quic` / 强制 IPv4 / Mixed 代理一次性定位根因）。
 - **预防措施（Prevention）**：
   在 TUN 编译与宿主机启动链路中始终将 IPv6 虚拟地址/路由与真实宿主机 IPv6 能力或显式 DNS 策略联动，避免纯 IPv4 宿主机出现合成 `::/0` 黑洞路由。
+
+## 2026-11-29 — 审计清单 P0 级阻断与状态丢失缺陷集中修复（P0-1 ~ P0-6）
+
+- **症状（Symptom）**：
+  1. `[P0-1]` 保存任意设置后 `state.dat` 中 `Inbound.Tun.Enabled` 被静默重置为 `false`，下次启动 TUN 失效。
+  2. `[P0-2]` 含 `rules`/`route`/`inbounds`/`rule-providers` 的完整 Clash YAML / sing-box JSON 订阅或含少量不支持节点的订阅，首次导入成功但后续 `Subs.Update` 100% 失败。
+  3. `[P0-3]` 主流机场 Clash YAML 的 `proxy-groups`（含 `tolerance`/`icon`/`hidden`/`lazy`/`fallback`/`load-balance`/`REJECT` 或引用已跳过节点）导致整份订阅 0 节点致命拒收。
+  4. `[P0-4]` `netmon` 使用 `HWND_MESSAGE` 且未调用 `RegisterSuspendResumeNotification` 导致休眠唤醒永远收不到消息；启动 TUN 后 `FerryTun` 路由触发 2.5s 自杀重启；切网触发 2.5s + 3.0s 双重重启；重复 `Monitor` 调用泄漏 `syscall.NewCallback` 槽位。
+  5. `[P0-5]` 网络场景设置 `EnableIntranetDNS = false` 时把 `dns-preset-cn` 等国内/公网分流 DNS 规则一并禁用。
+  6. `[P0-6]` `.github/workflows/release.yml` 在 PowerShell `run:` 块中直接展开 `${{ ... }}` 存在表达式命令注入风险，且第三方 Action 未锁定 40 位 Commit SHA。
+- **根因（Root Cause）**：
+  1. `applySettingsToConfig` 重构 `spec.Tun{...}` 字面量漏抄 `Enabled`。
+  2. `documentWarnings` 误将文档级非节点提示写入 `Skipped`，且 `Subs.Update` 对 `len(parsed.Skipped) > 0` 一票否决。
+  3. `convertGroups` 缺少 `REJECT -> __block` 映射、容差字段与单分组降级跳过机制，任一扩展字段或悬空引用均直接返回致命错误。
+  4. `HWND_MESSAGE` 不接收系统广播；`watchIPChanges` 每次创建新闭包回调且未按 `InterfaceLuid` 过滤 `FerryTun`；`consumeNetworkEvents` 并行调度两个独立防抖定时器且无因果判断即重启内核。
+  5. `applySceneConfigToggles` 无条件遍历改写全部 `DNS.Rules`。
+  6. GitHub Actions 宏展开早于脚本校验。
+- **解决方案（Solution）**：
+  1. `internal/app/settings.go`：`applySettingsToConfig` 改为拷贝原 `config.Inbound.Tun` 后逐字段赋值，完整保留 `Enabled`。
+  2. `internal/convert/{convert,documents}.go`、`internal/app/{subs,subs_update}.go`：新增 `convert.Result.Warnings` 承接文档级提示；`Subs.Update` 对齐 `AddFromURL`，只要 `len(fresh) > 0` 即正常更新并将非致命 `Skipped`/`Warnings` 写入订阅卡片状态。
+  3. `internal/convert/{documents,groups,detour,export}.go`、`internal/spec/{types,spec,validate,inbounds_validate}.go`、`internal/core/compile/outbound.go`：补齐 `REJECT`/`REJECT-DROP` -> `__block`、`PASS` -> `__direct`、sing-box `block` 出站、分组 `Tolerance` 字段、`fallback` 高容差 `urltest` 映射、展示类元数据安全忽略，以及不支持分组/悬空成员的单分组优雅跳过。
+  4. `internal/netmon/{monitor_windows,adapters_windows,stub_other}.go`、`internal/app/{tun_heal,scenes_runtime}.go`：改用隐藏顶层工具窗口 + `RegisterSuspendResumeNotification`；通过 `sync.Once` 复用包级 `syscall.NewCallback` + `ConvertInterfaceLuidToAlias` 忽略 `FerryTun` 自身事件；合并场景与自愈防抖定时器，场景已重配时不二次重启，其余仅在唤醒/物理网络指纹变更/`FerryTun` 适配器缺失时按需自愈。
+  5. `internal/spec/types.go`、`internal/routing/preset.go`、`internal/app/scenes_runtime.go`、`frontend/src/lib/api/{types,parse}.ts`：为 `DNSServer` 增加 `IsIntranet` 字段并兼容私网/CGNAT/环回 IP 自动识别，`EnableIntranetDNS` 仅切换内网 DNS 规则，保留 `dns-preset-cn` 及公网分流规则。
+  6. `.github/workflows/release.yml`：全部上下文变量改经 `env:` 注入并在 PowerShell 内仅读取 `$env:*`，全部 6 个 Action 锁定真实校验的 40 位 Commit SHA。
+- **失败尝试（Failed Attempts）**：
+  无（所有 6 项均按 TDD 先写失败用例复现红灯后一次实现通过，其中 `internal/app/subs_partial_test.go` 同步更新为验证“部分不支持节点仍更新并记录跳过明细、全不支持时保留旧节点”的新契约）。
+- **预防措施（Prevention）**：
+  已补充 6 组端到端与回归单测覆盖 `settings`、`subs_update`、`convert`、`compile`、`netmon`、`tun_heal` 与 `scenes`，并在修改核心配置结构体时坚持“先拷贝原值再逐字段更新”与单组件优雅降级原则。
+
+
+## 2026-11-29 — 安全性与系统服务权限边界（SEC-1 ~ SEC-5）及安装升级链路（STB-7）修复
+
+- **症状（Symptom）**：
+  1. `[SEC-1]` 普通用户可在 `C:\ProgramData` 下预先创建 `Ferry` 目录保留 `CREATOR OWNER` 权限；`applyProtectedDirSDDL` 未启用特权且忽略设属主错误，`VerifyInstallTree` 未逐级向上校验父目录且静默跳过回调/对象型允许 ACE，`auth.json`/`service-meta.json` 非原子写入。
+  2. `[SEC-2]` `LocalSystem` 服务下载远程 `.srs` 规则集缺少 `Dialer.Control` 非公网 IP 拦截；公网订阅允许通过 HTTP 重定向跳转至 `127.0.0.1` / `169.254.169.254` / 内网地址。
+  3. `[SEC-3]` 生产更新签名私钥仅支持明文文件加载，且 CI 需将私钥明文落盘至临时文件。
+  4. `[SEC-4]` 内核日志脱敏 `collectSecrets` 未递归遍历 `[]any` 切片（如 WireGuard `peers`），且长度 `< 4` 的极短测试密码会污染所有正常日志文本。
+  5. `[SEC-5]` Clash API 随机端口分配存在 Listen→Close→Start TOCTOU 竞争窗口，偶发抢占即直接启动失败。
+  6. `[STB-7]` NSIS 升级直接 `taskkill /F` 杀进程残留系统代理、静默更新（`/S`）完成后不自启、安装器写 `HKLM\Software\Classes\ferry` 而应用仅查 `HKCU`、卸载未停托盘与清理自启、图标与 `Ferry.exe.manifest` 未编译进 `.syso`。
+- **根因（Root Cause）**：
+  1. `install_tree_windows.go` 缺少 `SeTakeOwnershipPrivilege`/`SeRestorePrivilege` 提权、祖先链校验与非常规 ACE 拒绝；`service_auth_windows.go` 直接 `os.WriteFile`。
+  2. `rulesets/download.go` 使用默认传输层未拦截非公网拨号目标；`subs_fetch.go` 重定向仅校协议降级未校公网→私网/环回跳转。
+  3. `scripts/sign-release.go` 未提供口令加密私钥格式及环境变量直读能力。
+  4. `host/logs.go` 类型断言仅匹配 `map[string]any`，且对任意长度凭据均做全局 `strings.ReplaceAll`。
+  5. `host/instance.go` 未对随机 Clash API 端口绑定冲突做换端口重试。
+  6. 缺少优雅退出控制指令、NSIS 轮询等待与 `/LAUNCH` 降权拉起逻辑、`RegistryDeepLink` 单 hive 查询，以及构建期 `.syso` 资源编译步骤。
+- **解决方案（Solution）**：
+  1. `internal/ipc/{privilege,install_tree,service_auth}_windows.go`：实现 `enableProcessPrivilege` 与 `takeAdminOwnership`（先夺属主并严格校验错误再施加受保护 DACL）；`VerifyInstallTree` 逐级向上核验至 `ProgramData` 并拒绝非标准允许型 ACE；`WriteServiceAuthFiles` 改用同目录临时文件原子替换并分别施加 `ProtectAdminFile` 与 `ProtectClientReadFile`。
+  2. `internal/core/rulesets/{ssrf,download}.go` & `internal/app/subs_fetch.go`：规则集默认客户端挂载 `net.Dialer.Control` 拒绝环回/私网/链路本地/CGNAT/多播/未指定地址（含 IPv4-mapped IPv6）；公网订阅重定向禁止跳转至 `localhost` 或非公网地址并在直连拨号层防范 DNS 重绑定。
+  3. `internal/release/keybox.go`、`scripts/sign-release.go`、`.github/workflows/release.yml`、`.keys/README-KEYS.md`：实现 `ferry-release-key-v1`（Argon2id + AES-256-GCM）私钥加密封装与 `-key-env` 免落盘加载，CI 改为直接环境变量签名并修正过时密钥说明文档。
+  4. `internal/core/host/logs.go`：`collectSecretsValue` 递归遍历 `map[string]any` 与 `[]any` 切片并按长度降序脱敏；长度 `< 4` 的短凭据仅在结构化敏感字段上下文掩码。
+  5. `internal/core/host/instance.go`：实现 `startWithControllerRetry`（最多 3 次），仅当随机 Clash API 地址发生端口绑定冲突时自动换端口重试，用户固定入站端口冲突不无谓重试。
+  6. `internal/instance/deeplink_windows.go`、`cmd/ferry/main_windows.go`、`internal/app/{deeplink,updater}_windows.go`、`build/installer.nsi`、`scripts/{gen-syso.go,build.ps1,package.ps1}`、`.gitignore`：新增 `QuitToken` 与 `Ferry.exe --quit` 优雅退出；NSIS 安装/卸载优雅停机并轮询等待 `Ferry.exe` 与 `FerryCore` 停止，支持 `/S /LAUNCH` 经 `explorer.exe` 降权自启，卸载同步清理自启与 `HKLM`/`HKCU` 深链；`RegistryDeepLink` 统一探测 `HKCU` 覆盖 + `HKLM` 回退；新增零外部依赖纯 Go COFF `.syso` 生成器并在 `build.ps1` 将图标与 Manifest 嵌入 `Ferry.exe`。
+- **失败尝试（Failed Attempts）**：
+  无（全部 6 项均按 TDD 先行编写失败用例，实现后一次通过验证）。
+- **预防措施（Prevention）**：
+  已新增 `sec1_windows_test.go`、`ssrf_test.go`、`subs_ssrf_test.go`、`keybox_test.go`、`logs_test.go`、`instance_test.go`、`stb7_windows_test.go` 与 `quit_windows_test.go`，并纳入全量测试与打包流水线。

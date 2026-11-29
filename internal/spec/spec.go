@@ -52,7 +52,7 @@ func (s RunSpec) Validate() error {
 	if len(s.Nodes) > MaxNodes || len(s.Groups) > MaxGroups {
 		return errors.New("节点或分组数量超过限制")
 	}
-	ids := map[string]bool{"__direct": true}
+	ids := map[string]bool{"__direct": true, "__block": true}
 	for _, node := range s.Nodes {
 		if !validID(node.ID) || node.ID == "proxy" || ids[node.ID] || !validLabel(node.Tag) {
 			return errors.New("节点标识或名称无效、重复")
@@ -63,6 +63,12 @@ func (s RunSpec) Validate() error {
 		}
 	}
 	if err := s.validateGroups(ids); err != nil {
+		return err
+	}
+	if err := s.validateDetours(); err != nil {
+		return err
+	}
+	if err := s.validateExtraInbounds(ids); err != nil {
 		return err
 	}
 	if err := s.validateAppGroups(); err != nil {

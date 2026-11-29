@@ -82,6 +82,9 @@ type rawConnection struct {
 		DestinationIP   string `json:"destinationIP"`
 		DestinationPort string `json:"destinationPort"`
 		ProcessPath     string `json:"processPath"`
+		InboundName     string `json:"inboundName"`
+		SourceInbound   string `json:"sourceInbound"`
+		Type            string `json:"type"`
 	} `json:"metadata"`
 	Upload   int64     `json:"upload"`
 	Download int64     `json:"download"`
@@ -120,9 +123,13 @@ func mapRawConnection(c rawConnection, lookup map[string]compile.RuleMeta) (tele
 	if err != nil || port < 0 || port > 65535 {
 		return telemetry.Connection{}, errors.New("连接端口无效")
 	}
+	inbound := c.Metadata.InboundName
+	if inbound == "" {
+		inbound = c.Metadata.SourceInbound
+	}
 	item := telemetry.Connection{
 		ID: c.ID, ProcessPath: c.Metadata.ProcessPath, Host: c.Metadata.Host, Port: port,
-		Network: c.Metadata.Network, RuleName: c.Rule, Action: "proxy",
+		Network: c.Metadata.Network, Inbound: inbound, RuleName: c.Rule, Action: "proxy",
 		Chain: c.Chains, Up: c.Upload, Down: c.Download, StartAt: c.Start.UnixMilli(),
 	}
 	if attr, ok := lookup[c.Rule]; ok {

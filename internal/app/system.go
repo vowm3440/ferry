@@ -15,9 +15,9 @@ func (s *System) Capabilities(context.Context) []string {
 	s.session.mu.Lock()
 	defer s.session.mu.Unlock()
 	features := []string{
-		"subs.text", "subs.url", "subs.ua", "nodes.groups", "share", "qr", "qr.screen", "deeplink",
-		"rules", "rules.appgroups", "backup", "diagnostics", "share.lan",
-		"settings.automation", "system.tools",
+		"subs.text", "subs.url", "subs.ua", "nodes.groups", "nodes.detour", "inbounds.extra", "share", "qr", "qr.screen", "deeplink",
+		"rules", "rules.appgroups", "backup", "backup.portable", "diagnostics", "share.lan",
+		"settings.automation", "scenes.auto", "system.tools",
 	}
 	if s.session.deepLinkReg != nil {
 		features = append(features, "deeplink.register")
@@ -26,7 +26,7 @@ func (s *System) Capabilities(context.Context) []string {
 		features = append(features, "system.proxy")
 	}
 	if s.session.serviceCtrl != nil {
-		features = append(features, "system.service", "system.tun")
+		features = append(features, "system.service", "system.tun", "tun.selfheal")
 	}
 	if _, err := s.session.inspector(); err == nil {
 		features = append(features, "core.latency", "connections", "logs")

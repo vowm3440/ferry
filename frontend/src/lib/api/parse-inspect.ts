@@ -3,16 +3,21 @@
  * 约定与 parse.ts 相同：字段缺失或类型不符时回退到安全默认值，只取约定的字段。
  */
 
-import { asRecord, isRecord, readBool, readNumber, readString, readStringArray } from '../guard';
+import { asRecord, isRecord, readArray, readBool, readNumber, readString, readStringArray } from '../guard';
 import {
   LATENCY_IDLE,
+  type BackupInfo,
   type Connection,
+  type ExcludePreset,
   type LanShare,
   type LatencyMap,
   type LatencyUpdate,
   type LogEntry,
+  type NetworkFingerprint,
+  type SceneStatus,
   type SubsProgress,
   type SysProxyStatus,
+  type VirtualAdapter,
 } from './types-inspect';
 
 function parseConnection(value: unknown): Connection {
@@ -20,6 +25,7 @@ function parseConnection(value: unknown): Connection {
   const ruleId = readString(source, 'ruleId');
   const ruleDetail = readString(source, 'ruleDetail');
   const network = readString(source, 'network');
+  const inbound = readString(source, 'inbound');
   return {
     id: readString(source, 'id'),
     process: readString(source, 'process'),
@@ -27,6 +33,7 @@ function parseConnection(value: unknown): Connection {
     host: readString(source, 'host'),
     port: readNumber(source, 'port'),
     ...(network === '' ? {} : { network }),
+    ...(inbound === '' ? {} : { inbound }),
     ruleName: readString(source, 'ruleName'),
     ...(ruleId === '' ? {} : { ruleId }),
     ...(ruleDetail === '' ? {} : { ruleDetail }),
@@ -120,4 +127,50 @@ export function parseCapabilities(value: unknown): string[] {
     (item): item is string => typeof item === 'string' && item !== '',
   );
   return [...new Set(names)];
+}
+
+export function parseBackupInfo(value: unknown): BackupInfo {
+  return { format: readString(asRecord(value), 'format') };
+}
+
+export function parseVirtualAdapters(value: unknown): VirtualAdapter[] {
+  return (Array.isArray(value) ? value : []).filter(isRecord).map((item) => ({
+    name: readString(item, 'name'),
+    description: readString(item, 'description'),
+    category: readString(item, 'category'),
+    cidrs: readStringArray(item, 'cidrs'),
+  }));
+}
+
+export function parseExcludePresets(value: unknown): ExcludePreset[] {
+  return (Array.isArray(value) ? value : []).filter(isRecord).map((item) => ({
+    id: readString(item, 'id'),
+    name: readString(item, 'name'),
+    nameEn: readString(item, 'nameEn'),
+    cidrs: readStringArray(item, 'cidrs'),
+  }));
+}
+
+export function parseNetworkFingerprint(value: unknown): NetworkFingerprint {
+  const source = asRecord(value);
+  return {
+    ssid: readString(source, 'ssid'),
+    subnets: readStringArray(source, 'subnets'),
+    gateways: readStringArray(source, 'gateways'),
+    hash: readString(source, 'hash'),
+  };
+}
+
+export function parseSceneStatus(value: unknown): SceneStatus {
+  const source = asRecord(value);
+  const activeSceneId = readString(source, 'activeSceneId');
+  const activeSceneName = readString(source, 'activeSceneName');
+  return {
+    autoEnabled: readBool(source, 'autoEnabled'),
+    paused: readBool(source, 'paused'),
+    manualOverride: readBool(source, 'manualOverride'),
+    ...(activeSceneId === '' ? {} : { activeSceneId }),
+    ...(activeSceneName === '' ? {} : { activeSceneName }),
+    network: parseNetworkFingerprint(readArray(source, 'network').length === 0 ? source.network : {}),
+  };
 }

@@ -1,4 +1,4 @@
-param([string]$Version = '0.3.0', [string]$BinDir = 'bin', [switch]$SkipBuild, [switch]$SkipSmoke, [switch]$Force)
+param([string]$Version = '0.4.0', [string]$BinDir = 'bin', [switch]$SkipBuild, [switch]$SkipSmoke, [switch]$Force)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid package version.' }
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -51,7 +51,7 @@ try {
     $sourceFiles += Get-ChildItem -LiteralPath frontend -File -Force | Select-Object -ExpandProperty FullName
     foreach ($sourceRoot in $sourceRoots) {
         $sourceFiles += Get-ChildItem -LiteralPath $sourceRoot -File -Recurse | Where-Object {
-            $_.FullName -notmatch '[\\/](?:dist|\.keys)[\\/]' -and $_.Extension -notin @('.db','.exe','.tmp','.dat','.out','.key','.pem','.old')
+            $_.FullName -notmatch '[\\/](?:dist|\.keys)[\\/]' -and $_.Extension -notin @('.db','.exe','.tmp','.dat','.out','.key','.pem','.old','.syso')
         } | Select-Object -ExpandProperty FullName
     }
     foreach ($file in ($sourceFiles | Select-Object -Unique)) {

@@ -20,10 +20,19 @@ func compileOutbounds(s spec.RunSpec) ([]any, []any, error) {
 		if json.Unmarshal(data, &outbound) != nil {
 			return nil, nil, errors.New("节点配置无效")
 		}
+		detour, err := node.EffectiveDetour()
+		if err != nil {
+			return nil, nil, err
+		}
 		if outbound["type"] == "wireguard" {
-			endpoints = append(endpoints, compileWireGuardEndpoint(node.ID, outbound))
+			endpoints = append(endpoints, compileWireGuardEndpoint(node.ID, outbound, detour))
 		} else {
 			outbound["tag"] = node.ID
+			if detour != "" {
+				outbound["detour"] = detour
+			} else {
+				delete(outbound, "detour")
+			}
 			result = append(result, outbound)
 		}
 		ids = append(ids, node.ID)
@@ -34,10 +43,25 @@ func compileOutbounds(s spec.RunSpec) ([]any, []any, error) {
 	for _, group := range s.Groups {
 		result = append(result, compileGroup(group))
 	}
-	return append(result, map[string]any{"type": "direct", "tag": "__direct"}), endpoints, nil
+	result = append(result, map[string]any{"type": "direct", "tag": "__direct"})
+	if usesBlockOutbound(s.Groups) {
+		result = append(result, map[string]any{"type": "block", "tag": "__block"})
+	}
+	return result, endpoints, nil
 }
 
-func compileWireGuardEndpoint(tag string, o map[string]any) map[string]any {
+func usesBlockOutbound(groups []spec.Group) bool {
+	for _, g := range groups {
+		for _, m := range g.Members {
+			if m == "__block" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func compileWireGuardEndpoint(tag string, o map[string]any, detour string) map[string]any {
 	peer := map[string]any{
 		"address":     o["server"],
 		"port":        o["server_port"],
@@ -60,6 +84,9 @@ func compileWireGuardEndpoint(tag string, o map[string]any) map[string]any {
 	if v, ok := o["mtu"]; ok {
 		ep["mtu"] = v
 	}
+	if detour != "" {
+		ep["detour"] = detour
+	}
 	return ep
 }
 
@@ -75,6 +102,9 @@ func compileGroup(group spec.Group) map[string]any {
 	}
 	if group.Interval != "" {
 		result["interval"] = group.Interval
+	}
+	if group.Tolerance > 0 {
+		result["tolerance"] = group.Tolerance
 	}
 	return result
 }

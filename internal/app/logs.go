@@ -51,6 +51,8 @@ func (s *Session) pollLogs(ctx context.Context, push bool) error {
 	for _, entry := range entries {
 		if entry.Seq > s.inspection.logCursor {
 			s.inspection.logCursor = entry.Seq
+			s.inspection.displaySeq++
+			entry.Seq = s.inspection.displaySeq
 			fresh = append(fresh, entry)
 		}
 	}
@@ -66,6 +68,28 @@ func (s *Session) pollLogs(ctx context.Context, push bool) error {
 		}
 	}
 	return nil
+}
+
+// AppendAppLog records a GUI/app-level telemetry log entry without disturbing
+// the core log cursor.
+func (s *Session) AppendAppLog(level, message string) {
+	s.inspection.mu.Lock()
+	s.inspection.displaySeq++
+	entry := telemetry.LogEntry{
+		Seq:     s.inspection.displaySeq,
+		Time:    time.Now().UnixMilli(),
+		Level:   level,
+		Message: message,
+	}
+	s.inspection.logs = append(s.inspection.logs, entry)
+	if len(s.inspection.logs) > 5000 {
+		s.inspection.logs = slices.Clone(s.inspection.logs[len(s.inspection.logs)-5000:])
+	}
+	paused := s.inspection.logsPaused
+	s.inspection.mu.Unlock()
+	if !paused {
+		s.emit("logs:entry", []telemetry.LogEntry{entry})
+	}
 }
 
 func (l *Logs) SetLevel(ctx context.Context, level string) error {

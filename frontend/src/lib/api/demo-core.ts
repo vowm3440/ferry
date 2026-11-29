@@ -100,7 +100,6 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
     },
 
     async coreSelectNode(groupId, nodeId) {
-      if (!world.running) throw rejected('请先启动内核再切换节点');
       const known = groupId === DEMO_GROUP_ID && world.nodes.some((node) => node.id === nodeId);
       if (!known) throw rejected('节点不存在');
       world.select(nodeId);
@@ -127,6 +126,23 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
     async nodesSetFavorite(id, on) {
       if (!world.nodes.some((node) => node.id === id)) throw rejected('节点不存在');
       world.mapNodes((node) => (node.id === id ? { ...node, favorite: on } : node));
+    },
+
+    async nodesSetDetour(nodeId, detourId) {
+      if (!world.nodes.some((node) => node.id === nodeId)) throw rejected('节点不存在');
+      if (detourId === nodeId) throw rejected('前置代理不能指向节点自身');
+      const targetName =
+        world.nodes.find((n) => n.id === detourId)?.name ??
+        world.groups.find((g) => g.id === detourId)?.name ??
+        '';
+      world.mapNodes((node) =>
+        node.id === nodeId
+          ? {
+              ...node,
+              ...(detourId === '' ? { detour: undefined, detourName: undefined } : { detour: detourId, detourName: targetName }),
+            }
+          : node,
+      );
     },
 
     async nodesSaveGroup(group: Group) {

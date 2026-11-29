@@ -33,9 +33,10 @@ type Skipped struct {
 }
 
 type Result struct {
-	Nodes   []spec.Node
-	Groups  []spec.Group
-	Skipped []Skipped
+	Nodes    []spec.Node
+	Groups   []spec.Group
+	Skipped  []Skipped
+	Warnings []string
 }
 
 // ParseText accepts one link per line, or the same list wrapped in base64.
@@ -128,6 +129,7 @@ func parseLine(line string) (spec.Node, string) {
 // draft is a parsed link before the allowlist has seen it.
 type draft struct {
 	name     string
+	detour   string
 	outbound map[string]any
 }
 
@@ -140,7 +142,11 @@ func finish(d draft) (spec.Node, string) {
 	if err != nil {
 		return spec.Node{}, "节点参数不在当前支持的范围内"
 	}
-	sum := sha256.Sum256(clean)
+	hashInput := clean
+	if d.detour != "" {
+		hashInput = append(append([]byte(nil), clean...), "\x00"+d.detour...)
+	}
+	sum := sha256.Sum256(hashInput)
 	return spec.Node{ID: "n-" + hex.EncodeToString(sum[:8]), Tag: label(d), Outbound: clean}, ""
 }
 

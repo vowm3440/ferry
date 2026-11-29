@@ -22,7 +22,7 @@
   let { sub, now, onedit, onremove }: Props = $props();
 
   const pill = $derived((void i18n.locale, statusPill(sub)));
-  const usage = $derived(usageView(sub.usedBytes, sub.totalBytes));
+  const usage = $derived(usageView(sub.usedBytes, sub.totalBytes, sub.remainingBytes ?? 0));
   const expiry = $derived((void i18n.locale, expiryView(sub.expiresAt, now)));
   const updatable = $derived(caps.has(CAP_SUBS_URL) && canUpdate(sub));
   const updating = $derived(subs.isUpdating(sub.id) && canUpdate(sub));
@@ -105,8 +105,10 @@
         {#if usage.hasTotal}
           {tr('已用 ', 'Used ')}<b class="num">{usage.usedText}</b> / {usage.totalText}
           <span class="muted num">（{usage.percentText}）</span>
-        {:else if !usage.empty}
+        {:else if usage.usedText !== '—'}
           {tr('已用 ', 'Used ')}<b class="num">{usage.usedText}</b>
+        {:else if usage.remainingText !== ''}
+          {tr('剩余 ', 'Remaining ')}<b class="num">{usage.remainingText}</b>
         {:else}
           {tr('流量 —', 'Quota —')}
         {/if}

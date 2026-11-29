@@ -21,6 +21,7 @@ type inspectionState struct {
 	previous          map[string]telemetry.Connection
 	logs              []telemetry.LogEntry
 	logCursor         int64
+	displaySeq        int64
 }
 
 func (s *Session) inspector() (ipc.Inspector, error) {

@@ -37,9 +37,17 @@ func cloneDNSRules(rules []spec.DNSRule) []spec.DNSRule {
 	return out
 }
 
+func cloneExtraInbounds(items []spec.PortBinding) []spec.PortBinding {
+	if len(items) == 0 {
+		return []spec.PortBinding{}
+	}
+	return slices.Clone(items)
+}
+
 func fromSpec(v SettingsValue, s spec.RunSpec) SettingsValue {
 	v.MixedPort = int(s.Inbound.MixedPort)
 	v.AllowLAN = s.Inbound.AllowLAN
+	v.ExtraInbounds = cloneExtraInbounds(s.Inbound.ExtraInbounds)
 	v.Tun = TunSettings{Stack: s.Inbound.Tun.Stack, StrictRoute: s.Inbound.Tun.StrictRoute, Excludes: slices.Clone(s.Inbound.Tun.Excludes), MTU: s.Inbound.Tun.MTU, FakeIP: s.DNS.Mode == "fakeip"}
 	if v.Tun.Excludes == nil {
 		v.Tun.Excludes = []string{}
@@ -59,6 +67,8 @@ func (s *Settings) Get(context.Context) (SettingsValue, error) {
 	s.session.mu.Lock()
 	defer s.session.mu.Unlock()
 	v := s.session.settings
+	v.ExtraInbounds = cloneExtraInbounds(v.ExtraInbounds)
+	v.Scenes = cloneScenes(v.Scenes)
 	v.Tun.Excludes = slices.Clone(v.Tun.Excludes)
 	v.DNS.Servers = cloneDNSServers(v.DNS.Servers)
 	v.DNS.Rules = cloneDNSRules(v.DNS.Rules)
@@ -100,6 +110,8 @@ func (s *Settings) Set(ctx context.Context, v SettingsValue) error {
 }
 
 func normalizeSettingsInput(v SettingsValue) SettingsValue {
+	v.ExtraInbounds = cloneExtraInbounds(v.ExtraInbounds)
+	v.Scenes = cloneScenes(v.Scenes)
 	v.Tun.Excludes = slices.Clone(v.Tun.Excludes)
 	if v.Tun.Excludes == nil {
 		v.Tun.Excludes = []string{}
@@ -115,7 +127,13 @@ func normalizeSettingsInput(v SettingsValue) SettingsValue {
 func applySettingsToConfig(config spec.RunSpec, v SettingsValue) spec.RunSpec {
 	config.Inbound.MixedPort = uint16(v.MixedPort)
 	config.Inbound.AllowLAN = v.AllowLAN
-	config.Inbound.Tun = spec.Tun{Stack: v.Tun.Stack, StrictRoute: v.Tun.StrictRoute, Excludes: slices.Clone(v.Tun.Excludes), MTU: v.Tun.MTU}
+	config.Inbound.ExtraInbounds = cloneExtraInbounds(v.ExtraInbounds)
+	tun := config.Inbound.Tun
+	tun.Stack = v.Tun.Stack
+	tun.StrictRoute = v.Tun.StrictRoute
+	tun.Excludes = slices.Clone(v.Tun.Excludes)
+	tun.MTU = v.Tun.MTU
+	config.Inbound.Tun = tun
 	config.DNS = spec.DNS{
 		Mode: "redirhost", Remote: v.DNS.Remote, Direct: v.DNS.Direct, Strategy: v.DNS.Strategy,
 		Servers: cloneDNSServers(v.DNS.Servers), Rules: cloneDNSRules(v.DNS.Rules),
@@ -171,5 +189,5 @@ func validateSettings(v SettingsValue) error {
 	if v.UpdateChannel != "stable" && v.UpdateChannel != "beta" {
 		return errors.New("更新通道无效")
 	}
-	return nil
+	return validateScenes(v.Scenes)
 }

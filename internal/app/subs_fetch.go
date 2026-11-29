@@ -5,15 +5,70 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
-	"math"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"ferry/internal/convert"
 )
+
+var subCGNATPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func isNonPublicSubIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	u := addr.Unmap()
+	return u.IsLoopback() || u.IsPrivate() || u.IsLinkLocalUnicast() ||
+		u.IsLinkLocalMulticast() || u.IsMulticast() || u.IsUnspecified() ||
+		subCGNATPrefix.Contains(u)
+}
+
+func isPublicSubscriptionHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return false
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		return !isNonPublicSubIP(ip)
+	}
+	return true
+}
+
+func subscriptionTransport(publicOrigin bool, redirected *atomic.Bool) *http.Transport {
+	var usedProxy atomic.Bool
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			if !publicOrigin || !redirected.Load() || usedProxy.Load() {
+				return nil
+			}
+			ap, err := netip.ParseAddrPort(address)
+			if err != nil || isNonPublicSubIP(ap.Addr()) {
+				return errors.New("拒绝将公网订阅重定向至本机或内网地址")
+			}
+			return nil
+		},
+	}
+	return &http.Transport{
+		Proxy: func(req *http.Request) (*url.URL, error) {
+			p, err := http.ProxyFromEnvironment(req)
+			usedProxy.Store(p != nil)
+			return p, err
+		},
+		DialContext:           dialer.DialContext,
+		ForceAttemptHTTP2:     true,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+	}
+}
 
 func subscriptionURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -36,7 +91,21 @@ func fetchSubscription(ctx context.Context, raw, ua string) ([]byte, http.Header
 		return nil, nil, errors.New("无法创建订阅请求")
 	}
 	request.Header.Set("User-Agent", ua)
-	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: subscriptionRedirect}
+	var redirected atomic.Bool
+	publicOrigin := isPublicSubscriptionHost(u.Hostname())
+	transport := subscriptionTransport(publicOrigin, &redirected)
+	defer transport.CloseIdleConnections()
+	client := &http.Client{
+		Timeout:   20 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if err := subscriptionRedirect(req, via); err != nil {
+				return err
+			}
+			redirected.Store(true)
+			return nil
+		},
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, nil, errors.New("订阅下载失败，请检查网络或地址")
@@ -62,6 +131,9 @@ func subscriptionRedirect(request *http.Request, via []*http.Request) error {
 	if len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && request.URL.Scheme != "https" {
 		return errors.New("拒绝将 HTTPS 订阅重定向到明文 HTTP")
 	}
+	if len(via) > 0 && isPublicSubscriptionHost(via[0].URL.Hostname()) && !isPublicSubscriptionHost(request.URL.Hostname()) {
+		return errors.New("拒绝将公网订阅重定向至本机或内网地址")
+	}
 	request.Header.Del("Referer") // A subscription path/query often contains a token.
 	return nil
 }
@@ -75,20 +147,13 @@ func subscriptionMetadata(headers http.Header, raw, ua string, auto bool, interv
 	if hours, err := strconv.Atoi(headers.Get("profile-update-interval")); err == nil && hours >= 1 && hours <= 720 {
 		view.IntervalHours = hours
 	}
-	values := map[string]int64{}
-	for _, field := range strings.Split(headers.Get("subscription-userinfo"), ";") {
-		key, value, ok := strings.Cut(strings.TrimSpace(field), "=")
-		if number, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); ok && err == nil && number >= 0 {
-			values[strings.TrimSpace(key)] = number
-		}
-	}
-	if values["upload"] <= math.MaxInt64-values["download"] {
-		view.UsedBytes = values["upload"] + values["download"]
-	}
-	view.TotalBytes = values["total"]
-	if values["expire"] <= math.MaxInt64/1000 {
-		view.ExpiresAt = values["expire"] * 1000
-	}
+	var parsed detectedUsage
+	parseUserInfoString(&parsed, headers.Get("subscription-userinfo"))
+	finalizeDetectedUsage(&parsed)
+	view.UsedBytes = parsed.usedBytes
+	view.TotalBytes = parsed.totalBytes
+	view.RemainingBytes = parsed.remainingBytes
+	view.ExpiresAt = parsed.expiresAt
 	return view
 }
 

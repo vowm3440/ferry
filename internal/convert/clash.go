@@ -7,7 +7,7 @@ import (
 
 func clashDraft(raw map[string]any) (draft, string) {
 	kind := clashKind(raw["type"])
-	known := strings.Fields("name type server port uuid username password flow cipher alterId tls skip-cert-verify servername sni client-fingerprint reality-opts network ws-opts grpc-opts udp obfs obfs-password up down congestion-controller udp-relay-mode ip ipv6 private-key public-key pre-shared-key reserved mtu")
+	known := strings.Fields("name type server port uuid username password flow cipher alterId tls skip-cert-verify servername sni client-fingerprint reality-opts network ws-opts grpc-opts udp obfs obfs-password up down congestion-controller udp-relay-mode ip ipv6 private-key public-key pre-shared-key reserved mtu dialer-proxy")
 	for key := range raw {
 		if !containsKey(known, key) {
 			return draft{}, "节点含当前不支持的 Clash 字段"
@@ -32,14 +32,8 @@ func clashDraft(raw map[string]any) (draft, string) {
 	if value, exists := raw["alterId"]; exists {
 		o["alter_id"] = value
 	}
-	if udp, exists := raw["udp"]; exists {
-		enabled, ok := udp.(bool)
-		if !ok {
-			return draft{}, "Clash UDP 参数无效"
-		}
-		if !enabled {
-			o["network"] = "tcp"
-		}
+	if reason := clashUDP(o, raw); reason != "" {
+		return draft{}, reason
 	}
 	if reason := clashTLS(o, raw, kind); reason != "" {
 		return draft{}, reason
@@ -50,8 +44,27 @@ func clashDraft(raw map[string]any) (draft, string) {
 	if reason := clashExtras(o, raw, kind); reason != "" {
 		return draft{}, reason
 	}
+	detour, reason := parseDetourField(raw["dialer-proxy"])
+	if reason != "" {
+		return draft{}, reason
+	}
 	name, _ := raw["name"].(string)
-	return draft{name: name, outbound: o}, ""
+	return draft{name: name, detour: detour, outbound: o}, ""
+}
+
+func clashUDP(o, raw map[string]any) string {
+	udp, exists := raw["udp"]
+	if !exists {
+		return ""
+	}
+	enabled, ok := udp.(bool)
+	if !ok {
+		return "Clash UDP 参数无效"
+	}
+	if !enabled {
+		o["network"] = "tcp"
+	}
+	return ""
 }
 
 func clashKind(value any) string {

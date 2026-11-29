@@ -13,9 +13,13 @@ import (
 	"github.com/sagernet/sing/service"
 	"net"
 	"net/http"
+	"strings"
+	"syscall"
 	"time"
 	F "github.com/sagernet/sing/common/format"
 )
+
+const maxControllerStartAttempts = 3
 
 type instance struct {
 	box          *box.Box
@@ -31,9 +35,55 @@ type instance struct {
 }
 
 func newInstance(options option.Options, s spec.RunSpec, logs *logBuffer) (*instance, error) {
+	inst, err := startWithControllerRetry(maxControllerStartAttempts, func() (*instance, string, error) {
+		return startInstanceOnce(options, s, logs)
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "bind") || errors.Is(err, syscall.EADDRINUSE) {
+			return nil, errors.New("内核启动失败，请检查代理端口是否被占用及节点参数")
+		}
+		return nil, err
+	}
+	return inst, nil
+}
+
+func startWithControllerRetry(maxAttempts int, startOnce func() (*instance, string, error)) (*instance, error) {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		inst, addr, err := startOnce()
+		if err == nil {
+			return inst, nil
+		}
+		lastErr = err
+		if !isControllerBindError(err, addr) {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
+func isControllerBindError(err error, addr string) bool {
+	if err == nil || addr == "" {
+		return false
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, addr) {
+		return false
+	}
+	lower := strings.ToLower(msg)
+	return errors.Is(err, syscall.EADDRINUSE) ||
+		strings.Contains(lower, "address already in use") ||
+		strings.Contains(lower, "only one usage of each socket address") ||
+		strings.Contains(lower, "bind:")
+}
+
+func startInstanceOnce(options option.Options, s spec.RunSpec, logs *logBuffer) (*instance, string, error) {
 	address, secret, err := controllerCredentials()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	options.Experimental = &option.ExperimentalOptions{ClashAPI: &option.ClashAPIOptions{
 		ExternalController: address, Secret: secret, DefaultMode: s.Mode,
@@ -44,7 +94,7 @@ func newInstance(options option.Options, s spec.RunSpec, logs *logBuffer) (*inst
 	core, err := box.New(box.Options{Context: ctx, Options: options})
 	if err != nil {
 		cancel()
-		return nil, errors.New("内核配置初始化失败，请检查节点参数")
+		return nil, address, errors.New("内核配置初始化失败，请检查节点参数")
 	}
 	// Passing PlatformLogWriter to box.New implicitly enables sing-box's
 	// cache.db. Attach after construction to preserve Ferry's own state source.
@@ -55,13 +105,16 @@ func newInstance(options option.Options, s spec.RunSpec, logs *logBuffer) (*inst
 	}
 	if err := core.Start(); err != nil {
 		cancel() // sing-box Start closes partial instances on failure.
-		return nil, errors.New("内核启动失败，请检查代理端口是否被占用及节点参数")
+		if isControllerBindError(err, address) {
+			return nil, address, err
+		}
+		return nil, address, errors.New("内核启动失败，请检查代理端口是否被占用及节点参数")
 	}
 	return &instance{box: core, cancel: cancel, address: address, secret: secret,
 		client: &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}},
 		groups: selectionGroups(s), nodes: nodeSet(s), ruleLookup: buildRuleLookup(core, s),
 		proxyTraffic: proxyTraffic, started: time.Now(),
-	}, nil
+	}, address, nil
 }
 
 func buildRuleLookup(core *box.Box, s spec.RunSpec) map[string]compile.RuleMeta {

@@ -33,6 +33,9 @@ export interface MemberView {
   readonly badge: string;
   /** server:port，仅节点有。 */
   readonly address: string;
+  /** 前置代理目标 ID 与展示名（链式代理），无则为空串。 */
+  readonly detour: string;
+  readonly detourName: string;
   readonly latencyMs: number;
   /** idle / testing / ok / timeout；分组与未知成员恒为 idle。 */
   readonly latencyStatus: string;
@@ -117,6 +120,8 @@ function nodeMember(node: Node, selected: boolean): MemberView {
     protocol: protocolLabel(node.type),
     badge: protocolBadge(node.type),
     address: formatAddress(node.server, node.port),
+    detour: node.detour ?? '',
+    detourName: node.detourName ?? '',
     latencyMs: node.latencyMs,
     latencyStatus: node.latencyStatus,
     favorite: node.favorite,
@@ -132,6 +137,8 @@ function groupMember(group: Group, selected: boolean): MemberView {
     protocol: t('分组', 'Group'),
     badge: t('组', 'GRP'),
     address: '',
+    detour: '',
+    detourName: '',
     latencyMs: -1,
     latencyStatus: LATENCY_IDLE,
     favorite: false,
@@ -147,6 +154,8 @@ function unknownMember(id: string, selected: boolean): MemberView {
     protocol: t('未知成员', 'Unknown'),
     badge: '?',
     address: '',
+    detour: '',
+    detourName: '',
     latencyMs: -1,
     latencyStatus: LATENCY_IDLE,
     favorite: false,
@@ -307,4 +316,62 @@ export function latencyTargets(list: NodeList, groupId?: string): string[] {
   if (group === undefined) return [];
   const known = new Set(list.nodes.map((node) => node.id));
   return [...new Set(group.members)].filter((id) => known.has(id));
+}
+
+const MAX_DETOUR_HOPS = 4;
+
+/** 过滤出不会引起环路或超过 4 跳的合法前置代理候选项（节点与策略组）。 */
+export function validDetourCandidates(list: NodeList, nodeId: string): { nodes: Node[]; groups: Group[] } {
+  const detours = new Map<string, string>();
+  for (const n of list.nodes) {
+    if ((n.detour ?? '') !== '') detours.set(n.id, n.detour!);
+  }
+  const groupMap = new Map<string, Group>(list.groups.map((g) => [g.id, g]));
+
+  const canUse = (candidateId: string): boolean => {
+    if (candidateId === '' || candidateId === nodeId) return false;
+    const trial = new Map(detours);
+    trial.set(nodeId, candidateId);
+    const visiting = new Set<string>();
+    const memo = new Map<string, number>();
+
+    const measure = (id: string): number => {
+      if (visiting.has(id)) return Number.POSITIVE_INFINITY;
+      const cached = memo.get(id);
+      if (cached !== undefined) return cached;
+      visiting.add(id);
+      let hops = 0;
+      const next = trial.get(id);
+      if (next !== undefined) {
+        const sub = measure(next);
+        hops = Number.isFinite(sub) ? sub + 1 : Number.POSITIVE_INFINITY;
+      } else {
+        const grp = groupMap.get(id);
+        if (grp !== undefined) {
+          for (const member of grp.members) {
+            const sub = measure(member);
+            if (!Number.isFinite(sub)) {
+              hops = Number.POSITIVE_INFINITY;
+              break;
+            }
+            if (sub > hops) hops = sub;
+          }
+        }
+      }
+      visiting.delete(id);
+      memo.set(id, hops);
+      return hops;
+    };
+
+    for (const id of trial.keys()) {
+      const h = measure(id);
+      if (!Number.isFinite(h) || h > MAX_DETOUR_HOPS) return false;
+    }
+    return true;
+  };
+
+  return {
+    nodes: list.nodes.filter((n) => canUse(n.id)),
+    groups: list.groups.filter((g) => g.id !== '' && canUse(g.id)),
+  };
 }

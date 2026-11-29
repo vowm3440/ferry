@@ -8,6 +8,7 @@ type Connection struct {
 	Host        string   `json:"host"`
 	Port        int      `json:"port"`
 	Network     string   `json:"network,omitempty"`
+	Inbound     string   `json:"inbound,omitempty"`
 	RuleName    string   `json:"ruleName"`
 	RuleID      string   `json:"ruleId,omitempty"`
 	RuleDetail  string   `json:"ruleDetail,omitempty"`

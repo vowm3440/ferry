@@ -15,13 +15,17 @@ var (
 	procShellExecuteW  = shell32DLL.NewProc("ShellExecuteW")
 )
 
+func silentInstallerParams() string {
+	return "/S /LAUNCH"
+}
+
 func launchInstallerExecutable(clean string) error {
 	verb, _ := windows.UTF16PtrFromString("open")
 	file, err := windows.UTF16PtrFromString(clean)
 	if err != nil {
 		return errors.New("安装程序路径无效")
 	}
-	params, _ := windows.UTF16PtrFromString("/S")
+	params, _ := windows.UTF16PtrFromString(silentInstallerParams())
 	dir, _ := windows.UTF16PtrFromString(filepath.Dir(clean))
 	r1, _, callErr := procShellExecuteW.Call(
 		0,

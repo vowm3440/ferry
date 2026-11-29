@@ -26,6 +26,8 @@ export interface UsageView {
   readonly hasTotal: boolean;
   readonly usedText: string;
   readonly totalText: string;
+  /** 已知剩余流量文本（如「88.5 GB」），未知时为空串。 */
+  readonly remainingText: string;
   /** 0–100，进度条的宽度。 */
   readonly percent: number;
   /** 「42%」；不知道总量时为空串。 */
@@ -52,15 +54,17 @@ function usageLevel(percent: number): UsageLevel {
   return 'ok';
 }
 
-export function usageView(usedBytes: number, totalBytes: number): UsageView {
+export function usageView(usedBytes: number, totalBytes: number, remainingBytes = 0): UsageView {
   const used = positive(usedBytes);
   const total = positive(totalBytes);
+  const remain = positive(remainingBytes);
   if (total === 0) {
     return {
-      empty: used === 0,
+      empty: used === 0 && remain === 0,
       hasTotal: false,
       usedText: used === 0 ? MISSING : formatBytes(used),
       totalText: MISSING,
+      remainingText: remain === 0 ? '' : formatBytes(remain),
       percent: 0,
       percentText: '',
       level: 'ok',
@@ -68,11 +72,13 @@ export function usageView(usedBytes: number, totalBytes: number): UsageView {
   }
   // 向下取整：没用满就不显示 100%。
   const percent = Math.min(100, Math.floor((used / total) * 100));
+  const left = Math.max(0, total - used);
   return {
     empty: false,
     hasTotal: true,
     usedText: formatBytes(used),
     totalText: formatBytes(total),
+    remainingText: formatBytes(left),
     percent,
     percentText: `${percent}%`,
     level: usageLevel(percent),

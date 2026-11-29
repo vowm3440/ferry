@@ -34,7 +34,11 @@ func (s *System) SetSysProxy(ctx context.Context, on bool) error {
 	if s.session.state(ctx).Status != "running" {
 		return errors.New("请先启动内核，再启用系统代理")
 	}
-	return s.session.proxy.Enable(int(s.session.config.Inbound.MixedPort))
+	if err := s.session.proxy.Enable(int(s.session.config.Inbound.MixedPort)); err != nil {
+		return err
+	}
+	s.session.markSceneManualOverrideLocked()
+	return nil
 }
 func (s *System) SysProxyStatus(context.Context) (SysProxyStatus, error) {
 	s.session.mu.Lock()

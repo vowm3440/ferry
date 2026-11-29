@@ -168,8 +168,11 @@ func TestModeBeforeStartAndFavoriteUpdate(t *testing.T) {
 	if err := core.SetMode(ctx, "invalid"); err == nil {
 		t.Fatal("invalid mode accepted")
 	}
-	if err := core.SelectNode(ctx, "proxy", "test"); err == nil {
-		t.Fatal("selection before start accepted")
+	if err := core.SelectNode(ctx, "proxy", "test"); err != nil {
+		t.Fatalf("offline selection should prepare the next start: %v", err)
+	}
+	if err := core.SelectNode(ctx, "proxy", "missing"); err == nil {
+		t.Fatal("invalid offline node selection accepted")
 	}
 	if err := nodes.SetFavorite(ctx, "test", true); err != nil {
 		t.Fatal(err)
@@ -209,5 +212,35 @@ func TestSettingsValidationPreservesPreviousConfiguration(t *testing.T) {
 		if current.MixedPort != 7890 || current.Theme != "system" || current.AutoStart {
 			t.Fatal("failed settings update changed state")
 		}
+	}
+}
+
+func TestSettingsSetPreservesTunEnabled(t *testing.T) {
+	s, _ := configured(t)
+	s.mu.Lock()
+	s.config.Inbound.Tun.Enabled = true
+	s.mu.Unlock()
+
+	settings := &Settings{s}
+	ctx := context.Background()
+	v, err := settings.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Language = "en-US"
+	v.MixedPort = 7899
+	v.Tun.MTU = 1480
+	v.Tun.Excludes = []string{"10.0.0.0/8"}
+	if err := settings.Set(ctx, v); err != nil {
+		t.Fatalf("settings.Set failed: %v", err)
+	}
+	s.mu.Lock()
+	tun := s.config.Inbound.Tun
+	s.mu.Unlock()
+	if !tun.Enabled {
+		t.Fatal("settings.Set silently reset Tun.Enabled to false")
+	}
+	if tun.MTU != 1480 || len(tun.Excludes) != 1 || tun.Excludes[0] != "10.0.0.0/8" {
+		t.Fatalf("unexpected TUN settings after save: %+v", tun)
 	}
 }

@@ -31,7 +31,7 @@ type savedSession struct {
 	Settings  SettingsValue       `json:"settings"`
 	Favorites map[string]bool     `json:"favorites"`
 	Subs      []savedSubscription `json:"subscriptions"`
-	Selected  map[string]string   `json:"-"`
+	Selected  map[string]string   `json:"selected,omitempty"`
 }
 
 func NewPersistentSession(remote Remote, storage Storage) (*Session, error) {
@@ -57,9 +57,12 @@ func NewPersistentSession(remote Remote, storage Storage) (*Session, error) {
 func (s *Session) snapshot() savedSession {
 	state := savedSession{Version: 1, Config: s.config, Settings: s.settings,
 		Favorites: maps.Clone(s.favorites), Selected: maps.Clone(s.selected), Subs: []savedSubscription{}}
+	state.Config.Inbound.ExtraInbounds = cloneExtraInbounds(s.config.Inbound.ExtraInbounds)
 	state.Config.RuleSets = slices.Clone(s.config.RuleSets)
 	state.Config.DNS.Servers = cloneDNSServers(s.config.DNS.Servers)
 	state.Config.DNS.Rules = cloneDNSRules(s.config.DNS.Rules)
+	state.Settings.ExtraInbounds = cloneExtraInbounds(s.settings.ExtraInbounds)
+	state.Settings.Scenes = cloneScenes(s.settings.Scenes)
 	state.Settings.Tun.Excludes = slices.Clone(s.settings.Tun.Excludes)
 	state.Settings.DNS.Servers = cloneDNSServers(s.settings.DNS.Servers)
 	state.Settings.DNS.Rules = cloneDNSRules(s.settings.DNS.Rules)

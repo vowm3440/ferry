@@ -1,13 +1,16 @@
 <script lang="ts">
-  import { CAP_SERVICE, CAP_TUN, type SettingsValue } from '../../lib/api';
+  import { CAP_SERVICE, CAP_TUN, CAP_TUN_SELFHEAL, messageOfError, type SettingsValue, type VirtualAdapter } from '../../lib/api';
   import Icon from '../../lib/components/Icon.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
   import { DEFAULT_TUN_EXCLUDES, checkCidr } from '../../lib/settings-view';
   import { caps } from '../../lib/stores/caps.svelte';
+  import { connection } from '../../lib/stores/connection.svelte';
   import { system, type ServiceAction } from '../../lib/stores/system.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
   import SettingRow from './SettingRow.svelte';
+
+  const DOCKER_TUN_EXCLUDES: readonly string[] = ['172.17.0.0/16', '192.168.65.0/24'];
 
   interface Props {
     value: SettingsValue;
@@ -19,9 +22,13 @@
 
   let cidrInput = $state('');
   let cidrError = $state('');
+  let scanningAdapters = $state(false);
+  let detectedAdapters = $state.raw<VirtualAdapter[]>([]);
+  let scanAttempted = $state(false);
 
   const canService = $derived(caps.has(CAP_SERVICE));
   const canTun = $derived(caps.has(CAP_TUN));
+  const canSelfHeal = $derived(caps.has(CAP_TUN_SELFHEAL));
   const svc = $derived(system.service);
   const busy = $derived(system.serviceAction !== '');
 
@@ -63,10 +70,46 @@
     updateTun({ excludes: value.tun.excludes.filter((item) => item !== target) });
   }
 
-  function fillDefaults(): void {
+  function mergeCidrs(extra: readonly string[]): void {
     cidrError = '';
-    const merged = [...new Set([...value.tun.excludes, ...DEFAULT_TUN_EXCLUDES])].slice(0, 256);
+    const merged = [...new Set([...value.tun.excludes, ...extra])].slice(0, 256);
     updateTun({ excludes: merged });
+  }
+
+  function fillDefaults(): void {
+    mergeCidrs(DEFAULT_TUN_EXCLUDES);
+  }
+
+  function fillDocker(): void {
+    mergeCidrs(DOCKER_TUN_EXCLUDES);
+  }
+
+  async function scanAdapters(): Promise<void> {
+    const backend = connection.backend;
+    if (backend === null || scanningAdapters) return;
+    scanningAdapters = true;
+    cidrError = '';
+    try {
+      detectedAdapters = await backend.detectVirtualAdapters();
+      scanAttempted = true;
+    } catch (cause: unknown) {
+      cidrError = messageOfError(cause);
+    } finally {
+      scanningAdapters = false;
+    }
+  }
+
+  function toggleAdapterCidrs(adapter: VirtualAdapter, include: boolean): void {
+    if (include) {
+      mergeCidrs(adapter.cidrs);
+    } else {
+      const removeSet = new Set(adapter.cidrs);
+      updateTun({ excludes: value.tun.excludes.filter((c) => !removeSet.has(c)) });
+    }
+  }
+
+  function adapterIncluded(adapter: VirtualAdapter): boolean {
+    return adapter.cidrs.length > 0 && adapter.cidrs.every((c) => value.tun.excludes.includes(c));
   }
 
   function clearExcludes(): void {
@@ -178,7 +221,13 @@
           <Icon name="plus" />{tr('添加', 'Add')}
         </button>
         <button type="button" class="btn sm" disabled={!canTun || disabled} onclick={fillDefaults}>
-          {tr('常用局域网', 'LAN Presets')}
+          {tr('局域网预设', 'LAN Preset')}
+        </button>
+        <button type="button" class="btn sm" disabled={!canTun || disabled} onclick={fillDocker}>
+          {tr('Docker 网段', 'Docker Preset')}
+        </button>
+        <button type="button" class="btn sm" disabled={!canTun || disabled || scanningAdapters} onclick={() => void scanAdapters()}>
+          {scanningAdapters ? tr('探测中…', 'Scanning…') : tr('探测虚拟网卡', 'Scan Virtual NICs')}
         </button>
         {#if value.tun.excludes.length > 0}
           <button type="button" class="btn sm" disabled={!canTun || disabled} onclick={clearExcludes}>
@@ -186,6 +235,27 @@
           </button>
         {/if}
       </div>
+      {#if scanAttempted}
+        <div class="nic-box">
+          {#if detectedAdapters.length === 0}
+            <span class="nic-empty">{tr('未检测到活跃的 WSL / Hyper-V / Docker / Tailscale / ZeroTier 虚拟网卡。', 'No active WSL / Hyper-V / Docker / Tailscale / ZeroTier virtual adapters detected.')}</span>
+          {:else}
+            {#each detectedAdapters as adapter (adapter.name)}
+              <label class="nic-item">
+                <input
+                  type="checkbox"
+                  checked={adapterIncluded(adapter)}
+                  disabled={!canTun || disabled}
+                  onchange={(e) => toggleAdapterCidrs(adapter, e.currentTarget.checked)}
+                />
+                <span class="pill">{adapter.category}</span>
+                <span class="nic-name">{adapter.name}</span>
+                <span class="mono nic-cidrs">{adapter.cidrs.join(', ')}</span>
+              </label>
+            {/each}
+          {/if}
+        </div>
+      {/if}
       {#if value.tun.excludes.length > 0}
         <div class="cidr-chips">
           {#each value.tun.excludes as cidr (cidr)}
@@ -223,6 +293,14 @@
       />
     </label>
   </SettingRow>
+  {#if canSelfHeal}
+    <SettingRow
+      title={tr('休眠唤醒与网络自愈', 'Sleep/Wake & Network Self-Heal')}
+      desc={tr('TUN 运行时自动监听休眠唤醒与路由/网卡变化，经防抖冷却后自动恢复 TUN 与 IPv4/IPv6 探测状态', 'Automatically recovers TUN and re-probes IPv4/IPv6 on power resume or route changes with debounce & cooldown')}
+    >
+      <span class="pill ok">{tr('已内置启用', 'Built-in Active')}</span>
+    </SettingRow>
+  {/if}
 {/if}
 
 <style>
@@ -297,5 +375,37 @@
   .mtu {
     width: 100px;
     min-width: 90px;
+  }
+
+  .nic-box {
+    display: grid;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: var(--r);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+
+  .nic-empty {
+    font-size: 12px;
+    color: var(--text-3);
+  }
+
+  .nic-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+
+  .nic-name {
+    font-weight: 500;
+  }
+
+  .nic-cidrs {
+    font-size: 11.5px;
+    color: var(--text-3);
   }
 </style>

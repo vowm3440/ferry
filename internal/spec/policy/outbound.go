@@ -11,6 +11,13 @@ import (
 
 var errOutbound = errors.New("节点出站配置无效或包含当前阶段不支持的字段")
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var detourIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+
+// DetourSupported reports whether sing-box v1.14.4 supports DialerOptions.detour for kind.
+func DetourSupported(kind string) bool {
+	_, ok := protocolFields[kind]
+	return ok
+}
 
 // SanitizeOutbound validates every accepted field and preserves its value.
 // Unsupported features are rejected, never silently removed.
@@ -35,11 +42,14 @@ func SanitizeOutbound(data json.RawMessage) (json.RawMessage, error) {
 func validOutbound(o map[string]any) bool {
 	kind, _ := o["type"].(string)
 	fields, ok := protocolFields[kind]
-	if !ok || !allowed(o, "type server server_port "+fields) {
+	if !ok || !allowed(o, "type server server_port detour "+fields) {
 		return false
 	}
 	server, ok := o["server"].(string)
 	if !ok || !Host(server) || !integer(o["server_port"], 1, 65535) {
+		return false
+	}
+	if !validDetourField(o) {
 		return false
 	}
 	if !optionalStrings(o, "username password method version uuid flow network security congestion_control udp_relay_mode", 8192) {
@@ -55,6 +65,22 @@ func validOutbound(o map[string]any) bool {
 		return false
 	}
 	return validProtocol(kind, o)
+}
+
+func validDetourField(o map[string]any) bool {
+	raw, exists := o["detour"]
+	if !exists {
+		return true
+	}
+	text, ok := raw.(string)
+	if !ok || !detourIDPattern.MatchString(text) {
+		return false
+	}
+	switch strings.ToLower(text) {
+	case "direct", "__direct", "block", "__block", "reject":
+		return false
+	}
+	return true
 }
 
 var protocolFields = map[string]string{

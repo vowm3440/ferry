@@ -89,7 +89,13 @@ async function nodesSection(page, tick) {
     listed.slice(0, 220),
   );
   check('C6 默认选中第一个成员', (await page.eval(CURRENT_NODE)) === '节点甲', await page.eval(CURRENT_NODE));
-  check('C6 未启动时不能切换节点', (await page.eval(`document.querySelector('button[aria-label="使用节点 节点乙"]')?.disabled`)) === true);
+  check('C6 未启动时也可以预先切换节点', (await page.eval(`document.querySelector('button[aria-label="使用节点 节点乙"]')?.disabled`)) === false);
+
+  await page.click('button[aria-label="使用节点 节点乙"]');
+  check('C6 离线切换走 Core.SelectNode(分组, 节点)', JSON.stringify(lastCall('Core.SelectNode')?.args ?? null) === '["proxy","b"]');
+  check('C6 离线切换后「当前」标记立即移到新节点', await page.waitFor(`${CURRENT_NODE} === '节点乙'`), await page.eval(CURRENT_NODE));
+  await page.click('button[aria-label="使用节点 节点甲"]');
+  await page.waitFor(`${CURRENT_NODE} === '节点甲'`);
 
   await page.click('button[aria-label="收藏 节点乙"]');
   const favorite = lastCall('Nodes.SetFavorite')?.args ?? null;
@@ -109,9 +115,9 @@ async function nodesSection(page, tick) {
 
   console.log('\n== C7 启动内核并切换节点 ==');
   await page.clickText('启动内核', '.inline-note button');
-  check('C7 节点页可以直接启动内核', await page.waitFor(`document.querySelector('button[aria-label="使用节点 节点乙"]')?.disabled === false`));
+  check('C7 节点页可以直接启动内核', await page.waitFor(`document.querySelector('.inline-note') === null`));
   await tick();
-  check('C7 启动后未运行提示消失', await page.eval(`!document.body.innerText.includes('启动后才能切换出口节点')`));
+  check('C7 启动后未运行提示消失', await page.eval(`!document.body.innerText.includes('内核未运行')`));
 
   await page.click('button[aria-label="使用节点 节点乙"]');
   const select = lastCall('Core.SelectNode')?.args ?? null;
@@ -313,6 +319,7 @@ async function focusSection(page, tick) {
   };
 
   // 节点页：切换成功后「使用」按钮会消失，失败时保留。
+  fake.s.selected.clear();
   await power('内核运行中');
   await goPage(page, 2);
   await page.waitFor(`document.querySelector('button[aria-label="使用节点 节点乙"]')?.disabled === false`);

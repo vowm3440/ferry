@@ -167,7 +167,6 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
       s.error = '';
       s.startedAt = Date.now();
       s.ticks = 0;
-      s.selected = new Map();
     },
     'Core.Stop': () => {
       s.status = 'stopped';
@@ -181,7 +180,6 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
       s.mode = mode;
     },
     'Core.SelectNode': (groupId, nodeId) => {
-      if (s.status !== 'running') throw new Rejected('请先启动内核再切换节点');
       s.selected.set(groupId, nodeId);
     },
     'Nodes.List': () => {

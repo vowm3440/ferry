@@ -137,6 +137,22 @@ class NodesStore {
     }
   }
 
+  async setDetour(nodeId: string, detourId: string): Promise<ActionResult> {
+    const backend = this.#backend;
+    if (backend === null) return failureMessage(tr('未连接到桌面后端', 'Not connected to desktop backend'));
+    if (this.savingGroup) return failureMessage(tr('上一个节点操作还在进行中，请稍候', 'Node operation in progress; please wait'));
+    this.savingGroup = true;
+    try {
+      await backend.nodesSetDetour(nodeId, detourId);
+      await this.refresh();
+      return SUCCESS;
+    } catch (error: unknown) {
+      return failure(error);
+    } finally {
+      if (this.#backend === backend) this.savingGroup = false;
+    }
+  }
+
   async saveGroup(group: Group): Promise<ActionResult> {
     const backend = this.#backend;
     if (backend === null) return failureMessage(tr('未连接到桌面后端', 'Not connected to desktop backend'));

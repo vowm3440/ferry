@@ -118,7 +118,7 @@ func clashWireGuard(o, raw map[string]any) string {
 }
 
 func singboxWireGuardEndpoint(raw map[string]any) (draft, string) {
-	known := []string{"type", "tag", "address", "private_key", "mtu", "peers"}
+	known := []string{"type", "tag", "address", "private_key", "mtu", "peers", "detour"}
 	for key := range raw {
 		if !containsKey(known, key) {
 			return draft{}, "WireGuard 端点含暂不支持的字段"
@@ -142,6 +142,10 @@ func buildWireGuardEndpointDraft(raw, peer map[string]any) (draft, string) {
 			return draft{}, "WireGuard 对端含暂不支持的字段"
 		}
 	}
+	detour, reason := parseDetourField(raw["detour"])
+	if reason != "" {
+		return draft{}, reason
+	}
 	o := map[string]any{
 		"type":            "wireguard",
 		"server":          peer["address"],
@@ -160,7 +164,7 @@ func buildWireGuardEndpointDraft(raw, peer map[string]any) (draft, string) {
 		o["mtu"] = v
 	}
 	name, _ := raw["tag"].(string)
-	return draft{name: name, outbound: o}, ""
+	return draft{name: name, detour: detour, outbound: o}, ""
 }
 
 func exportWireGuardURI(u *url.URL, q url.Values, o map[string]any) error {
@@ -217,7 +221,7 @@ func exportWireGuardClash(r, o map[string]any) error {
 	return nil
 }
 
-func exportWireGuardSingbox(o map[string]any, name string) map[string]any {
+func exportWireGuardSingbox(o map[string]any, name, detour string) map[string]any {
 	peer := map[string]any{
 		"address":     o["server"],
 		"port":        o["server_port"],
@@ -239,6 +243,9 @@ func exportWireGuardSingbox(o map[string]any, name string) map[string]any {
 	}
 	if v, ok := o["mtu"]; ok {
 		ep["mtu"] = v
+	}
+	if detour != "" {
+		ep["detour"] = detour
 	}
 	return ep
 }

@@ -12,6 +12,7 @@
     onToggle: () => void;
     onSelect: (member: MemberView) => Promise<void>;
     onFavorite: (member: MemberView, next: boolean) => void;
+    onDetour?: (member: MemberView) => void;
     /** 给这个分组测速；不提供时不显示按钮（后端没有测速能力）。 */
     onTest?: () => void;
     /** 编辑自定义分组；不提供时不显示按钮。 */
@@ -20,7 +21,7 @@
     testing?: boolean;
   }
 
-  let { group, open, selectable, onToggle, onSelect, onFavorite, onTest, onEdit, testing = false }: Props = $props();
+  let { group, open, selectable, onToggle, onSelect, onFavorite, onDetour, onTest, onEdit, testing = false }: Props = $props();
 
   const KIND_LABELS = $derived<Readonly<Record<GroupKind, string>>>({
     select: tr('手动选择', 'Select'),
@@ -74,7 +75,7 @@
     {/if}
     <ul class="rows">
       {#each group.members as member (member.id)}
-        <NodeCard {member} groupId={group.id} {manual} {selectable} {onSelect} {onFavorite} />
+        <NodeCard {member} groupId={group.id} {manual} {selectable} {onSelect} {onFavorite} {onDetour} />
       {:else}
         <li class="no-match muted">{tr('没有匹配的节点', 'No matching nodes')}</li>
       {/each}

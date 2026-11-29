@@ -12,12 +12,17 @@ import type { Backend, EventHandler, Unsubscribe } from './backend';
 import { toBackendError } from './errors';
 import { parseCoreState, parseGroup, parseNodeList, parseSettings, parseSubscription, parseSubscriptions, parseTraffic } from './parse';
 import {
+  parseBackupInfo,
   parseCapabilities,
   parseConnections,
+  parseExcludePresets,
   parseLanShare,
   parseLatencyResult,
   parseLogEntries,
+  parseNetworkFingerprint,
+  parseSceneStatus,
   parseSysProxyStatus,
+  parseVirtualAdapters,
 } from './parse-inspect';
 import {
   parseAppGroup,
@@ -34,7 +39,23 @@ import {
 } from './parse-rules';
 import { loadRuntime, type WailsRuntime } from './runtime';
 import { EVENT_LOGS, type BackendEvent, type CoreState, type Group, type NodeList, type SettingsValue, type Subscription, type Traffic } from './types';
-import type { Connection, DeepLink, DeepLinkPreview, LanShare, LogEntry, ServiceStatus, SysProxyStatus, TunStatus, UpdateInfo, UpdateState } from './types-inspect';
+import type {
+  BackupInfo,
+  Connection,
+  DeepLink,
+  DeepLinkPreview,
+  ExcludePreset,
+  LanShare,
+  LogEntry,
+  NetworkFingerprint,
+  SceneStatus,
+  ServiceStatus,
+  SysProxyStatus,
+  TunStatus,
+  UpdateInfo,
+  UpdateState,
+  VirtualAdapter,
+} from './types-inspect';
 import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
 
 /** Go 服务所在的包路径（ferry/internal/app）。 */
@@ -54,6 +75,7 @@ export const METHODS = {
   coreLatencyTest: method('Core.LatencyTest'),
   nodesList: method('Nodes.List'),
   nodesSetFavorite: method('Nodes.SetFavorite'),
+  nodesSetDetour: method('Nodes.SetDetour'),
   nodesSaveGroup: method('Nodes.SaveGroup'),
   nodesRemoveGroup: method('Nodes.RemoveGroup'),
   subsList: method('Subs.List'),
@@ -117,7 +139,12 @@ export const METHODS = {
   setTun: method('System.SetTun'),
   exportBackup: method('System.ExportBackup'),
   restoreBackup: method('System.RestoreBackup'),
+  inspectBackup: method('System.InspectBackup'),
+  exportPortableBackup: method('System.ExportPortableBackup'),
+  restorePortableBackup: method('System.RestorePortableBackup'),
   exportDiagnostics: method('System.ExportDiagnostics'),
+  detectVirtualAdapters: method('System.DetectVirtualAdapters'),
+  tunExcludePresets: method('System.TunExcludePresets'),
   testInbound: method('System.TestInbound'),
   openConfigDir: method('System.OpenConfigDir'),
   openLogDir: method('System.OpenLogDir'),
@@ -129,6 +156,10 @@ export const METHODS = {
   checkUpdate: method('System.CheckUpdate'),
   applyUpdate: method('System.ApplyUpdate'),
   installUpdate: method('System.InstallUpdate'),
+  scenesStatus: method('Scenes.Status'),
+  scenesSetPaused: method('Scenes.SetPaused'),
+  scenesEvaluateNow: method('Scenes.EvaluateNow'),
+  scenesCurrentNetwork: method('Scenes.CurrentNetwork'),
 } as const;
 
 /**
@@ -213,6 +244,10 @@ class WailsBackend implements Backend {
 
   nodesSetFavorite(id: string, on: boolean): Promise<void> {
     return this.#run(METHODS.nodesSetFavorite, id, on);
+  }
+
+  nodesSetDetour(nodeId: string, detourId: string): Promise<void> {
+    return this.#run(METHODS.nodesSetDetour, nodeId, detourId);
   }
 
   async nodesSaveGroup(group: Group): Promise<Group> {
@@ -482,8 +517,28 @@ class WailsBackend implements Backend {
     return this.#run(METHODS.restoreBackup, path);
   }
 
+  async inspectBackup(path: string): Promise<BackupInfo> {
+    return parseBackupInfo(await this.#invoke(METHODS.inspectBackup, path));
+  }
+
+  exportPortableBackup(path: string, passphrase: string): Promise<void> {
+    return this.#run(METHODS.exportPortableBackup, path, passphrase);
+  }
+
+  restorePortableBackup(path: string, passphrase: string): Promise<void> {
+    return this.#run(METHODS.restorePortableBackup, path, passphrase);
+  }
+
   exportDiagnostics(path: string): Promise<void> {
     return this.#run(METHODS.exportDiagnostics, path);
+  }
+
+  async detectVirtualAdapters(): Promise<VirtualAdapter[]> {
+    return parseVirtualAdapters(await this.#invoke(METHODS.detectVirtualAdapters));
+  }
+
+  async tunExcludePresets(): Promise<ExcludePreset[]> {
+    return parseExcludePresets(await this.#invoke(METHODS.tunExcludePresets));
   }
 
   async testInbound(): Promise<number> {
@@ -529,6 +584,22 @@ class WailsBackend implements Backend {
 
   installUpdate(): Promise<void> {
     return this.#run(METHODS.installUpdate);
+  }
+
+  async scenesStatus(): Promise<SceneStatus> {
+    return parseSceneStatus(await this.#invoke(METHODS.scenesStatus));
+  }
+
+  async scenesSetPaused(paused: boolean): Promise<SceneStatus> {
+    return parseSceneStatus(await this.#invoke(METHODS.scenesSetPaused, paused));
+  }
+
+  async scenesEvaluateNow(): Promise<SceneStatus> {
+    return parseSceneStatus(await this.#invoke(METHODS.scenesEvaluateNow));
+  }
+
+  async scenesCurrentNetwork(): Promise<NetworkFingerprint> {
+    return parseNetworkFingerprint(await this.#invoke(METHODS.scenesCurrentNetwork));
   }
 
   on(event: BackendEvent, handler: EventHandler): Unsubscribe {

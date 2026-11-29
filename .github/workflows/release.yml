@@ -20,21 +20,21 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: 'go.mod'
           cache: true
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
           cache: 'pnpm'
@@ -43,8 +43,12 @@ jobs:
       - name: Resolve version and update channel
         id: meta
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $raw = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.version }}' } else { '${{ github.ref_name }}' }
+          $raw = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_VERSION } else { $env:REF_NAME }
           $ver = $raw.TrimStart('v')
           if ($ver -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw "Invalid version: $ver" }
           $channel = if ($ver -match '-') { 'beta' } else { 'stable' }
@@ -54,17 +58,23 @@ jobs:
 
       - name: Build, verify, and package release artifacts
         shell: pwsh
-        run: .\scripts\package.ps1 -Version '${{ steps.meta.outputs.version }}' -Force
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: .\scripts\package.ps1 -Version $env:RELEASE_VERSION -Force
 
       - name: Generate signed update manifest when release key secret is set
         id: sign
         shell: pwsh
         env:
           FERRY_RELEASE_ED25519_KEY: ${{ secrets.FERRY_RELEASE_ED25519_KEY }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_CHANNEL: ${{ steps.meta.outputs.channel }}
+          GITHUB_REPO: ${{ github.repository }}
         run: |
-          $ver = '${{ steps.meta.outputs.version }}'
-          $tag = '${{ steps.meta.outputs.tag }}'
-          $channel = '${{ steps.meta.outputs.channel }}'
+          $ver = $env:RELEASE_VERSION
+          $tag = $env:RELEASE_TAG
+          $channel = $env:RELEASE_CHANNEL
           $installer = "dist/Ferry-$ver-windows-amd64-setup.exe"
           if (-not (Test-Path -LiteralPath $installer)) { throw "Missing installer: $installer" }
           if (-not $env:FERRY_RELEASE_ED25519_KEY) {
@@ -72,19 +82,13 @@ jobs:
             "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
             exit 0
           }
-          $keyFile = Join-Path $env:RUNNER_TEMP 'release-ed25519.key'
-          try {
-            [System.IO.File]::WriteAllText($keyFile, $env:FERRY_RELEASE_ED25519_KEY.Trim())
-            $url = "https://github.com/${{ github.repository }}/releases/download/$tag/Ferry-$ver-windows-amd64-setup.exe"
-            & go run ./scripts/sign-release.go -key $keyFile -version $ver -channel $channel -file $installer -url $url -out dist
-            if ($LASTEXITCODE -ne 0) { throw 'Release signing failed.' }
-            "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          } finally {
-            Remove-Item -LiteralPath $keyFile -Force -ErrorAction SilentlyContinue
-          }
+          $url = "https://github.com/$env:GITHUB_REPO/releases/download/$tag/Ferry-$ver-windows-amd64-setup.exe"
+          & go run ./scripts/sign-release.go -key-env FERRY_RELEASE_ED25519_KEY -version $ver -channel $channel -file $installer -url $url -out dist
+          if ($LASTEXITCODE -ne 0) { throw 'Release signing failed.' }
+          "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Upload packaged release workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ferry-release-${{ steps.meta.outputs.version }}
           path: dist/Ferry-${{ steps.meta.outputs.version }}-*
@@ -92,7 +96,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: steps.sign.outputs.signed == 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           prerelease: ${{ steps.meta.outputs.channel == 'beta' }}

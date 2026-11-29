@@ -35,6 +35,11 @@ func compileDNS(s spec.RunSpec) map[string]any {
 		}
 		servers = append(servers, fakeip)
 		inbounds := []string{"__mixed"}
+		for _, b := range s.Inbound.ExtraInbounds {
+			if b.Enabled {
+				inbounds = append(inbounds, ExtraInboundTag(b.ID))
+			}
+		}
 		if s.Inbound.Tun.Enabled {
 			inbounds = append(inbounds, "__tun")
 		}

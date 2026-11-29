@@ -7,7 +7,23 @@
  */
 
 import type { BackendEvent, CoreState, Group, NodeList, SettingsValue, Subscription, Traffic } from './types';
-import type { Connection, DeepLink, DeepLinkPreview, LanShare, LogEntry, ServiceStatus, SysProxyStatus, TunStatus, UpdateInfo, UpdateState } from './types-inspect';
+import type {
+  BackupInfo,
+  Connection,
+  DeepLink,
+  DeepLinkPreview,
+  ExcludePreset,
+  LanShare,
+  LogEntry,
+  NetworkFingerprint,
+  SceneStatus,
+  ServiceStatus,
+  SysProxyStatus,
+  TunStatus,
+  UpdateInfo,
+  UpdateState,
+  VirtualAdapter,
+} from './types-inspect';
 import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
 
 export type BackendKind = 'wails' | 'demo';
@@ -32,6 +48,7 @@ export interface CoreApi {
 export interface NodesApi {
   nodesList(): Promise<NodeList>;
   nodesSetFavorite(id: string, on: boolean): Promise<void>;
+  nodesSetDetour(nodeId: string, detourId: string): Promise<void>;
   nodesSaveGroup(group: Group): Promise<Group>;
   nodesRemoveGroup(id: string): Promise<void>;
 }
@@ -146,7 +163,12 @@ export interface SystemApi {
   /** 以下三个方法的 path 都来自系统的文件选择框，且导出目标必须尚不存在。 */
   exportBackup(path: string): Promise<void>;
   restoreBackup(path: string): Promise<void>;
+  inspectBackup(path: string): Promise<BackupInfo>;
+  exportPortableBackup(path: string, passphrase: string): Promise<void>;
+  restorePortableBackup(path: string, passphrase: string): Promise<void>;
   exportDiagnostics(path: string): Promise<void>;
+  detectVirtualAdapters(): Promise<VirtualAdapter[]>;
+  tunExcludePresets(): Promise<ExcludePreset[]>;
   /** 探测混合端口是否可用或测延迟（毫秒）。 */
   testInbound(): Promise<number>;
   openConfigDir(): Promise<void>;
@@ -161,6 +183,13 @@ export interface SystemApi {
   installUpdate(): Promise<void>;
 }
 
+export interface ScenesApi {
+  scenesStatus(): Promise<SceneStatus>;
+  scenesSetPaused(paused: boolean): Promise<SceneStatus>;
+  scenesEvaluateNow(): Promise<SceneStatus>;
+  scenesCurrentNetwork(): Promise<NetworkFingerprint>;
+}
+
 export interface Backend
   extends CoreApi,
     NodesApi,
@@ -170,7 +199,8 @@ export interface Backend
     LogsApi,
     RulesApi,
     SettingsApi,
-    SystemApi {
+    SystemApi,
+    ScenesApi {
   readonly kind: BackendKind;
 
   /** 订阅后端事件，返回取消订阅函数。 */

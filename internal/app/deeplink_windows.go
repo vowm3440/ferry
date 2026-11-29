@@ -19,50 +19,92 @@ type DeepLinkRegistrar interface {
 }
 
 type RegistryDeepLink struct {
-	KeyPath    string
-	Executable string
+	KeyPath        string
+	MachineKeyPath string
+	machineRoot    registry.Key
+	Executable     string
 }
 
 func NewWindowsDeepLinkRegistrar(executable string) *RegistryDeepLink {
 	return &RegistryDeepLink{
-		KeyPath:    defaultDeepLinkKeyPath,
-		Executable: filepath.Clean(executable),
+		KeyPath:        defaultDeepLinkKeyPath,
+		MachineKeyPath: defaultDeepLinkKeyPath,
+		machineRoot:    registry.LOCAL_MACHINE,
+		Executable:     filepath.Clean(executable),
 	}
 }
 
+func (r *RegistryDeepLink) effectiveMachineRoot() registry.Key {
+	if r.machineRoot != 0 {
+		return r.machineRoot
+	}
+	return registry.LOCAL_MACHINE
+}
+
 func (r *RegistryDeepLink) Registered() (bool, error) {
-	cmdKey := r.KeyPath + `\shell\open\command`
-	key, err := registry.OpenKey(registry.CURRENT_USER, cmdKey, registry.QUERY_VALUE)
-	if errors.Is(err, registry.ErrNotExist) {
+	want := `"` + filepath.Clean(r.Executable) + `" "%1"`
+	found, matched, err := readDeepLinkMatch(registry.CURRENT_USER, r.KeyPath, want)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		return matched, nil
+	}
+	if r.MachineKeyPath == "" {
 		return false, nil
 	}
+	_, matched, err = readDeepLinkMatch(r.effectiveMachineRoot(), r.MachineKeyPath, want)
 	if err != nil {
-		return false, errors.New("无法读取深链协议注册状态")
+		return false, err
+	}
+	return matched, nil
+}
+
+func readDeepLinkMatch(hive registry.Key, root, want string) (found bool, matched bool, err error) {
+	key, err := registry.OpenKey(hive, root+`\shell\open\command`, registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, errors.New("无法读取深链协议注册状态")
 	}
 	defer key.Close()
 	val, _, err := key.GetStringValue("")
 	if errors.Is(err, registry.ErrNotExist) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, errors.New("无法读取深链协议命令")
+		return false, false, errors.New("无法读取深链协议命令")
 	}
-	want := `"` + filepath.Clean(r.Executable) + `" "%1"`
-	return strings.EqualFold(strings.TrimSpace(val), want), nil
+	return true, strings.EqualFold(strings.TrimSpace(val), want), nil
 }
 
 func (r *RegistryDeepLink) SetRegistered(enabled bool) error {
 	if !filepath.IsAbs(r.Executable) {
 		return errors.New("应用路径无效，无法配置系统深链协议")
 	}
-	if !enabled {
-		return deleteDeepLinkTree(r.KeyPath)
+	if enabled {
+		return writeDeepLinkTreeAt(registry.CURRENT_USER, r.KeyPath, filepath.Clean(r.Executable))
 	}
-	return writeDeepLinkTree(r.KeyPath, filepath.Clean(r.Executable))
+	if err := deleteDeepLinkTreeAt(registry.CURRENT_USER, r.KeyPath); err != nil {
+		return err
+	}
+	if r.MachineKeyPath == "" {
+		return nil
+	}
+	want := `"` + filepath.Clean(r.Executable) + `" "%1"`
+	_, matched, err := readDeepLinkMatch(r.effectiveMachineRoot(), r.MachineKeyPath, want)
+	if err != nil || !matched {
+		return nil
+	}
+	if err := deleteDeepLinkTreeAt(r.effectiveMachineRoot(), r.MachineKeyPath); err != nil {
+		return errors.New("系统级深链协议由安装程序注册，需要管理员权限或卸载程序才能注销")
+	}
+	return nil
 }
 
-func writeDeepLinkTree(root, exe string) error {
-	base, _, err := registry.CreateKey(registry.CURRENT_USER, root, registry.SET_VALUE)
+func writeDeepLinkTreeAt(hive registry.Key, root, exe string) error {
+	base, _, err := registry.CreateKey(hive, root, registry.SET_VALUE)
 	if err != nil {
 		return errors.New("无法创建深链协议注册表项")
 	}
@@ -70,13 +112,13 @@ func writeDeepLinkTree(root, exe string) error {
 	if base.SetStringValue("", "URL:Ferry Protocol") != nil || base.SetStringValue("URL Protocol", "") != nil {
 		return errors.New("无法写入深链协议属性")
 	}
-	icon, _, err := registry.CreateKey(registry.CURRENT_USER, root+`\DefaultIcon`, registry.SET_VALUE)
+	icon, _, err := registry.CreateKey(hive, root+`\DefaultIcon`, registry.SET_VALUE)
 	if err != nil {
 		return errors.New("无法写入深链协议图标")
 	}
 	_ = icon.SetStringValue("", `"`+exe+`",0`)
 	icon.Close()
-	cmd, _, err := registry.CreateKey(registry.CURRENT_USER, root+`\shell\open\command`, registry.SET_VALUE)
+	cmd, _, err := registry.CreateKey(hive, root+`\shell\open\command`, registry.SET_VALUE)
 	if err != nil {
 		return errors.New("无法创建深链协议启动命令")
 	}
@@ -87,7 +129,7 @@ func writeDeepLinkTree(root, exe string) error {
 	return nil
 }
 
-func deleteDeepLinkTree(root string) error {
+func deleteDeepLinkTreeAt(hive registry.Key, root string) error {
 	subkeys := []string{
 		root + `\shell\open\command`,
 		root + `\shell\open`,
@@ -96,7 +138,7 @@ func deleteDeepLinkTree(root string) error {
 		root,
 	}
 	for _, k := range subkeys {
-		if err := registry.DeleteKey(registry.CURRENT_USER, k); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		if err := registry.DeleteKey(hive, k); err != nil && !errors.Is(err, registry.ErrNotExist) {
 			return errors.New("无法注销系统深链协议")
 		}
 	}

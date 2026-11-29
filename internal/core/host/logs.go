@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -15,15 +16,21 @@ import (
 	"github.com/sagernet/sing-box/log"
 )
 
-var logURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s]+`)
+const minGlobalSecretLen = 4
+
+var (
+	logURL                 = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s]+`)
+	structuredSecretRegexp = regexp.MustCompile(`(?i)\b(password|uuid|private_key|pre_shared_key|preshared_key|auth_str|token)\b(\s*[:=]\s*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,;}\]]+))`)
+)
 
 type logBuffer struct {
-	mu      sync.Mutex
-	entries []telemetry.LogEntry
-	start   int
-	seq     int64
-	secrets []string
-	level   log.Level
+	mu           sync.Mutex
+	entries      []telemetry.LogEntry
+	start        int
+	seq          int64
+	secrets      []string
+	shortSecrets map[string]bool
+	level        log.Level
 }
 
 func newLogBuffer() *logBuffer { return &logBuffer{level: log.LevelInfo} }
@@ -32,30 +39,78 @@ func (b *logBuffer) configure(s spec.RunSpec) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.secrets = nil
+	b.shortSecrets = nil
 	if level, err := log.ParseLevel(s.Log.Level); err == nil {
 		b.level = level
 	}
+	seen := make(map[string]bool)
 	for _, node := range s.Nodes {
 		var data map[string]any
 		if json.Unmarshal(node.Outbound, &data) == nil {
-			b.collectSecrets(data)
+			b.collectSecretsValue(data, seen)
+		}
+	}
+	sort.Slice(b.secrets, func(i, j int) bool { return len(b.secrets[i]) > len(b.secrets[j]) })
+}
+
+func (b *logBuffer) collectSecretsValue(v any, seen map[string]bool) {
+	switch typed := v.(type) {
+	case map[string]any:
+		for key, value := range typed {
+			if isSecretField(key) {
+				if secret, ok := value.(string); ok {
+					b.recordSecret(secret, seen)
+					continue
+				}
+			}
+			b.collectSecretsValue(value, seen)
+		}
+	case []any:
+		for _, item := range typed {
+			b.collectSecretsValue(item, seen)
 		}
 	}
 }
 
-func (b *logBuffer) collectSecrets(data map[string]any) {
-	for key, value := range data {
-		if nested, ok := value.(map[string]any); ok {
-			b.collectSecrets(nested)
-			continue
-		}
-		switch key {
-		case "password", "uuid", "private_key", "pre_shared_key", "preshared_key", "auth_str", "token":
-			if secret, ok := value.(string); ok && secret != "" {
-				b.secrets = append(b.secrets, secret)
-			}
-		}
+func isSecretField(key string) bool {
+	switch key {
+	case "password", "uuid", "private_key", "pre_shared_key", "preshared_key", "auth_str", "token":
+		return true
 	}
+	return false
+}
+
+func (b *logBuffer) recordSecret(secret string, seen map[string]bool) {
+	if secret == "" || seen[secret] {
+		return
+	}
+	seen[secret] = true
+	if len(secret) < minGlobalSecretLen {
+		if b.shortSecrets == nil {
+			b.shortSecrets = make(map[string]bool)
+		}
+		b.shortSecrets[secret] = true
+		return
+	}
+	b.secrets = append(b.secrets, secret)
+}
+
+func (b *logBuffer) redactMessage(message string) string {
+	message = logURL.ReplaceAllString(message, "[地址已隐藏]")
+	for _, secret := range b.secrets {
+		message = strings.ReplaceAll(message, secret, "[凭据已隐藏]")
+	}
+	if len(b.shortSecrets) > 0 {
+		message = structuredSecretRegexp.ReplaceAllStringFunc(message, func(match string) string {
+			sub := structuredSecretRegexp.FindStringSubmatch(match)
+			val := sub[3] + sub[4] + sub[5]
+			if !b.shortSecrets[val] {
+				return match
+			}
+			return sub[1] + sub[2] + "[凭据已隐藏]"
+		})
+	}
+	return message
 }
 
 func (b *logBuffer) WriteMessage(level log.Level, message string) {
@@ -64,10 +119,7 @@ func (b *logBuffer) WriteMessage(level log.Level, message string) {
 	if level > b.level {
 		return
 	}
-	message = logURL.ReplaceAllString(message, "[地址已隐藏]")
-	for _, secret := range b.secrets {
-		message = strings.ReplaceAll(message, secret, "[凭据已隐藏]")
-	}
+	message = b.redactMessage(message)
 	if len(message) > 1024 {
 		message = message[:1024]
 		for !utf8.ValidString(message) {

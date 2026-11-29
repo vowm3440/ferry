@@ -1,9 +1,20 @@
 <script lang="ts">
-  import { CAP_AUTOMATION, CAP_SYSTEM_TOOLS, messageOfError, type SettingsValue } from '../../lib/api';
+  import {
+    CAP_AUTOMATION,
+    CAP_EXTRA_INBOUNDS,
+    CAP_SYSTEM_TOOLS,
+    copyText,
+    messageOfError,
+    type PortBinding,
+    type SettingsValue,
+  } from '../../lib/api';
+  import Icon from '../../lib/components/Icon.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
+  import { nodeDisplayName } from '../../lib/nodes-view';
   import { caps } from '../../lib/stores/caps.svelte';
   import { connection } from '../../lib/stores/connection.svelte';
+  import { nodes } from '../../lib/stores/nodes.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
   import SettingRow from './SettingRow.svelte';
 
@@ -20,8 +31,38 @@
   let { value, portText, portInvalid, disabled, onChange, onPortText }: Props = $props();
 
   let probing = $state(false);
+  let newName = $state('');
+  let newPort = $state('7891');
+  let newTarget = $state('direct');
+  let newAllowLan = $state(false);
+  let bindError = $state('');
+
   const canAutomate = $derived(caps.has(CAP_AUTOMATION));
   const canTools = $derived(caps.has(CAP_SYSTEM_TOOLS));
+  const canExtraInbounds = $derived(caps.has(CAP_EXTRA_INBOUNDS));
+  const bindings = $derived(value.extraInbounds ?? []);
+
+  const portConflicts = $derived.by<Set<string>>(() => {
+    const conflicts = new Set<string>();
+    const mainPort = Number.parseInt(portText.trim(), 10);
+    const used = new Map<number, string>();
+    if (Number.isInteger(mainPort)) used.set(mainPort, '__main');
+    for (const b of bindings) {
+      if (!b.enabled) continue;
+      if (b.port < 1024 || b.port > 65535) {
+        conflicts.add(b.id);
+        continue;
+      }
+      const prev = used.get(b.port);
+      if (prev !== undefined) {
+        conflicts.add(b.id);
+        if (prev !== '__main') conflicts.add(prev);
+      } else {
+        used.set(b.port, b.id);
+      }
+    }
+    return conflicts;
+  });
 
   async function probeInbound(): Promise<void> {
     const backend = connection.backend;
@@ -34,6 +75,74 @@
       toasts.error(messageOfError(cause));
     } finally {
       probing = false;
+    }
+  }
+
+  function addBinding(): void {
+    bindError = '';
+    if (bindings.length >= 16) {
+      bindError = tr('最多支持 16 条多入站端口绑定', 'Maximum 16 extra port bindings');
+      return;
+    }
+    const name = newName.trim();
+    if (name === '') {
+      bindError = tr('请填写用途备注（如「日本固定出口」）', 'Enter a label (e.g. "Japan Fixed Exit")');
+      return;
+    }
+    const port = Number.parseInt(newPort.trim(), 10);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      bindError = tr('额外入站端口必须在 1024 到 65535 之间', 'Extra port must be between 1024 and 65535');
+      return;
+    }
+    const mainPort = Number.parseInt(portText.trim(), 10);
+    if (port === mainPort || bindings.some((b) => b.enabled && b.port === port)) {
+      bindError = tr('端口与主混合端口或其他已启用端口冲突', 'Port conflicts with mixed port or another enabled binding');
+      return;
+    }
+    const item: PortBinding = {
+      id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      port,
+      allowLan: newAllowLan,
+      target: newTarget || 'direct',
+      enabled: true,
+    };
+    onChange({ ...value, extraInbounds: [...bindings, item] });
+    newName = '';
+    newPort = String(Math.min(65535, port + 1));
+  }
+
+  function updateBinding(id: string, patch: Partial<PortBinding>): void {
+    onChange({
+      ...value,
+      extraInbounds: bindings.map((b) => (b.id === id ? { ...b, ...patch } : b)),
+    });
+  }
+
+  function removeBinding(id: string): void {
+    onChange({
+      ...value,
+      extraInbounds: bindings.filter((b) => b.id !== id),
+    });
+  }
+
+  function targetLabel(target: string): string {
+    if (target === 'direct') return tr('直连 (DIRECT)', 'Direct (DIRECT)');
+    if (target === 'block') return tr('拦截 (BLOCK)', 'Block (BLOCK)');
+    const grp = nodes.list.groups.find((g) => g.id === target);
+    if (grp !== undefined) return `${tr('分组', 'Group')}: ${grp.name}`;
+    const node = nodes.list.nodes.find((n) => n.id === target);
+    if (node !== undefined) return nodeDisplayName(node);
+    return target;
+  }
+
+  async function copyAddr(scheme: 'http' | 'socks5', port: number): Promise<void> {
+    const text = `${scheme}://127.0.0.1:${port}`;
+    try {
+      await copyText(text);
+      toasts.ok(tr(`已复制 ${text}`, `Copied ${text}`));
+    } catch (cause: unknown) {
+      toasts.error(messageOfError(cause));
     }
   }
 </script>
@@ -85,6 +194,109 @@
   />
 </SettingRow>
 
+{#if canExtraInbounds}
+  <SettingRow
+    title={tr('多入站端口绑定', 'Extra Mixed Inbounds')}
+    desc={tr('为不同本地端口绑定固定出口节点或策略组（端口 1024–65535，最多 16 条）', 'Bind additional local mixed ports to dedicated exit nodes or groups (1024–65535, max 16)')}
+    error={bindError}
+    wide
+  >
+    <div class="extra-box">
+      <div class="extra-form">
+        <label class="input name-in">
+          <input
+            type="text"
+            placeholder={tr('备注（如：日本固定出口）', 'Label (e.g. Japan Fixed)')}
+            aria-label={tr('额外入站备注', 'Extra inbound label')}
+            {disabled}
+            bind:value={newName}
+          />
+        </label>
+        <label class="input port-in">
+          <input
+            class="num"
+            type="text"
+            inputmode="numeric"
+            maxlength="5"
+            placeholder="7891"
+            aria-label={tr('额外入站端口', 'Extra inbound port')}
+            {disabled}
+            bind:value={newPort}
+          />
+        </label>
+        <select class="select target-in" aria-label={tr('绑定出口', 'Bound exit')} {disabled} bind:value={newTarget}>
+          <option value="direct">{tr('直连 (DIRECT)', 'Direct (DIRECT)')}</option>
+          <option value="block">{tr('拦截 (BLOCK)', 'Block (BLOCK)')}</option>
+          {#if nodes.list.groups.length > 0}
+            <optgroup label={tr('策略组', 'Proxy Groups')}>
+              {#each nodes.list.groups as g (g.id)}
+                <option value={g.id}>{g.name}</option>
+              {/each}
+            </optgroup>
+          {/if}
+          {#if nodes.list.nodes.length > 0}
+            <optgroup label={tr('代理节点', 'Proxy Nodes')}>
+              {#each nodes.list.nodes as n (n.id)}
+                <option value={n.id}>{nodeDisplayName(n)}</option>
+              {/each}
+            </optgroup>
+          {/if}
+        </select>
+        <label class="lan-chk">
+          <input type="checkbox" {disabled} bind:checked={newAllowLan} />
+          <span>{tr('局域网', 'LAN')}</span>
+        </label>
+        <button type="button" class="btn sm" {disabled} onclick={addBinding}>
+          <Icon name="plus" />{tr('添加', 'Add')}
+        </button>
+      </div>
+
+      {#if bindings.length > 0}
+        <ul class="bind-list">
+          {#each bindings as b (b.id)}
+            <li class="bind-item" class:conflict={portConflicts.has(b.id)}>
+              <div class="bind-head">
+                <Switch
+                  checked={b.enabled}
+                  {disabled}
+                  label={tr(`启用 ${b.name}`, `Enable ${b.name}`)}
+                  onchange={(on: boolean) => updateBinding(b.id, { enabled: on })}
+                />
+                <span class="bind-name">{b.name}</span>
+                <span class="pill mono">:{b.port}</span>
+                {#if b.allowLan}
+                  <span class="pill">LAN</span>
+                {/if}
+                <span class="pill">{targetLabel(b.target)}</span>
+                {#if portConflicts.has(b.id)}
+                  <span class="pill err">{tr('端口冲突/无效', 'Port Conflict')}</span>
+                {/if}
+                <button
+                  type="button"
+                  class="icon-btn mini del-btn"
+                  {disabled}
+                  aria-label={tr(`删除 ${b.name}`, `Remove ${b.name}`)}
+                  onclick={() => removeBinding(b.id)}
+                >
+                  <Icon name="trash" size={14} />
+                </button>
+              </div>
+              <div class="bind-copy">
+                <button type="button" class="btn xs" onclick={() => void copyAddr('http', b.port)}>
+                  <Icon name="copy" size={12} />http://127.0.0.1:{b.port}
+                </button>
+                <button type="button" class="btn xs" onclick={() => void copyAddr('socks5', b.port)}>
+                  <Icon name="copy" size={12} />socks5://127.0.0.1:{b.port}
+                </button>
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  </SettingRow>
+{/if}
+
 <style>
   .port-row {
     display: flex;
@@ -95,5 +307,97 @@
   .port {
     width: 90px;
     min-width: 90px;
+  }
+
+  .extra-box {
+    display: grid;
+    gap: 10px;
+    width: 100%;
+    max-width: 560px;
+  }
+
+  .extra-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .name-in {
+    flex: 1 1 130px;
+    min-width: 120px;
+  }
+
+  .port-in {
+    width: 78px;
+  }
+
+  .target-in {
+    flex: 1 1 140px;
+    min-width: 130px;
+  }
+
+  .lan-chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+
+  .bind-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+
+  .bind-item {
+    display: grid;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: var(--r);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+
+  .bind-item.conflict {
+    border-color: var(--err);
+  }
+
+  .bind-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .bind-name {
+    font-weight: 500;
+    font-size: 13px;
+  }
+
+  .del-btn {
+    margin-left: auto;
+    color: var(--text-3);
+  }
+
+  .bind-copy {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .btn.xs {
+    padding: 2px 7px;
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+  }
+
+  .pill.err {
+    color: var(--err);
+    background: color-mix(in srgb, var(--err) 14%, transparent);
   }
 </style>

@@ -53,8 +53,8 @@ func Export(nodes []spec.Node, groups []spec.Group, format string) (string, erro
 }
 
 func exportNames(nodes []spec.Node, groups []spec.Group) map[string]string {
-	names := map[string]string{"__direct": "DIRECT"}
-	used := map[string]bool{"DIRECT": true}
+	names := map[string]string{"__direct": "DIRECT", "__block": "REJECT"}
+	used := map[string]bool{"DIRECT": true, "REJECT": true}
 	add := func(id, name string) {
 		if used[name] {
 			name += " [" + id + "]"
@@ -86,6 +86,9 @@ func exportDocument(nodes []spec.Node, groups []spec.Group, format string) (map[
 	}
 	outbounds = append(outbounds, groupItems...)
 	outbounds = append(outbounds, map[string]any{"type": "direct", "tag": "DIRECT"})
+	if groupsReference(groups, "__block") {
+		outbounds = append(outbounds, map[string]any{"type": "block", "tag": "REJECT"})
+	}
 	doc := map[string]any{"outbounds": outbounds}
 	if len(endpoints) > 0 {
 		doc["endpoints"] = endpoints
@@ -96,7 +99,7 @@ func exportDocument(nodes []spec.Node, groups []spec.Group, format string) (map[
 func exportDocumentNodes(nodes []spec.Node, format string, names map[string]string) ([]any, []any, error) {
 	outbounds, endpoints := []any{}, []any{}
 	for _, node := range nodes {
-		value, isEndpoint, err := exportNodeEntry(node, format, names[node.ID])
+		value, isEndpoint, err := exportNodeEntry(node, format, names)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -141,28 +144,55 @@ func exportDocumentGroups(groups []spec.Group, format string, names map[string]s
 				value["interval"] = group.Interval
 			}
 		}
+		if group.Tolerance > 0 {
+			value["tolerance"] = group.Tolerance
+		}
 		groupItems = append(groupItems, value)
 	}
 	return groupItems
 }
 
-func exportNodeEntry(node spec.Node, format, name string) (map[string]any, bool, error) {
+func groupsReference(groups []spec.Group, memberID string) bool {
+	for _, g := range groups {
+		for _, m := range g.Members {
+			if m == memberID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func exportNodeEntry(node spec.Node, format string, names map[string]string) (map[string]any, bool, error) {
 	var value map[string]any
 	if json.Unmarshal(node.Outbound, &value) != nil {
 		return nil, false, errors.New("节点无法导出")
 	}
+	name := names[node.ID]
+	detourID, err := node.EffectiveDetour()
+	if err != nil {
+		return nil, false, errors.New("节点前置代理配置无效")
+	}
+	detourName := names[detourID]
+	delete(value, "detour")
 	if format == "clash" {
 		mapped, err := exportClash(value)
 		if err != nil {
 			return nil, false, err
 		}
 		mapped["name"] = name
+		if detourName != "" {
+			mapped["dialer-proxy"] = detourName
+		}
 		return mapped, false, nil
 	}
 	if value["type"] == "wireguard" {
-		return exportWireGuardSingbox(value, name), true, nil
+		return exportWireGuardSingbox(value, name, detourName), true, nil
 	}
 	value["tag"] = name
+	if detourName != "" {
+		value["detour"] = detourName
+	}
 	return value, false, nil
 }
 

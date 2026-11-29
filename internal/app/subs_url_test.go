@@ -94,3 +94,74 @@ func TestURLImportRejectsUnsafeOrOversizedInput(t *testing.T) {
 		t.Fatal("failed imports changed subscriptions")
 	}
 }
+
+func TestURLSubscriptionUpdateSucceedsWithDocumentRulesAndPartialSkips(t *testing.T) {
+	var generation atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch generation.Load() {
+		case 0:
+			fmt.Fprint(w, `proxies:
+  - name: node-a
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+rules:
+  - MATCH,DIRECT
+`)
+		case 1:
+			fmt.Fprint(w, `proxies:
+  - name: node-b
+    type: socks5
+    server: 127.0.0.1
+    port: 1081
+  - name: unsupported-ssr
+    type: ssr
+    server: 127.0.0.1
+    port: 1082
+rules:
+  - MATCH,DIRECT
+`)
+		default:
+			fmt.Fprint(w, `proxies:
+  - name: only-unsupported
+    type: ssr
+    server: 127.0.0.1
+    port: 1083
+`)
+		}
+	}))
+	defer server.Close()
+	session, _ := emptySession()
+	subs, ctx := session.Subs(), context.Background()
+
+	sub, err := subs.AddFromURL(ctx, "airport", server.URL, false)
+	if err != nil {
+		t.Fatalf("initial import failed: %v", err)
+	}
+	if len(sub.Skipped) != 0 || len(sub.Warnings) == 0 {
+		t.Fatalf("expected document rules note in Warnings, not Skipped; got warnings=%v skipped=%+v", sub.Warnings, sub.Skipped)
+	}
+
+	generation.Store(1)
+	if err := subs.Update(ctx, sub.ID); err != nil {
+		t.Fatalf("update with document rules and 1 unsupported node failed: %v", err)
+	}
+	list, _ := (&Nodes{session}).List(ctx)
+	if len(list.Nodes) != 1 || list.Nodes[0].Port != 1081 {
+		t.Fatalf("updated nodes mismatch: %+v", list.Nodes)
+	}
+	listed, _ := subs.List(ctx)
+	if len(listed) != 1 || listed[0].Status != "ok" || len(listed[0].Skipped) != 1 || len(listed[0].Warnings) == 0 {
+		t.Fatalf("expected updated sub status=ok with 1 skipped and warnings, got %+v", listed)
+	}
+
+	// If all nodes become invalid, Update must fail and keep the previous usable nodes.
+	generation.Store(2)
+	if err := subs.Update(ctx, sub.ID); err == nil {
+		t.Fatal("expected error when 0 valid nodes remain on update")
+	}
+	list, _ = (&Nodes{session}).List(ctx)
+	if len(list.Nodes) != 1 || list.Nodes[0].Port != 1081 {
+		t.Fatalf("failed all-invalid update must retain previous usable nodes: %+v", list.Nodes)
+	}
+}

@@ -13,6 +13,9 @@ import (
 
 const ProxyTag = "proxy"
 
+// ExtraInboundTag returns the compiled sing-box inbound tag for a PortBinding.
+func ExtraInboundTag(id string) string { return "in-bind-" + id }
+
 func Compile(s spec.RunSpec) (option.Options, error) {
 	if err := s.Validate(); err != nil {
 		return option.Options{}, err
@@ -54,6 +57,19 @@ func compileInbounds(s spec.RunSpec) []any {
 		listen = "0.0.0.0"
 	}
 	inbounds := []any{map[string]any{"type": "mixed", "tag": "__mixed", "listen": listen, "listen_port": s.Inbound.MixedPort}}
+	for _, b := range s.Inbound.ExtraInbounds {
+		if !b.Enabled {
+			continue
+		}
+		bindListen := "127.0.0.1"
+		if b.AllowLAN {
+			bindListen = "0.0.0.0"
+		}
+		inbounds = append(inbounds, map[string]any{
+			"type": "mixed", "tag": ExtraInboundTag(b.ID),
+			"listen": bindListen, "listen_port": b.Port,
+		})
+	}
 	if s.Inbound.Tun.Enabled {
 		inbounds = append(inbounds, compileTunInbound(s.Inbound.Tun, s.DNS.Strategy == "ipv4_only"))
 	}

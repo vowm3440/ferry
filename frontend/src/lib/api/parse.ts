@@ -18,8 +18,10 @@ import type {
   DnsServer,
   DnsSettings,
   Group,
+  NetworkScene,
   Node,
   NodeList,
+  PortBinding,
   SettingsValue,
   SkippedLine,
   Subscription,
@@ -29,6 +31,8 @@ import type {
 
 function parseNode(value: unknown): Node {
   const source = asRecord(value);
+  const detour = readString(source, 'detour');
+  const detourName = readString(source, 'detourName');
   return {
     id: readString(source, 'id'),
     tag: readString(source, 'tag'),
@@ -37,6 +41,8 @@ function parseNode(value: unknown): Node {
     type: readString(source, 'type'),
     server: readString(source, 'server'),
     port: readNumber(source, 'port'),
+    ...(detour === '' ? {} : { detour }),
+    ...(detourName === '' ? {} : { detourName }),
     latencyMs: readNumber(source, 'latencyMs', -1),
     latencyStatus: readString(source, 'latencyStatus', 'idle'),
     selected: readBool(source, 'selected'),
@@ -74,6 +80,7 @@ function parseSkipped(value: unknown): SkippedLine {
 export function parseSubscription(value: unknown): Subscription {
   const source = asRecord(value);
   const error = readString(source, 'error');
+  const remainingBytes = readNumber(source, 'remainingBytes');
   return {
     id: readString(source, 'id'),
     name: readString(source, 'name'),
@@ -82,6 +89,7 @@ export function parseSubscription(value: unknown): Subscription {
     groupCount: readNumber(source, 'groupCount'),
     usedBytes: readNumber(source, 'usedBytes'),
     totalBytes: readNumber(source, 'totalBytes'),
+    ...(remainingBytes > 0 ? { remainingBytes } : {}),
     expiresAt: readNumber(source, 'expiresAt'),
     lastUpdatedAt: readNumber(source, 'lastUpdatedAt'),
     intervalHours: readNumber(source, 'intervalHours'),
@@ -144,11 +152,13 @@ function parseTun(value: unknown): TunSettings {
 function parseDnsServer(value: unknown): DnsServer {
   const source = asRecord(value);
   const detour = readString(source, 'detour');
+  const isIntranet = readBool(source, 'isIntranet');
   return {
     id: readString(source, 'id'),
     name: readString(source, 'name'),
     address: readString(source, 'address'),
     ...(detour === '' ? {} : { detour }),
+    ...(isIntranet ? { isIntranet: true } : {}),
   };
 }
 
@@ -174,6 +184,38 @@ function parseDns(value: unknown): DnsSettings {
   };
 }
 
+function parsePortBinding(value: unknown): PortBinding {
+  const source = asRecord(value);
+  return {
+    id: readString(source, 'id'),
+    name: readString(source, 'name'),
+    port: readNumber(source, 'port'),
+    allowLan: readBool(source, 'allowLan'),
+    target: readString(source, 'target'),
+    enabled: readBool(source, 'enabled', true),
+  };
+}
+
+function parseNetworkScene(value: unknown): NetworkScene {
+  const source = asRecord(value);
+  const proxyMode = readString(source, 'proxyMode');
+  const primaryOutbound = readString(source, 'primaryOutbound');
+  const rawDns = source.enableIntranetDns;
+  return {
+    id: readString(source, 'id'),
+    name: readString(source, 'name'),
+    enabled: readBool(source, 'enabled', true),
+    isDefault: readBool(source, 'isDefault'),
+    ssids: readStringArray(source, 'ssids'),
+    subnets: readStringArray(source, 'subnets'),
+    gateways: readStringArray(source, 'gateways'),
+    ...(proxyMode === '' ? {} : { proxyMode }),
+    ...(primaryOutbound === '' ? {} : { primaryOutbound }),
+    toggleRuleSetIds: readStringArray(source, 'toggleRuleSetIds'),
+    enableIntranetDns: typeof rawDns === 'boolean' ? rawDns : null,
+  };
+}
+
 export function parseSettings(value: unknown): SettingsValue {
   const source = asRecord(value);
   const ruleSetUpdateHours = readNumber(source, 'ruleSetUpdateHours', 24);
@@ -185,9 +227,12 @@ export function parseSettings(value: unknown): SettingsValue {
     theme: readString(source, 'theme', 'system'),
     mixedPort: readNumber(source, 'mixedPort'),
     allowLan: readBool(source, 'allowLan'),
+    extraInbounds: readArray(source, 'extraInbounds').map(parsePortBinding).filter((item) => item.id !== ''),
     sysProxyOnStart: readBool(source, 'sysProxyOnStart'),
     tun: parseTun(source.tun),
     dns: parseDns(source.dns),
+    autoSceneEnabled: readBool(source, 'autoSceneEnabled'),
+    scenes: readArray(source, 'scenes').map(parseNetworkScene).filter((item) => item.id !== ''),
     ruleSetAutoUpdate: readBool(source, 'ruleSetAutoUpdate'),
     ruleSetUpdateHours: ruleSetUpdateHours > 0 ? ruleSetUpdateHours : 24,
     subscriptionUA: readString(source, 'subscriptionUA'),

@@ -70,7 +70,7 @@ func (c *Core) start(ctx context.Context) error {
 	if err := c.session.remote.Start(ctx, data); err != nil {
 		return err
 	}
-	c.session.selected = map[string]string{}
+	c.session.applyValidSelectionsLocked(ctx)
 	return nil
 }
 
@@ -135,20 +135,87 @@ func (c *Core) SetMode(ctx context.Context, mode string) error {
 		}
 		return err
 	}
+	c.session.markSceneManualOverrideLocked()
 	return nil
 }
 
 func (c *Core) SelectNode(ctx context.Context, groupID, nodeID string) error {
 	c.session.mu.Lock()
 	defer c.session.mu.Unlock()
-	if c.session.state(ctx).Status != "running" {
-		return errors.New("请先启动内核再切换节点")
-	}
-	if err := c.session.remote.SelectNode(ctx, groupID, nodeID); err != nil {
+	if err := c.session.validateSelectionLocked(groupID, nodeID); err != nil {
 		return err
 	}
-	c.session.selected[groupID] = nodeID
+	status, err := c.session.knownStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if status == "starting" {
+		return errors.New("内核正在启动，请稍后重试")
+	}
+	running := status == "running"
+	if running {
+		if err := c.session.remote.SelectNode(ctx, groupID, nodeID); err != nil {
+			return err
+		}
+	}
+	next := c.session.snapshot()
+	if next.Selected == nil {
+		next.Selected = map[string]string{}
+	}
+	next.Selected[groupID] = nodeID
+	if err := c.session.commit(next); err != nil {
+		if running {
+			prev := c.session.selected[groupID]
+			if prev != "" {
+				_ = c.session.remote.SelectNode(ctx, groupID, prev)
+			}
+		}
+		return err
+	}
+	c.session.markSceneManualOverrideLocked()
 	return nil
+}
+
+func (s *Session) validateSelectionLocked(groupID, nodeID string) error {
+	if len(s.config.Groups) == 0 {
+		if groupID != "proxy" {
+			return errors.New("分组不存在")
+		}
+		for _, n := range s.config.Nodes {
+			if n.ID == nodeID {
+				return nil
+			}
+		}
+		return errors.New("节点不存在")
+	}
+	for _, g := range s.config.Groups {
+		if g.ID != groupID {
+			continue
+		}
+		if g.Type != "select" {
+			return errors.New("自动测速分组不支持手动切换节点")
+		}
+		for _, m := range g.Members {
+			if m == nodeID {
+				return nil
+			}
+		}
+		return errors.New("节点不在该分组中")
+	}
+	return errors.New("分组不存在")
+}
+
+func (s *Session) applyValidSelectionsLocked(ctx context.Context) {
+	cleaned := map[string]string{}
+	for groupID, nodeID := range s.selected {
+		if s.validateSelectionLocked(groupID, nodeID) != nil {
+			continue
+		}
+		if s.remote.SelectNode(ctx, groupID, nodeID) == nil {
+			cleaned[groupID] = nodeID
+		}
+	}
+	s.selected = cleaned
 }
 
 func (c *Core) Snapshot(ctx context.Context) (ipc.Traffic, error) {

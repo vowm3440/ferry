@@ -30,9 +30,10 @@ type Subscription struct {
 	URLMasked     string            `json:"urlMasked"`
 	NodeCount     int               `json:"nodeCount"`
 	GroupCount    int               `json:"groupCount"`
-	UsedBytes     int64             `json:"usedBytes"`
-	TotalBytes    int64             `json:"totalBytes"`
-	ExpiresAt     int64             `json:"expiresAt"`
+	UsedBytes      int64             `json:"usedBytes"`
+	TotalBytes     int64             `json:"totalBytes"`
+	RemainingBytes int64             `json:"remainingBytes,omitempty"`
+	ExpiresAt      int64             `json:"expiresAt"`
 	LastUpdatedAt int64             `json:"lastUpdatedAt"`
 	IntervalHours int               `json:"intervalHours"`
 	AutoUpdate    bool              `json:"autoUpdate"`
@@ -61,8 +62,9 @@ func (s *Subs) List(context.Context) ([]Subscription, error) {
 	s.session.mu.Lock()
 	defer s.session.mu.Unlock()
 	list := make([]Subscription, 0, len(s.session.subs))
-	for _, sub := range s.session.subs {
-		list = append(list, sub.view)
+	for i := range s.session.subs {
+		backfillSubUsage(&s.session.subs[i], s.session.config.Nodes)
+		list = append(list, s.session.subs[i].view)
 	}
 	return list, nil
 }
@@ -77,7 +79,9 @@ func (s *Subs) AddFromText(ctx context.Context, name, text string) (Subscription
 	if err != nil {
 		return Subscription{}, err
 	}
-	return s.add(ctx, name, parsed, "", Subscription{})
+	var view Subscription
+	applyDetectedUsage(&view, text, parsed.Nodes)
+	return s.add(ctx, name, parsed, "", view)
 }
 
 func (s *Subs) add(ctx context.Context, name string, parsed convert.Result, source string, view Subscription) (Subscription, error) {
@@ -110,6 +114,7 @@ func (s *Subs) add(ctx context.Context, name string, parsed convert.Result, sour
 	}
 	view.ID, view.Name, view.NodeCount = id, name, len(fresh)
 	view.GroupCount = len(groupIDs)
+	view.Warnings = mergeSubWarnings(view.Warnings, parsed.Warnings)
 	view.LastUpdatedAt, view.Status = time.Now().UnixMilli(), "ok"
 	next := s.session.snapshot()
 	next.Config = config
@@ -120,6 +125,19 @@ func (s *Subs) add(ctx context.Context, name string, parsed convert.Result, sour
 	}
 	view.Skipped = skipped
 	return view, nil
+}
+
+func mergeSubWarnings(existing, extra []string) []string {
+	if len(extra) == 0 {
+		return existing
+	}
+	out := slices.Clone(existing)
+	for _, w := range extra {
+		if w != "" && !slices.Contains(out, w) {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 func validateImportedConfig(config spec.RunSpec) error {
@@ -153,7 +171,7 @@ func (s *Subs) Remove(ctx context.Context, id string) error {
 	ownedGroups := s.session.subs[index].groupIDs
 	next.Config.Groups = slices.DeleteFunc(slices.Clone(next.Config.Groups), func(group spec.Group) bool { return slices.Contains(ownedGroups, group.ID) })
 	if err := next.Config.Validate(); err != nil {
-		return errors.New("其它分组或规则仍引用此订阅，请先移除对应引用")
+		return errors.New("其它分组、前置代理、额外入站或规则仍引用此订阅，请先移除对应引用")
 	}
 	for _, nodeID := range owned {
 		delete(next.Favorites, nodeID)
