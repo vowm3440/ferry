@@ -176,3 +176,19 @@
   2. `check-source.go` 检出 `compileDNS`（55 行）与 `registerInspection`（51 行）超 50 行上限；分别抽取 `compileDNSServers` 与将 `registerExitInspection` 移入 `registerExtraRoutes` 后清零。
 - **预防措施（Prevention）**：
   新增 `golden_compat_test.go`、`workshop_compile_test.go`、`exit_probe_test.go`、`workshop_features_test.go`、`roundtrip_property_test.go` 及前端 `audit-fixes.test.mjs` 回归用例，并将工程铁律固化至 `docs/ENGINEERING_RULES.md` 与 `scripts/verify-machine.ps1`。
+
+## 2026-12-01 — GitHub Actions `windows-latest` CI 在 16 分钟超时失败（8.3 短路径与提权管道 Accept 挂死）
+
+- **症状（Symptom）**：
+  自 `v0.3.0` 以来 GitHub Actions `windows-latest` 上的 `CI` 与 `Release` 工作流均在约 15–17 分钟处失败，日志显示 `internal/ipc` 超时（`panic: test timed out after 10m0s`，`TestServicePipeBlocksUnprivilegedCreatePipeInstance` 阻塞 9m58s）、`TestHashPeerVerifierAndTokenAuthWithoutSPKI` 认证失败，以及 `internal/wintrust` 中 `TestLockedFileRecordsFinalPathAndSameFileIdentity` 失败。
+- **根因（Root Cause）**：
+  1. GitHub Actions `windows-latest` 的 `%TEMP%` 使用 Windows 8.3 短路径（`C:\Users\RUNNER~1\...`），`QueryFullProcessImageName` 与 `t.TempDir()` 返回短路径，而 `GetFinalPathNameByHandle` 返回展开后的长路径（`C:\Users\runneradmin\...`）。`internal/ipc/peer_windows.go` 中的 `equalCanonicalPath` 与 `internal/wintrust/verify_windows_test.go` 未调用 `GetLongPathName` 统一长路径，导致真实短路径场景下路径比对误判。
+  2. GitHub Actions runner 以管理员权限运行，`ServicePipeSDDL` 授予 `BA`（Builtin Administrators）`GA` 权限，因此 `TestServicePipeBlocksUnprivilegedCreatePipeInstance` 中无客户端连接的 `ln.Accept()` 不会因权限不足立即返回错误，而是无限阻塞直至触发 Go 10 分钟测试超时。
+- **解决方案（Solution）**：
+  1. `internal/ipc/peer_windows.go`：`equalCanonicalPath` 增加 `canonicalWindowsPath` 辅助函数，调用 `windows.GetLongPathName` 统一规范化 Windows 8.3 短路径与 `\\?\` 扩展前缀（同时修复真实用户含 8.3 短路径安装目录的客户端校验边界）。
+  2. `internal/ipc/service_security_windows_test.go`：直接校验 `ServicePipeSDDL` 仅对授权用户授予 `0x12019b`（不含 `FILE_CREATE_PIPE_INSTANCE`）而非 `GA`，并将 `ln.Accept()` 置于带 250ms 超时关闭保护的 goroutine 中，兼容普通用户与提权管理员环境。
+  3. `internal/wintrust/verify_windows_test.go`：通过 `windows.GetLongPathName` 展开 `t.TempDir()` 后再与 `first.finalPath`/`second.finalPath` 比对。
+- **失败尝试（Failed Attempts）**：
+  无（查看 Actions 失败日志后一次性定位全部 3 处根因并修复）。
+- **预防措施（Prevention）**：
+  所有涉及 Windows `GetFinalPathNameByHandle`、`QueryFullProcessImageName` 与 `t.TempDir()` 的路径比对必须经 `GetLongPathName` 规范化；涉及命名管道 ACL 阻塞行为的测试必须自带超时退出保护，避免在提权 CI runner 上挂死。

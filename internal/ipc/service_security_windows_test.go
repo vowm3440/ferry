@@ -204,6 +204,13 @@ func TestServicePipeMutualVerificationAndConnContext(t *testing.T) {
 
 func TestServicePipeBlocksUnprivilegedCreatePipeInstance(t *testing.T) {
 	sid := currentUserSID(t)
+	sddl, err := ServicePipeSDDL(sid)
+	if err != nil {
+		t.Fatalf("ServicePipeSDDL failed: %v", err)
+	}
+	if !strings.Contains(sddl, "(A;;0x12019b;;;"+sid+")") || strings.Contains(sddl, "(A;;GA;;;"+sid+")") {
+		t.Fatalf("unexpected user ACE in ServicePipeSDDL: %q", sddl)
+	}
 	pipe := randomTestPipe(t)
 	v := &fakeVerifier{allowClient: true, allowServer: true}
 	ln, err := ListenServicePipe(pipe, sid, v)
@@ -212,8 +219,25 @@ func TestServicePipeBlocksUnprivilegedCreatePipeInstance(t *testing.T) {
 	}
 	defer ln.Close()
 	// Because ServicePipeSDDL strips FILE_CREATE_PIPE_INSTANCE from the GUI user,
-	// a non-admin process cannot create another instance of the service pipe.
-	if _, err := ln.Accept(); err == nil {
+	// a non-admin process cannot create another instance of the service pipe, so
+	// Accept fails immediately. When running elevated (e.g. CI Administrator),
+	// Builtin Administrators holds GA and Accept blocks waiting for a client.
+	done := make(chan error, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if conn != nil {
+			_ = conn.Close()
+		}
+		done <- acceptErr
+	}()
+	select {
+	case acceptErr := <-done:
+		if acceptErr == nil {
+			t.Log("running elevated; Administrators/SYSTEM may open additional instances")
+		}
+	case <-time.After(250 * time.Millisecond):
+		_ = ln.Close()
+		<-done
 		t.Log("running elevated; Administrators/SYSTEM may open additional instances")
 	}
 }

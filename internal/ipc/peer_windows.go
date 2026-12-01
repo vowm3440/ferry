@@ -202,9 +202,28 @@ func inspectProcess(pid uint32) (string, string, error) {
 }
 
 func equalCanonicalPath(a, b string) bool {
-	ca := strings.TrimPrefix(filepath.Clean(a), `\\?\`)
-	cb := strings.TrimPrefix(filepath.Clean(b), `\\?\`)
-	return strings.EqualFold(ca, cb)
+	return strings.EqualFold(canonicalWindowsPath(a), canonicalWindowsPath(b))
+}
+
+func canonicalWindowsPath(p string) string {
+	clean := strings.TrimPrefix(filepath.Clean(p), `\\?\`)
+	ptr, err := windows.UTF16PtrFromString(clean)
+	if err != nil {
+		return clean
+	}
+	buf := make([]uint16, 1024)
+	n, err := windows.GetLongPathName(ptr, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 {
+		return clean
+	}
+	if int(n) >= len(buf) {
+		buf = make([]uint16, n+1)
+		n, err = windows.GetLongPathName(ptr, &buf[0], uint32(len(buf)))
+		if err != nil || n == 0 || int(n) >= len(buf) {
+			return clean
+		}
+	}
+	return strings.TrimPrefix(filepath.Clean(windows.UTF16ToString(buf[:n])), `\\?\`)
 }
 
 type verifiedConn struct {

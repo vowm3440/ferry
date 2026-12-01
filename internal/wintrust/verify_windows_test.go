@@ -129,12 +129,27 @@ func TestLockedFileRecordsFinalPathAndSameFileIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.close()
-	if !strings.EqualFold(first.finalPath, path) || first.identity != second.identity {
-		t.Fatal("locked handles did not retain final path and file identity")
+	wantPath := longPathForTest(t, path)
+	if !strings.EqualFold(first.finalPath, wantPath) || !strings.EqualFold(first.finalPath, second.finalPath) || first.identity != second.identity {
+		t.Fatalf("locked handles did not retain final path and file identity: first=%q second=%q want=%q", first.finalPath, second.finalPath, wantPath)
 	}
 	if first.identity.Index == 0 {
 		t.Fatal("missing file index")
 	}
+}
+
+func longPathForTest(t *testing.T, path string) string {
+	t.Helper()
+	ptr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return path
+	}
+	buf := make([]uint16, 1024)
+	n, err := windows.GetLongPathName(ptr, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || int(n) >= len(buf) {
+		return path
+	}
+	return windows.UTF16ToString(buf[:n])
 }
 
 func TestVerifiedFileCloseReleasesRealLockOnceAcrossCopies(t *testing.T) {
