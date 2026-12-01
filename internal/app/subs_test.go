@@ -121,8 +121,8 @@ func TestSubsDedupesAcrossImportsAndRemoves(t *testing.T) {
 	}
 }
 
-func TestSubsRefuseChangesWhileRunning(t *testing.T) {
-	session, _ := emptySession()
+func TestSubsHotReloadWhileRunning(t *testing.T) {
+	session, remote := emptySession()
 	subs, ctx := session.Subs(), context.Background()
 	sub, err := subs.AddFromText(ctx, "a", "socks5://127.0.0.1:1080")
 	if err != nil {
@@ -131,11 +131,21 @@ func TestSubsRefuseChangesWhileRunning(t *testing.T) {
 	if err := (&Core{session}).Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := subs.AddFromText(ctx, "b", "socks5://127.0.0.1:1081"); err == nil || !strings.Contains(err.Error(), "停止") {
-		t.Errorf("import while running: %v", err)
+	subB, err := subs.AddFromText(ctx, "b", "socks5://127.0.0.1:1081")
+	if err != nil {
+		t.Fatalf("import while running should hot reload: %v", err)
 	}
-	if err := subs.Remove(ctx, sub.ID); err == nil || !strings.Contains(err.Error(), "停止") {
-		t.Errorf("remove while running: %v", err)
+	if remote.state.Status != "running" {
+		t.Fatalf("expected core running after hot reload import, got %s", remote.state.Status)
+	}
+	if err := subs.Remove(ctx, sub.ID); err != nil {
+		t.Fatalf("remove while running should hot reload: %v", err)
+	}
+	if err := subs.Remove(ctx, subB.ID); err != nil {
+		t.Fatalf("removing last sub while running should stop core cleanly: %v", err)
+	}
+	if remote.state.Status != "stopped" {
+		t.Fatalf("expected core stopped after removing last node, got %s", remote.state.Status)
 	}
 }
 

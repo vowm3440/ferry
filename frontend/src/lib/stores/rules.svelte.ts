@@ -58,6 +58,10 @@ class RulesStore {
   #backend: Backend | null = null;
   #offs: Unsubscribe[] = [];
   #seq = 0;
+  #reorderTimer: ReturnType<typeof setTimeout> | null = null;
+  #reorderResolvers: Array<(res: ActionResult) => void> = [];
+  #reorderIds: string[] | null = null;
+  #reorderFocusId = '';
 
   get attached(): boolean {
     return this.#backend !== null;
@@ -81,6 +85,7 @@ class RulesStore {
   }
 
   detach(): void {
+    this.#cancelPendingReorder();
     for (const off of this.#offs) off();
     this.#offs = [];
     this.#backend = null;
@@ -183,11 +188,58 @@ class RulesStore {
     return this.#mutate('toggle', id, (backend) => backend.rulesSetEnabled(id, on));
   }
 
-  /** 上移（-1）或下移（1）一位。 */
+  #cancelPendingReorder(): void {
+    if (this.#reorderTimer !== null) {
+      clearTimeout(this.#reorderTimer);
+      this.#reorderTimer = null;
+    }
+    this.#reorderIds = null;
+    this.#reorderFocusId = '';
+    const pending = this.#reorderResolvers.splice(0);
+    for (const resolve of pending) resolve(SUCCESS);
+  }
+
+  /** 将连续的上移/下移或拖拽排序合并为一次后端提交（350ms 防抖），避免连续重启内核。 */
+  reorder(ids: readonly string[], focusId = ''): Promise<ActionResult> {
+    if (this.#backend === null) return Promise.resolve(failureMessage(notConnected()));
+    if (this.pending !== '') return Promise.resolve(failureMessage(busyMsg()));
+
+    const byId = new Map(this.list.map((r) => [r.id, r]));
+    const next = ids.map((id) => byId.get(id)).filter((r): r is Rule => r !== undefined);
+    if (next.length !== this.list.length) {
+      return Promise.resolve(failureMessage(tr('规则顺序无效', 'Invalid rule order')));
+    }
+    // 立即乐观更新界面顺序。
+    this.list = next;
+    this.#reorderIds = [...ids];
+    this.#reorderFocusId = focusId;
+
+    if (this.#reorderTimer !== null) clearTimeout(this.#reorderTimer);
+    return new Promise<ActionResult>((resolve) => {
+      this.#reorderResolvers.push(resolve);
+      this.#reorderTimer = setTimeout(() => {
+        this.#reorderTimer = null;
+        const commitIds = this.#reorderIds;
+        const commitFocus = this.#reorderFocusId;
+        this.#reorderIds = null;
+        this.#reorderFocusId = '';
+        const resolvers = this.#reorderResolvers.splice(0);
+        if (commitIds === null) {
+          for (const done of resolvers) done(SUCCESS);
+          return;
+        }
+        void this.#mutate('move', commitFocus, (backend) => backend.rulesReorder(commitIds)).then((res) => {
+          for (const done of resolvers) done(res);
+        });
+      }, 350);
+    });
+  }
+
+  /** 上移（-1）或下移（1）一位（自动防抖合并连续点击）。 */
   async move(id: string, delta: -1 | 1): Promise<ActionResult> {
     const ids = moveRule(this.list, id, delta);
     if (ids === null) return failureMessage(tr('这条规则不能再移动了', 'This rule cannot be moved further'));
-    return this.#mutate('move', id, (backend) => backend.rulesReorder(ids));
+    return this.reorder(ids, id);
   }
 
   /**

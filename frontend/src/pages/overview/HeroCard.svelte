@@ -15,8 +15,6 @@
   import { core } from '../../lib/stores/core.svelte';
   import { nav } from '../../lib/stores/nav.svelte';
   import { nodes } from '../../lib/stores/nodes.svelte';
-  import { scenes } from '../../lib/stores/scenes.svelte';
-  import { toasts } from '../../lib/stores/toasts.svelte';
   import ProxyTiles from './ProxyTiles.svelte';
 
   const modeOptions = $derived((void i18n.locale, PROXY_MODES.map((mode) => ({ value: mode, label: modeLabel(mode) }))));
@@ -80,13 +78,6 @@
   const stateError = $derived(core.state?.error ?? '');
   /** 启动失败时后端返回的说明通常与内核上报的错误相同，相同时只显示一次。 */
   const actionError = $derived(core.actionError === stateError ? '' : core.actionError);
-  const sceneStatus = $derived(scenes.status);
-
-  async function toggleScenePause(): Promise<void> {
-    if (sceneStatus === null || scenes.busy) return;
-    const result = await scenes.setPaused(!sceneStatus.paused);
-    if (!result.ok) toasts.error(result.message);
-  }
 </script>
 
 <section class="card hero">
@@ -107,7 +98,7 @@
 
     <div class="status">
       <div class="status-line"><span class="dot {status.tone}"></span>{status.text}</div>
-      <div class="sub">{status.sub}</div>
+      <div class="sub num">{status.sub}</div>
     </div>
 
     <div class="right">
@@ -178,27 +169,6 @@
     {/if}
   </div>
 
-  {#if sceneStatus !== null && sceneStatus.autoEnabled}
-    <div class="scene-strip">
-      <Icon name="wifi" size={14} />
-      <span class="scene-label">
-        {tr('网络场景', 'Scene')}:
-        <strong>{sceneStatus.activeSceneName || tr('未命中', 'None')}</strong>
-      </span>
-      {#if sceneStatus.network.ssid !== ''}
-        <span class="pill">{sceneStatus.network.ssid}</span>
-      {/if}
-      {#if sceneStatus.paused}
-        <span class="pill">{tr('已暂停自动切换', 'Paused')}</span>
-      {:else if sceneStatus.manualOverride}
-        <span class="pill">{tr('手动覆盖中', 'Manual Override')}</span>
-      {/if}
-      <button type="button" class="btn sm scene-btn" aria-disabled={scenes.busy} onclick={() => void toggleScenePause()}>
-        {sceneStatus.paused ? tr('恢复自动', 'Resume Auto') : tr('暂停自动', 'Pause Auto')}
-      </button>
-    </div>
-  {/if}
-
   <ProxyTiles />
 </section>
 
@@ -231,7 +201,12 @@
     transition:
       background var(--dur) var(--ease),
       color var(--dur) var(--ease),
-      box-shadow var(--dur) var(--ease);
+      box-shadow var(--dur) var(--ease),
+      transform 140ms var(--ease);
+  }
+
+  .power:active:not(:disabled, [aria-disabled='true']) {
+    transform: scale(0.95);
   }
 
   .power.on {
@@ -316,25 +291,5 @@
   .grow {
     flex: 1;
     min-width: 0;
-  }
-
-  .scene-strip {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 7px 12px;
-    border-radius: var(--r);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    font-size: 12.5px;
-  }
-
-  .scene-label {
-    color: var(--text-2);
-  }
-
-  .scene-btn {
-    margin-left: auto;
   }
 </style>

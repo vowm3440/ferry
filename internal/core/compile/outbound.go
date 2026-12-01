@@ -38,7 +38,7 @@ func compileOutbounds(s spec.RunSpec) ([]any, []any, error) {
 		ids = append(ids, node.ID)
 	}
 	if len(s.Groups) == 0 {
-		result = append(result, map[string]any{"type": "selector", "tag": ProxyTag, "outbounds": ids, "default": ids[0]})
+		result = append(result, map[string]any{"type": "selector", "tag": ProxyTag, "outbounds": ids, "default": ids[0], "interrupt_exist_connections": true})
 	}
 	for _, group := range s.Groups {
 		result = append(result, compileGroup(group))
@@ -62,27 +62,45 @@ func usesBlockOutbound(groups []spec.Group) bool {
 }
 
 func compileWireGuardEndpoint(tag string, o map[string]any, detour string) map[string]any {
-	peer := map[string]any{
-		"address":     o["server"],
-		"port":        o["server_port"],
-		"public_key":  o["peer_public_key"],
-		"allowed_ips": []string{"0.0.0.0/0", "::/0"},
-	}
-	if v, ok := o["pre_shared_key"]; ok {
-		peer["pre_shared_key"] = v
-	}
-	if v, ok := o["reserved"]; ok {
-		peer["reserved"] = v
+	peers := []any{}
+	if rawPeers, ok := o["peers"].([]any); ok && len(rawPeers) > 0 {
+		for _, item := range rawPeers {
+			if p, ok := item.(map[string]any); ok {
+				cp := map[string]any{}
+				for k, v := range p {
+					cp[k] = v
+				}
+				if _, hasAllowed := cp["allowed_ips"]; !hasAllowed {
+					cp["allowed_ips"] = []string{"0.0.0.0/0", "::/0"}
+				}
+				peers = append(peers, cp)
+			}
+		}
+	} else {
+		peer := map[string]any{
+			"address":     o["server"],
+			"port":        o["server_port"],
+			"public_key":  o["peer_public_key"],
+			"allowed_ips": []string{"0.0.0.0/0", "::/0"},
+		}
+		for _, k := range []string{"pre_shared_key", "reserved", "persistent_keepalive_interval"} {
+			if v, ok := o[k]; ok {
+				peer[k] = v
+			}
+		}
+		peers = append(peers, peer)
 	}
 	ep := map[string]any{
 		"type":        "wireguard",
 		"tag":         tag,
 		"address":     o["local_address"],
 		"private_key": o["private_key"],
-		"peers":       []any{peer},
+		"peers":       peers,
 	}
-	if v, ok := o["mtu"]; ok {
-		ep["mtu"] = v
+	for _, k := range []string{"mtu", "workers"} {
+		if v, ok := o[k]; ok {
+			ep[k] = v
+		}
 	}
 	if detour != "" {
 		ep["detour"] = detour
@@ -94,6 +112,7 @@ func compileGroup(group spec.Group) map[string]any {
 	result := map[string]any{"type": "selector", "tag": group.ID, "outbounds": group.Members}
 	if group.Type == "select" {
 		result["default"] = group.Members[0]
+		result["interrupt_exist_connections"] = true
 		return result
 	}
 	result["type"] = "urltest"
@@ -103,8 +122,15 @@ func compileGroup(group spec.Group) map[string]any {
 	if group.Interval != "" {
 		result["interval"] = group.Interval
 	}
-	if group.Tolerance > 0 {
-		result["tolerance"] = group.Tolerance
+	tol := group.Tolerance
+	if group.Type == "fallback" && tol == 0 {
+		tol = 5000
+	}
+	if tol > 0 {
+		result["tolerance"] = tol
+	}
+	if group.InterruptExist {
+		result["interrupt_exist_connections"] = true
 	}
 	return result
 }

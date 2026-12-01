@@ -88,7 +88,7 @@ func (s *Subs) AddFromFile(ctx context.Context, path string) (Subscription, erro
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, convert.MaxBytes+1))
 	if err != nil || len(data) > convert.MaxBytes {
-		return Subscription{}, errors.New("节点文件读取失败或超过 1 MiB")
+		return Subscription{}, errors.New("节点文件读取失败或超过 10 MiB")
 	}
 	return s.AddFromText(ctx, filepath.Base(path), string(data))
 }

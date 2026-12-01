@@ -1,0 +1,64 @@
+proxies:
+  - name: "HK 01 SS2022"
+    type: ss
+    server: hk1.substore.example.com
+    port: 8388
+    cipher: 2022-blake3-aes-128-gcm
+    password: "AAAAAAAAAAAAAAAAAAAAAA=="
+    udp: true
+    udp-over-tcp: true
+  - name: "JP 01 Hy2"
+    type: hysteria2
+    server: jp1.substore.example.com
+    port: 443
+    ports: 20000-30000
+    hop-interval: 30
+    password: "hy2-password"
+    up: "50 Mbps"
+    down: "200 Mbps"
+    alpn:
+      - h3
+    sni: jp1.substore.example.com
+  - name: "SG 01 WG"
+    type: wireguard
+    server: sg1.substore.example.com
+    port: 51820
+    ip: 172.16.0.2/32
+    private-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    public-key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+    reserved: "AQID"
+    mtu: 1280
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    icon: "https://example.com/icon.png"
+    proxies:
+      - "Auto"
+      - "Failover"
+      - "HK 01 SS2022"
+      - DIRECT
+  - name: "Auto"
+    type: url-test
+    lazy: true
+    tolerance: 80
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    proxies:
+      - "HK 01 SS2022"
+      - "JP 01 Hy2"
+  - name: "Failover"
+    type: fallback
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    proxies:
+      - "HK 01 SS2022"
+      - "SG 01 WG"
+  - name: "AdBlock"
+    type: select
+    hidden: true
+    proxies:
+      - REJECT
+      - DIRECT
+rules:
+  - DOMAIN-SUFFIX,cn,DIRECT
+  - MATCH,Proxy

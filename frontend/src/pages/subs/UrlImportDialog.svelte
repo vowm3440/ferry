@@ -54,13 +54,10 @@
       return;
     }
     error = '';
-    const outcome = await subs.importUrl(name.trim(), url.trim(), autoUpdate);
+    const outcome = await subs.importUrl(name.trim(), url.trim(), autoUpdate, canCustomUa ? uaText : '');
     if (!outcome.ok) {
       error = outcome.message;
       return;
-    }
-    if (canCustomUa && uaText !== '') {
-      await subs.setUserAgent(outcome.subscription.id, uaText);
     }
     reset();
     ondone(outcome.subscription);

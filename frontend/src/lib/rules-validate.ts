@@ -200,16 +200,24 @@ export function isValidRuleSetUrl(raw: string): boolean {
   }
 }
 
-/** DNS 服务器地址校验（与 Go spec.validDNS 对齐：IP 字面量 + https/tls/tcp/udp）。 */
+/** DNS 服务器地址校验（与 Go spec.validDNS 对齐：local 或 https/h3/quic/tls/tcp/udp；加密协议支持域名）。 */
 export function isValidDnsServerUrl(raw: string): boolean {
+  if (raw === 'local') return true;
   if (raw === '' || byteLength(raw) > 2048 || CONTROL.test(raw)) return false;
   try {
     const u = new URL(raw);
-    if (!['https:', 'tls:', 'tcp:', 'udp:'].includes(u.protocol)) return false;
+    const scheme = u.protocol;
+    if (!['https:', 'h3:', 'quic:', 'tls:', 'tcp:', 'udp:'].includes(scheme)) return false;
     if (u.username !== '' || u.password !== '' || u.hash !== '' || u.search !== '') return false;
+    if (u.host.includes('\\') || u.host.includes('%')) return false;
     const host = u.hostname.startsWith('[') && u.hostname.endsWith(']') ? u.hostname.slice(1, -1) : u.hostname;
-    if (!isIpLiteral(host)) return false;
-    if (u.protocol !== 'https:' && u.pathname !== '' && u.pathname !== '/') return false;
+    if (host === '') return false;
+    const isIp = isIpLiteral(host);
+    if (!isIp) {
+      const encrypted = scheme === 'https:' || scheme === 'h3:' || scheme === 'quic:' || scheme === 'tls:';
+      if (!encrypted || host.includes('*') || host.includes('?') || !isValidDomain(host)) return false;
+    }
+    if (scheme !== 'https:' && scheme !== 'h3:' && u.pathname !== '' && u.pathname !== '/') return false;
     return true;
   } catch {
     return false;

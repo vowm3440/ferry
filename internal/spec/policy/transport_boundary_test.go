@@ -79,7 +79,7 @@ func TestTransportsPreserveURLPathAndHeaderValues(t *testing.T) {
 
 func TestTransportsRejectUnknownOrFilesystemOptions(t *testing.T) {
 	for name, transport := range map[string]string{
-		"scalar": `"ws"`, "unknown_type": `{"type":"quic"}`, "missing_type": `{"path":"/proxy"}`,
+		"scalar": `"ws"`, "unknown_type": `{"type":"kcp"}`, "missing_type": `{"path":"/proxy"}`,
 		"grpc_filesystem_path": `{"type":"grpc","path":"C:\\PRIVATE-SENTINEL"}`,
 		"grpc_control":         `{"type":"grpc","service_name":"test\nPRIVATE-SENTINEL"}`,
 		"grpc_long_service":    `{"type":"grpc","service_name":"` + strings.Repeat("s", 2049) + `"}`,

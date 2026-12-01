@@ -9,12 +9,13 @@
   import { CAP_RULES, type Connection } from '../../lib/api';
   import { tr } from '../../lib/i18n/index.svelte';
   import {
-    capRows,
     filterConnections,
     rateText,
     sortConnections,
     totalRates,
     type ActionFilter,
+    type ConnSortKey,
+    type SortDir,
   } from '../../lib/conns-view';
   import { caps } from '../../lib/stores/caps.svelte';
   import { conns } from '../../lib/stores/conns.svelte';
@@ -36,12 +37,45 @@
   /** 正在为它预填规则的连接 id。 */
   let drafting = $state('');
   let quickConn = $state.raw<Connection | null>(null);
+  let sortKey = $state<ConnSortKey>('time');
+  let sortDir = $state<SortDir>('desc');
+  let hoverFreeze = $state(false);
+  let frozenOrder = $state.raw<readonly string[]>([]);
 
   const filtering = $derived(query.trim() !== '' || action !== 'all');
-  const matched = $derived(sortConnections(filterConnections(conns.list, query, action)));
-  const capped = $derived(capRows(matched));
+  const sorted = $derived(sortConnections(filterConnections(conns.list, query, action), sortKey, sortDir, conns.rates));
+  const matched = $derived.by<readonly Connection[]>(() => {
+    if (!hoverFreeze || frozenOrder.length === 0) return sorted;
+    const byId = new Map(sorted.map((item) => [item.id, item]));
+    const kept: Connection[] = [];
+    for (const id of frozenOrder) {
+      const item = byId.get(id);
+      if (item !== undefined) {
+        kept.push(item);
+        byId.delete(id);
+      }
+    }
+    for (const extra of byId.values()) kept.push(extra);
+    return kept;
+  });
   const totals = $derived(totalRates(conns.rates));
   const coreBusy = $derived(core.pending !== null || core.transitioning);
+
+  function toggleSort(key: ConnSortKey): void {
+    hoverFreeze = false;
+    frozenOrder = [];
+    if (sortKey === key) {
+      sortDir = sortDir === 'desc' ? 'asc' : 'desc';
+    } else {
+      sortKey = key;
+      sortDir = key === 'process' ? 'asc' : 'desc';
+    }
+  }
+
+  function handleHoverChange(hovering: boolean): void {
+    hoverFreeze = hovering;
+    frozenOrder = hovering ? sorted.map((item) => item.id) : [];
+  }
 
   onMount(() => {
     conns.activate();
@@ -150,12 +184,16 @@
   {:else}
     <div class="card table-card">
       <ConnTable
-        rows={capped.rows}
+        rows={matched}
         rates={conns.rates}
         now={conns.now}
         closing={conns.closing}
         {drafting}
         canCreateRule={caps.has(CAP_RULES)}
+        {sortKey}
+        {sortDir}
+        onsort={toggleSort}
+        onhoverchange={handleHoverChange}
         onclose={(conn: Connection) => void closeOne(conn)}
         oncreaterule={(conn: Connection) => void createRule(conn)}
         onquickrule={(conn: Connection) => (quickConn = conn)}
@@ -164,14 +202,6 @@
     </div>
     {#if quickConn !== null}
       <ConnRuleDialog conn={quickConn} onclose={() => (quickConn = null)} onjumprule={jumpToRule} />
-    {/if}
-    {#if capped.hidden > 0}
-      <p class="cap-note num">
-        {tr(
-          `仅显示前 ${capped.rows.length} 条，另有 ${capped.hidden} 条未显示；可以用筛选缩小范围。`,
-          `Showing first ${capped.rows.length} rows (${capped.hidden} hidden); narrow down using filters.`,
-        )}
-      </p>
     {/if}
   {/if}
 {/if}
@@ -207,16 +237,10 @@
   }
 
   .up {
-    color: var(--warn);
+    color: var(--chart-up);
   }
 
   .table-card {
     padding: 4px 6px;
-  }
-
-  .cap-note {
-    margin-top: 8px;
-    font-size: 12px;
-    color: var(--text-3);
   }
 </style>

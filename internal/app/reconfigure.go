@@ -28,6 +28,14 @@ func (s *Session) reconfigure(ctx context.Context, next savedSession) error {
 	if err := s.remote.Stop(ctx); err != nil {
 		return err
 	}
+	if len(next.Config.Nodes) == 0 {
+		s.recovery.desired = false
+		s.recovery.proxyWanted = false
+		if s.proxy != nil {
+			_ = s.proxy.Disable()
+		}
+		return s.commit(next)
+	}
 	if err := s.startConfig(ctx, next.Config); err != nil {
 		return s.restoreCore(err)
 	}

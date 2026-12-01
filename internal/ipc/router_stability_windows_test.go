@@ -201,6 +201,7 @@ func TestRealCoreProcessStressRestartAndCleanShutdown(t *testing.T) {
 	if executable == "" {
 		t.Skip("requires built core subprocess")
 	}
+	t.Setenv("FERRY_CONFIG_DIR", t.TempDir())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { virtualRange } from '../src/lib/virtual.ts';
+import { buildGroupViews, regionCode } from '../src/lib/nodes-view.ts';
+import { actionLabel } from '../src/lib/rules-view.ts';
+import { parseSettings, parseSubscription } from '../src/lib/api/parse.ts';
+import { sortConnections } from '../src/lib/conns-view.ts';
+import { isValidMtu, sameSettings } from '../src/lib/settings-view.ts';
+import { createDefaultSettings } from '../src/lib/api/defaults.ts';
+import { mergeEntries } from '../src/lib/logs-view.ts';
+
+function relLuminance(hex) {
+  const n = Number.parseInt(hex.slice(1), 16);
+  const chan = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * chan[0] + 0.7152 * chan[1] + 0.0722 * chan[2];
+}
+
+function contrastRatio(a, b) {
+  const l1 = relLuminance(a);
+  const l2 = relLuminance(b);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+test('WCAG AA contrast targets for primary button and muted text tokens', () => {
+  assert.ok(contrastRatio('#ffffff', '#4263eb') >= 4.5, 'dark primary button >= 4.5');
+  assert.ok(contrastRatio('#ffffff', '#3b5bdb') >= 4.5, 'dark primary button hover >= 4.5');
+  assert.ok(contrastRatio('#ffffff', '#3c63ef') >= 4.5, 'light primary button >= 4.5');
+  assert.ok(contrastRatio('#8b93a3', '#171a1f') >= 4.5, 'dark --text-3 on --surface >= 4.5');
+  assert.ok(contrastRatio('#666e7d', '#ffffff') >= 4.5, 'light --text-3 on --surface >= 4.5');
+});
+
+test('virtualRange windows large lists accurately and bypasses small lists', () => {
+  assert.deepEqual(virtualRange(30, 0, 400, 40, 5, 60), { start: 0, end: 30, topPx: 0, bottomPx: 0 });
+  const mid = virtualRange(500, 2000, 400, 40, 5, 60);
+  // first = 50, visible = 10 -> [45, 65)
+  assert.deepEqual(mid, { start: 45, end: 65, topPx: 45 * 40, bottomPx: 435 * 40 });
+  assert.deepEqual(virtualRange(0, 0, 400, 40), { start: 0, end: 0, topPx: 0, bottomPx: 0 });
+});
+
+test('regionCode detects Chinese, English, ISO, and emoji flags', () => {
+  assert.equal(regionCode('🇭🇰 香港 IPLC 01'), 'HK');
+  assert.equal(regionCode('Tokyo Node 02'), 'JP');
+  assert.equal(regionCode('新加坡高速'), 'SG');
+  assert.equal(regionCode('US West 03'), 'US');
+  assert.equal(regionCode('台湾原生'), 'TW');
+  assert.equal(regionCode('Plain Server'), '');
+});
+
+test('sortConnections supports multi-column sorting (down, up, total, process, duration)', () => {
+  const mk = (id, process, up, down, startAt) => ({
+    id,
+    process,
+    processPath: '',
+    host: 'example.com',
+    port: 443,
+    ruleName: 'r',
+    action: 'proxy',
+    outboundTag: 'a',
+    chain: [],
+    up,
+    down,
+    startAt,
+  });
+  const list = [mk('1', 'chrome.exe', 100, 500, 1000), mk('2', 'curl.exe', 900, 200, 2000), mk('3', 'app.exe', 300, 800, 1500)];
+  const rates = new Map([
+    ['1', { up: 10, down: 500 }],
+    ['2', { up: 900, down: 100 }],
+    ['3', { up: 50, down: 200 }],
+  ]);
+
+  assert.deepEqual(sortConnections(list, 'down', 'desc', rates).map((c) => c.id), ['1', '3', '2']);
+  assert.deepEqual(sortConnections(list, 'up', 'desc', rates).map((c) => c.id), ['2', '3', '1']);
+  assert.deepEqual(sortConnections(list, 'total', 'desc').map((c) => c.id), ['2', '3', '1']);
+  assert.deepEqual(sortConnections(list, 'process', 'asc').map((c) => c.id), ['3', '1', '2']);
+  assert.deepEqual(sortConnections(list, 'duration', 'desc').map((c) => c.id), ['1', '3', '2']);
+});
+
+test('isValidMtu and sameSettings ignore immediate-persisted theme & language', () => {
+  assert.equal(isValidMtu(1500), true);
+  assert.equal(isValidMtu(1280), true);
+  assert.equal(isValidMtu(65535), true);
+  assert.equal(isValidMtu(1279), false);
+  assert.equal(isValidMtu(70000), false);
+
+  const a = createDefaultSettings();
+  const b = { ...createDefaultSettings(), theme: 'dark', language: 'en-US' };
+  assert.equal(sameSettings(a, b), true);
+  assert.equal(sameSettings(a, { ...b, mixedPort: 7899 }), false);
+});
+
+test('mergeEntries handles monotonic append fast path and out-of-order merge', () => {
+  const ring = [
+    { seq: 1, time: 1, level: 'info', message: 'a' },
+    { seq: 2, time: 2, level: 'info', message: 'b' },
+  ];
+  const fast = mergeEntries(
+    ring,
+    [
+      { seq: 3, time: 3, level: 'info', message: 'c' },
+      { seq: 4, time: 4, level: 'info', message: 'd' },
+    ],
+    0,
+    3,
+  );
+  assert.deepEqual(fast.map((e) => e.seq), [2, 3, 4]);
+
+  const merged = mergeEntries(fast, [{ seq: 2, time: 2, level: 'info', message: 'dup' }, { seq: 5, time: 5, level: 'warn', message: 'e' }], 0, 10);
+  assert.deepEqual(merged.map((e) => e.seq), [2, 3, 4, 5]);
+});
+
+test('Part 3-4 workshop helpers: fallback & dynamic regex groups, direct_fragment label, Hosts, Mirror, SubFilter', () => {
+  const views = buildGroupViews(
+    {
+      groups: [
+        { id: 'g-fb', name: 'AI 故障转移', type: 'fallback', members: ['n1'], testUrl: '', intervalMin: 3, tolerance: 5000, matchRegex: '(?i)HK' },
+      ],
+      nodes: [
+        { id: 'n1', tag: 'HK-01', alias: '香港专线', name: '香港专线', groupId: 'g-fb', type: 'vless', server: '1.1.1.1', port: 443, latencyMs: 32, latencyStatus: 'ok', selected: false, favorite: true },
+      ],
+    },
+    { query: '', favoritesOnly: false, sort: 'default' },
+  );
+  assert.equal(views[0].kind, 'fallback');
+  assert.equal(views[0].dynamic, true);
+  assert.equal(views[0].members[0].name, '香港专线');
+
+  assert.equal(actionLabel('direct_fragment'), '直连分片');
+
+  const parsedSettings = parseSettings({
+    mixedPort: 7890,
+    githubMirror: 'https://ghfast.top/',
+    dns: { remote: 'https://1.1.1.1/dns-query', direct: 'https://223.5.5.5/dns-query', strategy: 'prefer_ipv4', hosts: [{ domain: 'github.com', ips: ['140.82.114.4'] }] },
+  });
+  assert.equal(parsedSettings.githubMirror, 'https://ghfast.top/');
+  assert.deepEqual(parsedSettings.dns.hosts, [{ domain: 'github.com', ips: ['140.82.114.4'] }]);
+
+  const parsedSub = parseSubscription({
+    id: 's1',
+    name: 'Test',
+    filter: { excludeRegex: '剩余流量', renamePrefix: '[主力] ' },
+  });
+  assert.deepEqual(parsedSub.filter, { excludeRegex: '剩余流量', renamePrefix: '[主力] ' });
+});

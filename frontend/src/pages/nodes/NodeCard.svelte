@@ -11,6 +11,7 @@
   interface Props {
     member: MemberView;
     groupId: string;
+    compact?: boolean;
     /** 所在分组支持手动选择。 */
     manual: boolean;
     /** 当前可以切换（内核运行中且没有其他操作在进行）。 */
@@ -19,14 +20,18 @@
     onSelect: (member: MemberView) => Promise<void>;
     onFavorite: (member: MemberView, next: boolean) => void;
     onDetour?: (member: MemberView) => void;
+    onEdit?: (member: MemberView) => void;
+    onClone?: (member: MemberView) => void;
+    onInspect?: (member: MemberView) => void;
   }
 
-  let { member, groupId, manual, selectable, onSelect, onFavorite, onDetour }: Props = $props();
+  let { member, groupId, compact = false, manual, selectable, onSelect, onFavorite, onDetour, onEdit, onClone, onInspect }: Props = $props();
 
   const isNode = $derived(member.kind === 'node');
   const busy = $derived(nodes.isSwitching(groupId, member.id));
   /** 任意一次切换进行中时所有「使用」按钮都暂不响应；用 aria-disabled 才不会丢掉键盘焦点。 */
   const waiting = $derived(nodes.switching !== '');
+  const canClickCard = $derived(manual && isNode && !member.selected && selectable && !waiting);
   const favoriteLabel = $derived(
     member.favorite ? tr(`取消收藏 ${member.name}`, `Unfavorite ${member.name}`) : tr(`收藏 ${member.name}`, `Favorite ${member.name}`),
   );
@@ -41,38 +46,60 @@
    * 这时候把焦点交还给同一行的收藏按钮，键盘用户不必从页面开头重新找回位置。
    */
   async function use(): Promise<void> {
-    if (waiting) return;
+    if (waiting || !selectable) return;
     await onSelect(member);
     await tick();
     if (document.activeElement === document.body) favoriteButton?.focus();
   }
+
+  function onCardClick(event: MouseEvent): void {
+    if (!canClickCard) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('button, a, input, select') !== null) return;
+    // 用户正在拖选文字时不误触切换。
+    if (window.getSelection()?.toString() !== '') return;
+    void use();
+  }
 </script>
 
-<li class="row" class:selected={member.selected}>
-  <span class="cc">{member.badge}</span>
-
-  <div class="meta">
-    <div class="name">
-      <span class="selectable">{member.name}</span>
-      {#if member.selected}
-        <span class="pill proxy"><Icon name="check" size={11} />{tr('当前', 'Active')}</span>
-      {/if}
-      {#if member.detour !== ''}
-        <button
-          type="button"
-          class="pill chain"
-          disabled={onDetour === undefined}
-          title={tr(`点击修改前置代理：${member.detourName || member.detour}`, `Click to change pre-proxy: ${member.detourName || member.detour}`)}
-          onclick={() => onDetour?.(member)}
-        >
-          <Icon name="link" size={11} />{tr(`经由: ${member.detourName || member.detour}`, `Via: ${member.detourName || member.detour}`)}
-        </button>
-      {/if}
-    </div>
-    <div class="desc">
-      {member.protocol}{#if member.address !== ''}<span class="sep">·</span><span class="mono selectable"
-          >{member.address}</span
-        >{/if}
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_click_events_have_key_events -->
+<li
+  class="row"
+  class:compact
+  class:selected={member.selected}
+  class:clickable={canClickCard}
+  onclick={onCardClick}
+>
+  <div class="lead">
+    {#if member.region !== ''}
+      <span class="cc region">{member.region}</span>
+    {/if}
+    <span class="cc proto">{member.badge}</span>
+    <div class="meta">
+      <div class="name">
+        <span class="selectable clip" title={member.name}>{member.name}</span>
+        {#if member.selected}
+          <span class="pill proxy"><Icon name="check" size={11} />{tr('当前', 'Active')}</span>
+        {/if}
+        {#if member.detour !== ''}
+          <button
+            type="button"
+            class="pill chain"
+            disabled={onDetour === undefined}
+            title={tr(`点击修改前置代理：${member.detourName || member.detour}`, `Click to change pre-proxy: ${member.detourName || member.detour}`)}
+            onclick={() => onDetour?.(member)}
+          >
+            <Icon name="link" size={11} />{tr(`经由: ${member.detourName || member.detour}`, `Via: ${member.detourName || member.detour}`)}
+          </button>
+        {/if}
+      </div>
+      <div class="desc">
+        {#if member.address !== ''}
+          <span class="mono selectable clip" title={member.address}>{member.address}</span>
+        {:else}
+          <span>{member.protocol}</span>
+        {/if}
+      </div>
     </div>
   </div>
 
@@ -80,41 +107,76 @@
     <div class="tail">
       {#if isNode}
         <span class="lat {latency.level}" class:busy={latency.busy}>{latency.text}</span>
-        {#if onDetour !== undefined}
+        <div class="ops">
+          {#if onInspect !== undefined}
+            <button
+              type="button"
+              class="icon-btn mini"
+              aria-label={tr('体检节点出口 ' + member.name, 'Inspect exit IP for ' + member.name)}
+              title={tr('检测真实落地出口 IP / ASN', 'Inspect real exit IP & ASN')}
+              onclick={() => onInspect(member)}
+            >
+              <Icon name="activity" size={14} />
+            </button>
+          {/if}
+          {#if onClone !== undefined}
+            <button
+              type="button"
+              class="icon-btn mini"
+              aria-label={tr('克隆节点 ' + member.name, 'Clone node ' + member.name)}
+              title={tr('克隆节点并改链', 'Clone & chain node')}
+              onclick={() => onClone(member)}
+            >
+              <Icon name="copy" size={14} />
+            </button>
+          {/if}
+          {#if onEdit !== undefined}
+            <button
+              type="button"
+              class="icon-btn mini"
+              aria-label={tr('编辑节点 ' + member.name, 'Edit node ' + member.name)}
+              title={tr('编辑节点配置 / 别名', 'Edit node / alias')}
+              onclick={() => onEdit(member)}
+            >
+              <Icon name="edit" size={14} />
+            </button>
+          {/if}
+          {#if onDetour !== undefined}
+            <button
+              type="button"
+              class="icon-btn mini"
+              class:chain-on={member.detour !== ''}
+              aria-label={tr('设置前置代理 ' + member.name, 'Set pre-proxy for ' + member.name)}
+              title={tr('设置前置中转代理（链式代理）', 'Set upstream pre-proxy (chain)')}
+              onclick={() => onDetour(member)}
+            >
+              <Icon name="link" size={14} />
+            </button>
+          {/if}
+          {#if caps.has(CAP_SHARE)}
+            <button
+              type="button"
+              class="icon-btn mini"
+              aria-label={tr('分享节点 ' + member.name, 'Share node ' + member.name)}
+              title={tr('分享', 'Share')}
+              onclick={() => shareRequest.open({ kind: 'node', id: member.id, name: member.name })}
+            >
+              <Icon name="share" size={14} />
+            </button>
+          {/if}
           <button
             type="button"
-            class="btn sm chain-btn"
-            class:chain-on={member.detour !== ''}
-            aria-label={tr('设置前置代理 ' + member.name, 'Set pre-proxy for ' + member.name)}
-            title={tr('设置前置中转代理（链式代理）', 'Set upstream pre-proxy (chain)')}
-            onclick={() => onDetour(member)}
+            class="icon-btn mini star"
+            class:on={member.favorite}
+            bind:this={favoriteButton}
+            aria-pressed={member.favorite}
+            aria-label={favoriteLabel}
+            title={member.favorite ? tr('取消收藏', 'Unfavorite') : tr('收藏', 'Favorite')}
+            onclick={() => onFavorite(member, !member.favorite)}
           >
-            <Icon name="link" size={13} /><span>{member.detour !== '' ? tr('链式', 'Chain') : tr('前置', 'Detour')}</span>
+            <Icon name="star" filled={member.favorite} size={14} />
           </button>
-        {/if}
-        {#if caps.has(CAP_SHARE)}
-          <button
-            type="button"
-            class="icon-btn mini"
-            aria-label={tr('分享节点 ' + member.name, 'Share node ' + member.name)}
-            title={tr('分享', 'Share')}
-            onclick={() => shareRequest.open({ kind: 'node', id: member.id, name: member.name })}
-          >
-            <Icon name="share" />
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="icon-btn mini star"
-          class:on={member.favorite}
-          bind:this={favoriteButton}
-          aria-pressed={member.favorite}
-          aria-label={favoriteLabel}
-          title={member.favorite ? tr('取消收藏', 'Unfavorite') : tr('收藏', 'Favorite')}
-          onclick={() => onFavorite(member, !member.favorite)}
-        >
-          <Icon name="star" filled={member.favorite} />
-        </button>
+        </div>
       {/if}
 
       {#if manual && member.kind === 'group'}
@@ -141,28 +203,74 @@
 
 <style>
   .row {
-    /* 协议徽标等宽，各行的名称才能对齐成一列。最长的徽标是 6 个字符。 */
-    --badge-w: 52px;
-    --row-gap: 10px;
+    --row-gap: 8px;
     display: flex;
     align-items: center;
     gap: var(--row-gap);
-    padding: 9px 12px;
+    padding: 8px 12px;
     border-radius: var(--r);
-    border: 1px solid transparent;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    transition:
+      background var(--dur) var(--ease),
+      border-color var(--dur) var(--ease);
   }
 
-  .row:hover {
+  .row.compact {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 12px;
     background: var(--surface-2);
+  }
+
+  .row.clickable {
+    cursor: pointer;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .row:hover {
+      background: var(--surface-2);
+      border-color: var(--border-strong);
+    }
+
+    .row.compact:hover {
+      background: var(--surface-3);
+    }
+
+    .row .ops .mini:not(.on, .chain-on) {
+      opacity: 0.55;
+      transition: opacity var(--dur) var(--ease);
+    }
+
+    .row:hover .ops .mini,
+    .row:focus-within .ops .mini {
+      opacity: 1;
+    }
   }
 
   .row.selected {
     background: var(--accent-soft);
     border-color: var(--accent-ring);
+    box-shadow: inset 3px 0 0 var(--accent);
   }
 
-  .cc {
-    min-width: var(--badge-w);
+  .lead {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .cc.proto {
+    min-width: 44px;
+  }
+
+  .cc.region {
+    min-width: 26px;
+    background: var(--accent-soft);
+    color: var(--accent-strong);
   }
 
   .meta {
@@ -174,7 +282,22 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: var(--row-gap);
+    gap: 6px;
+  }
+
+  .row.compact .tail {
+    padding-top: 2px;
+    border-top: 1px solid var(--border);
+  }
+
+  .ops {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .row.compact .ops {
+    margin-left: auto;
   }
 
   .name {
@@ -183,24 +306,32 @@
     flex-wrap: wrap;
     gap: 6px;
     font-weight: 600;
-    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+
+  .clip {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
   }
 
   .desc {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-3);
-    overflow-wrap: anywhere;
-  }
-
-  .sep {
-    margin: 0 5px;
+    display: flex;
+    min-width: 0;
   }
 
   .lat {
     flex: none;
-    min-width: 52px;
+    min-width: 48px;
     text-align: right;
     white-space: nowrap;
+  }
+
+  .row.compact .lat {
+    text-align: left;
   }
 
   .lat.busy {
@@ -208,8 +339,8 @@
   }
 
   .mini {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
     flex: none;
     color: var(--text-3);
   }
@@ -218,16 +349,8 @@
     color: var(--warn);
   }
 
-  .chain-btn {
-    flex: none;
-    gap: 4px;
-    padding: 3px 8px;
-    font-size: 12px;
-  }
-
   .chain-on {
-    color: var(--accent);
-    border-color: var(--accent-ring);
+    color: var(--accent-strong);
     background: var(--accent-soft);
   }
 
@@ -237,7 +360,7 @@
     gap: 4px;
     border: 0;
     cursor: pointer;
-    color: var(--accent);
+    color: var(--accent-strong);
     background: var(--accent-soft);
   }
 
@@ -245,35 +368,24 @@
     cursor: default;
   }
 
-  .mini :global(svg.i) {
-    width: 15px;
-    height: 15px;
-  }
-
   .use {
     flex: none;
-    min-width: 58px;
+    min-width: 50px;
   }
 
-  /* 窄屏：第一行是徽标与名称，第二行是延迟、收藏与操作，并与名称左对齐。 */
   @container content (max-width: 560px) {
-    .row {
+    .row:not(.compact) {
       flex-wrap: wrap;
-      row-gap: 4px;
+      row-gap: 6px;
     }
 
-    .tail {
+    .row:not(.compact) .tail {
       flex-basis: 100%;
-      padding-left: calc(var(--badge-w) + var(--row-gap));
+      justify-content: space-between;
     }
 
-    .lat {
-      min-width: 0;
+    .row:not(.compact) .lat {
       text-align: left;
-    }
-
-    .use {
-      margin-left: auto;
     }
   }
 </style>

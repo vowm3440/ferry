@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"errors"
 	"ferry/internal/core/rulesets"
 	"ferry/internal/release"
 	"ferry/internal/spec"
@@ -16,19 +15,28 @@ type Host struct {
 	current      *instance
 	state        State
 	traffic      Traffic
-	sampledAt     time.Time
-	rateUpload    int64
-	rateDownload  int64
-	totalUpload   int64
+	sampledAt    time.Time
+	rateUpload   int64
+	rateDownload int64
+	totalUpload  int64
 	totalDownload int64
 	logs         *logBuffer
 	ruleSets     *rulesets.Manager
+	cachePath    string
 	serviceMode  bool
 	hasIPv6      func() bool
+	connCacheAt  time.Time
+	connCache    *rawConnectionsPayload
+	startCount   int
 }
 
-var errCanceled = errors.New("操作已取消或超时")
-var errStopped = errors.New("内核尚未运行")
+type userError string
+
+func (e userError) Error() string       { return string(e) }
+func (e userError) UserMessage() string { return string(e) }
+
+var errCanceled = userError("操作已取消或超时")
+var errStopped = userError("内核尚未运行")
 
 func New() *Host {
 	return &Host{

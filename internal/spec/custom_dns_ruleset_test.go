@@ -73,7 +73,7 @@ func TestSplitDNSValidation(t *testing.T) {
 		"empty-domains":  func(s *RunSpec) { s.DNS.Rules[0].Domains = nil },
 		"bad-detour":     func(s *RunSpec) { s.DNS.Servers[0].Detour = "block" },
 		"reserved-id":    func(s *RunSpec) { s.DNS.Servers[0].ID = "direct" },
-		"domain-server":  func(s *RunSpec) { s.DNS.Servers[0].Address = "https://dns.example.com/dns-query" },
+		"bad-scheme":     func(s *RunSpec) { s.DNS.Servers[0].Address = "http://dns.example.com/dns-query" },
 	}
 	for name, mutate := range bad {
 		t.Run(name, func(t *testing.T) {

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { CAP_LATENCY, CAP_NODE_DETOUR, CAP_NODE_GROUPS, type Group, type Node } from '../lib/api';
+  import { CAP_LATENCY, CAP_NODE_DETOUR, CAP_NODE_GROUPS, LATENCY_TIMEOUT, type Group, type Node } from '../lib/api';
+  import ConfirmDialog from '../lib/components/ConfirmDialog.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import Segmented from '../lib/components/Segmented.svelte';
@@ -14,16 +15,26 @@
   import GroupDialog from './nodes/GroupDialog.svelte';
   import GroupSection from './nodes/GroupSection.svelte';
   import NodeDetourDialog from './nodes/NodeDetourDialog.svelte';
+  import NodeEditorDialog from './nodes/NodeEditorDialog.svelte';
+  import NodeInspectDialog from './nodes/NodeInspectDialog.svelte';
 
   let query = $state('');
   let sort = $state<NodeSort>('default');
+  let viewMode = $state<'grid' | 'list'>('grid');
+  let latencyMode = $state<'http' | 'tcp'>('http');
   let favoritesOnly = $state(false);
-  /** 被折叠的分组 id；默认全部展开。 */
-  let collapsed = $state.raw<readonly string[]>([]);
+  /** 用户显式展开/折叠覆盖的分组状态。超过 2 个分组时默认仅展开主分组与含收藏节点的分组。 */
+  let openOverrides = $state.raw<Readonly<Record<string, boolean>>>({});
   let groupDialogOpen = $state(false);
   let editingGroup = $state.raw<Group | null>(null);
   let detourDialogOpen = $state(false);
   let editingDetourNode = $state.raw<Node | null>(null);
+  let nodeDialogOpen = $state(false);
+  let editingNode = $state.raw<Node | null>(null);
+  let cloneMode = $state(false);
+  let inspectDialogOpen = $state(false);
+  let inspectingNode = $state.raw<Node | null>(null);
+  let confirmPrune = $state(false);
 
   const filter = $derived<NodeFilter>({ query, favoritesOnly, sort });
   const groups = $derived((void i18n.locale, buildGroupViews(nodes.list, filter)));
@@ -41,6 +52,15 @@
     ...(canLatency ? [{ value: 'latency' as const, label: tr('延迟', 'Latency') }] : []),
     { value: 'name', label: tr('名称', 'Name') },
   ]);
+  const viewOptions = $derived<ReadonlyArray<{ value: 'grid' | 'list'; label: string }>>([
+    { value: 'grid', label: tr('卡片', 'Cards') },
+    { value: 'list', label: tr('列表', 'List') },
+  ]);
+  const latencyModeOptions = $derived<ReadonlyArray<{ value: 'http' | 'tcp'; label: string }>>([
+    { value: 'http', label: 'HTTP' },
+    { value: 'tcp', label: 'TCP' },
+  ]);
+  const timedOutCount = $derived(nodes.list.nodes.filter((n) => n.latencyStatus === LATENCY_TIMEOUT).length);
   const summary = $derived(
     tr(
       `共 ${nodes.list.nodes.length} 个节点 · ${nodes.list.groups.length} 个分组`,
@@ -48,8 +68,17 @@
     ),
   );
 
-  function toggleGroup(id: string): void {
-    collapsed = collapsed.includes(id) ? collapsed.filter((item) => item !== id) : [...collapsed, id];
+  function isGroupOpen(group: (typeof groups)[number], index: number): boolean {
+    if (filtering) return group.members.length > 0;
+    const override = openOverrides[group.id];
+    if (override !== undefined) return override;
+    if (groups.length <= 2) return true;
+    return index === 0 || group.members.some((m) => m.favorite);
+  }
+
+  function toggleGroup(group: (typeof groups)[number], index: number): void {
+    const next = !isGroupOpen(group, index);
+    openOverrides = { ...openOverrides, [group.id]: next };
   }
 
   function clearFilter(): void {
@@ -73,15 +102,59 @@
     if (!result.ok) toasts.error(result.message);
   }
 
-  /** 测速：不传分组就是全部节点。测速要经过运行中的内核，没运行时如实说明。 */
+  /** 测速：HTTP 经运行中的内核 204 测速，TCP 直接测量握手 RTT（停核亦可测）。 */
   async function testLatency(groupId?: string): Promise<void> {
     if (nodes.testing) return;
-    if (!core.running) {
-      toasts.info(tr('请先启动内核再测速', 'Start core before testing latency'));
+    if (latencyMode === 'http' && !core.running) {
+      toasts.info(tr('请先启动内核再测速（或切换为 TCP 模式）', 'Start core before testing latency (or switch to TCP mode)'));
       return;
     }
-    const result = await nodes.testLatency(latencyTargets(nodes.list, groupId));
+    const result = await nodes.testLatency(latencyTargets(nodes.list, groupId), latencyMode);
     if (!result.ok) toasts.error(result.message);
+  }
+
+  function openNewNode(): void {
+    editingNode = null;
+    cloneMode = false;
+    nodeDialogOpen = true;
+  }
+
+  function openEditNode(member: MemberView): void {
+    const found = nodes.list.nodes.find((n) => n.id === member.id) ?? null;
+    if (found === null) return;
+    editingNode = found;
+    cloneMode = false;
+    nodeDialogOpen = true;
+  }
+
+  function openCloneNode(member: MemberView): void {
+    const found = nodes.list.nodes.find((n) => n.id === member.id) ?? null;
+    if (found === null) return;
+    editingNode = found;
+    cloneMode = true;
+    nodeDialogOpen = true;
+  }
+
+  function openInspectNode(member: MemberView): void {
+    const found = nodes.list.nodes.find((n) => n.id === member.id) ?? null;
+    if (found === null) return;
+    inspectingNode = found;
+    inspectDialogOpen = true;
+  }
+
+  async function pruneTimedOut(): Promise<void> {
+    confirmPrune = false;
+    const res = await nodes.pruneTimedOut();
+    if (!res.ok) {
+      toasts.error(res.message);
+      return;
+    }
+    if (res.result.removed === 0) {
+      toasts.info(tr('没有可清理的未引用超时节点', 'No unreferenced timed-out nodes to remove'));
+      return;
+    }
+    const skipNote = res.result.skipped > 0 ? tr(`（保留 ${res.result.skipped} 个被引用的节点）`, ` (${res.result.skipped} referenced kept)`) : '';
+    toasts.ok(tr(`已清理 ${res.result.removed} 个超时失效节点${skipNote}`, `Removed ${res.result.removed} timed-out nodes${skipNote}`));
   }
 
   async function startCore(): Promise<void> {
@@ -117,17 +190,28 @@
       <span class="sub num">{summary}</span>
     {/if}
     <div class="actions">
+      {#if nodes.loaded}
+        <button type="button" class="btn ghost" onclick={openNewNode}>
+          <Icon name="plus" />{tr('新建节点', 'New Node')}
+        </button>
+      {/if}
       {#if canEditGroups && nodes.loaded && nodes.list.nodes.length > 0}
         <button type="button" class="btn" onclick={openNewGroup}>
-          <Icon name="plus" />{tr('新建分组', 'New Group')}
+          <Icon name="layers" />{tr('新建分组', 'New Group')}
+        </button>
+      {/if}
+      {#if timedOutCount > 0}
+        <button type="button" class="btn ghost" onclick={() => (confirmPrune = true)}>
+          <Icon name="trash" />{tr(`清理超时 (${timedOutCount})`, `Prune (${timedOutCount})`)}
         </button>
       {/if}
       {#if canLatency && nodes.loaded && nodes.list.nodes.length > 0}
+        <Segmented options={latencyModeOptions} value={latencyMode} label={tr('测速模式', 'Latency mode')} onchange={(m) => (latencyMode = m)} />
         <button
           type="button"
           class="btn"
           aria-disabled={nodes.testing}
-          title={core.running ? tr('测试全部节点的延迟', 'Test latency for all nodes') : tr('内核运行后才能测速', 'Start core to test latency')}
+          title={latencyMode === 'tcp' ? tr('TCP 握手测速（停核可用）', 'TCP handshake RTT test') : core.running ? tr('HTTP 204 真连接测速', 'HTTP 204 proxy latency test') : tr('内核运行后才能 HTTP 测速，或切换 TCP 模式', 'Start core for HTTP test or switch to TCP')}
           onclick={() => void testLatency()}
         >
           <Icon name="zap" />{nodes.testing ? tr('测速中…', 'Testing…') : tr('全部测速', 'Test All')}
@@ -209,6 +293,9 @@
         <Switch checked={favoritesOnly} label={tr('只看收藏', 'Favorites only')} onchange={(next: boolean) => (favoritesOnly = next)} />
         <span aria-hidden="true">{tr('只看收藏', 'Favorites only')}</span>
       </div>
+      <div class="field view-pick">
+        <Segmented options={viewOptions} value={viewMode} label={tr('视图布局', 'View layout')} onchange={(next) => (viewMode = next)} />
+      </div>
     </div>
 
     {#if noMatch}
@@ -219,15 +306,19 @@
       </div>
     {:else}
       <div class="groups">
-        {#each groups as group (group.id)}
+        {#each groups as group, index (group.id)}
           <GroupSection
             {group}
-            open={!collapsed.includes(group.id)}
+            {viewMode}
+            open={isGroupOpen(group, index)}
             {selectable}
-            onToggle={() => toggleGroup(group.id)}
+            onToggle={() => toggleGroup(group, index)}
             onSelect={(member: MemberView) => selectMember(group.id, member)}
             onFavorite={(member: MemberView, next: boolean) => void setFavorite(member, next)}
             onDetour={canDetour ? openNodeDetour : undefined}
+            onEditNode={openEditNode}
+            onCloneNode={openCloneNode}
+            onInspectNode={openInspectNode}
             onTest={canLatency ? () => void testLatency(group.id) : undefined}
             onEdit={canEditGroups && group.id !== '' ? () => openEditGroup(group.id) : undefined}
             testing={nodes.testing}
@@ -250,6 +341,31 @@
   target={editingDetourNode}
   list={nodes.list}
   onclose={() => (detourDialogOpen = false)}
+/>
+
+<NodeEditorDialog
+  open={nodeDialogOpen}
+  target={editingNode}
+  {cloneMode}
+  list={nodes.list}
+  onclose={() => (nodeDialogOpen = false)}
+/>
+
+<NodeInspectDialog
+  open={inspectDialogOpen}
+  target={inspectingNode}
+  onclose={() => (inspectDialogOpen = false)}
+/>
+
+<ConfirmDialog
+  open={confirmPrune}
+  title={tr('清理超时失效节点', 'Prune Timed-Out Nodes')}
+  message={tr(`确认删除当前测速超时的 ${timedOutCount} 个节点？被规则、额外入站或前置链引用的节点会自动保留。`, `Remove ${timedOutCount} timed-out nodes? Nodes referenced by rules, inbounds, or detours will be preserved.`)}
+  confirmLabel={tr('确认清理', 'Prune')}
+  danger
+  busy={nodes.savingGroup}
+  onconfirm={() => void pruneTimedOut()}
+  oncancel={() => (confirmPrune = false)}
 />
 
 <style>
@@ -281,6 +397,10 @@
     align-items: center;
     gap: 6px;
     font-size: 12.5px;
+  }
+
+  .view-pick {
+    margin-left: auto;
   }
 
   .groups {

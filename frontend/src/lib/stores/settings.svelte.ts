@@ -64,6 +64,22 @@ class SettingsStore {
       this.saving = false;
     }
   }
+
+  /** 即时切换界面语言并持久化，无需重启内核。 */
+  async setLanguage(lang: string): Promise<ActionResult> {
+    const backend = this.#backend;
+    i18n.set(lang as 'zh-CN' | 'en-US');
+    if (backend === null) return SUCCESS;
+    try {
+      await backend.settingsSetLanguage(lang);
+      if (this.value !== null) {
+        this.value = { ...this.value, language: lang };
+      }
+      return SUCCESS;
+    } catch (error: unknown) {
+      return failure(error);
+    }
+  }
 }
 
 export const settings = new SettingsStore();

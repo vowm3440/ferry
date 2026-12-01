@@ -107,7 +107,7 @@
    * 届时系统会接管标题栏命中测试（含贴靠布局）；未启用时没有影响。
    */
   .titlebar {
-    height: 36px;
+    height: var(--titlebar-h, 40px);
     flex: none;
     display: flex;
     align-items: center;
@@ -133,7 +133,7 @@
 
   .caption button {
     width: 46px;
-    height: 36px;
+    height: var(--titlebar-h, 40px);
     padding: 0;
     border: 0;
     background: transparent;

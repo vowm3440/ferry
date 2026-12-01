@@ -12,7 +12,7 @@ func Default() RunSpec {
 	return RunSpec{
 		Nodes: []Node{}, Groups: []Group{}, AppGroups: []AppGroup{}, Rules: DefaultRules(),
 		DNS:     DNS{Mode: "fakeip", Remote: "https://1.1.1.1/dns-query", Direct: "https://223.5.5.5/dns-query", Strategy: "prefer_ipv4"},
-		Inbound: Inbound{MixedPort: 7890, Tun: Tun{Stack: "mixed", StrictRoute: true, Excludes: []string{}, MTU: 9000}},
+		Inbound: Inbound{MixedPort: 7890, Tun: Tun{Stack: "mixed", StrictRoute: true, Excludes: []string{}, MTU: 1500}},
 		Mode:    "rule", Log: Log{Level: "info"},
 	}
 }
@@ -56,6 +56,9 @@ func (s RunSpec) Validate() error {
 	for _, node := range s.Nodes {
 		if !validID(node.ID) || node.ID == "proxy" || ids[node.ID] || !validLabel(node.Tag) {
 			return errors.New("节点标识或名称无效、重复")
+		}
+		if node.Alias != "" && !validLabel(node.Alias) {
+			return errors.New("节点别名无效")
 		}
 		ids[node.ID] = true
 		if _, err := policy.SanitizeOutbound(node.Outbound); err != nil {

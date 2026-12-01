@@ -5,7 +5,7 @@
  * 链接由 start() / refresh() 交给调用它的面板，放在面板自己的局部状态里，面板关掉就没了。
  */
 
-import { messageOfError, type Backend, type LanShare } from '../api';
+import { messageOfError, type Backend, type LanInterface, type LanShare } from '../api';
 import { tr } from '../i18n/index.svelte';
 import { SUCCESS, failure, failureMessage, type ActionResult } from '../result';
 
@@ -25,6 +25,8 @@ class LanShareStore {
   busy = $state(false);
   /** 读取状态失败的说明。 */
   error = $state('');
+  /** 可选物理局域网网卡列表（排除 FerryTun / 虚拟网卡）。 */
+  interfaces = $state.raw<LanInterface[]>([]);
   /** 倒计时用的当前时间，仅在分享开启期间每秒更新。 */
   now = $state(Date.now());
 
@@ -51,6 +53,18 @@ class LanShareStore {
     this.expiresAt = 0;
     this.busy = false;
     this.error = '';
+    this.interfaces = [];
+  }
+
+  async loadInterfaces(): Promise<void> {
+    const backend = this.#backend;
+    if (backend === null) return;
+    try {
+      const list = await backend.lanShareInterfaces();
+      if (this.#backend === backend) this.interfaces = list;
+    } catch {
+      // 忽略网卡枚举失败，保持默认自动选网。
+    }
   }
 
   /**
@@ -71,14 +85,14 @@ class LanShareStore {
     }
   }
 
-  async start(): Promise<LanStartResult> {
+  async start(bindIP = ''): Promise<LanStartResult> {
     const backend = this.#backend;
     if (backend === null) return { ok: false, message: msgOffline() };
     if (this.busy) return { ok: false, message: msgBusy() };
 
     this.busy = true;
     try {
-      const status = await backend.lanShareStart();
+      const status = bindIP !== '' ? await backend.lanShareStartOn(bindIP) : await backend.lanShareStart();
       return { ok: true, url: this.#backend === backend ? this.#apply(status) : '' };
     } catch (error: unknown) {
       return { ok: false, message: messageOfError(error) };

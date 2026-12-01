@@ -138,7 +138,7 @@ rules:
 		t.Fatalf("unexpected Auto group: %+v", auto)
 	}
 	fb := result.Groups[byName["Fallback"]]
-	if fb.Type != "urltest" || fb.Tolerance < 1000 || len(fb.Members) != 2 {
+	if fb.Type != "fallback" || fb.Tolerance < 1000 || len(fb.Members) != 2 {
 		t.Fatalf("unexpected Fallback group: %+v", fb)
 	}
 	ad := result.Groups[byName["AdBlock"]]

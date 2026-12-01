@@ -1,0 +1,53 @@
+proxies:
+  - name: "TW-HTTPUpgrade"
+    type: vless
+    server: tw.mihomo.example.com
+    port: 443
+    uuid: 44444444-4444-4444-4444-444444444444
+    tls: true
+    servername: tw.mihomo.example.com
+    client-fingerprint: chrome
+    tfo: true
+    network: httpupgrade
+    httpupgrade-opts:
+      path: /upgrade
+      host: tw.mihomo.example.com
+    smux:
+      enabled: true
+      protocol: h2mux
+      max-connections: 4
+  - name: "US-TUIC"
+    type: tuic
+    server: us.mihomo.example.com
+    port: 443
+    uuid: 55555555-5555-5555-5555-555555555555
+    password: "tuic-password"
+    alpn:
+      - h3
+    sni: us.mihomo.example.com
+    congestion-controller: bbr
+    heartbeat-interval: 10000
+    reduce-rtt: true
+  - name: "Legacy-SSR-Unsupported"
+    type: ssr
+    server: ssr.example.com
+    port: 443
+    cipher: aes-256-cfb
+    password: "old"
+    protocol: origin
+    obfs: plain
+proxy-groups:
+  - name: "Main"
+    type: select
+    proxies:
+      - "TW-HTTPUpgrade"
+      - "US-TUIC"
+      - "Legacy-SSR-Unsupported"
+      - DIRECT
+rule-providers:
+  reject:
+    type: http
+    behavior: domain
+    url: https://example.com/reject.yaml
+rules:
+  - MATCH,Main

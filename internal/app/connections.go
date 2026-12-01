@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 	"errors"
-	"reflect"
+	"slices"
 	"sort"
 
 	"ferry/internal/telemetry"
@@ -69,7 +69,7 @@ func (s *Session) pollConnections(ctx context.Context) {
 		old, ok := s.inspection.previous[item.ID]
 		if !ok {
 			delta.Added = append(delta.Added, item)
-		} else if !reflect.DeepEqual(old, item) {
+		} else if !connectionEqual(old, item) {
 			delta.Updated = append(delta.Updated, item)
 		}
 	}
@@ -82,6 +82,25 @@ func (s *Session) pollConnections(ctx context.Context) {
 	s.inspection.mu.Unlock()
 	sort.Strings(delta.Removed)
 	s.emit("connections:snapshot", delta)
+}
+
+func connectionEqual(a, b telemetry.Connection) bool {
+	return a.ID == b.ID &&
+		a.Up == b.Up &&
+		a.Down == b.Down &&
+		a.Host == b.Host &&
+		a.Port == b.Port &&
+		a.Network == b.Network &&
+		a.Inbound == b.Inbound &&
+		a.Process == b.Process &&
+		a.ProcessPath == b.ProcessPath &&
+		a.RuleID == b.RuleID &&
+		a.RuleName == b.RuleName &&
+		a.RuleDetail == b.RuleDetail &&
+		a.Action == b.Action &&
+		a.OutboundTag == b.OutboundTag &&
+		a.StartAt == b.StartAt &&
+		slices.Equal(a.Chain, b.Chain)
 }
 
 func (s *Session) PollTelemetry(ctx context.Context) {

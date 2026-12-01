@@ -1,4 +1,4 @@
-param([string]$Version = '0.4.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$DevTools)
+param([string]$Version = '0.5.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$DevTools)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw "Invalid build version: $Version" }
 $projectRoot = Split-Path -Parent $PSScriptRoot

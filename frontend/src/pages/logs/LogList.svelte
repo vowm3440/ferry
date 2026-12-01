@@ -10,6 +10,7 @@
   import { tr } from '../../lib/i18n/index.svelte';
   import { levelClass, levelLabel } from '../../lib/logs-view';
   import { formatClock } from '../../lib/time';
+  import { virtualRange } from '../../lib/virtual';
 
   interface Props {
     rows: readonly LogEntry[];
@@ -24,21 +25,30 @@
   const MIN_HEIGHT_PX = 220;
   /** 找不到滚动容器时，离窗口底边留出的距离。 */
   const FALLBACK_GAP_PX = 24;
+  const ROW_PX = 22;
 
   let box = $state<HTMLDivElement | null>(null);
   let atBottom = $state(true);
+  let scrollTop = $state(0);
+  let viewHeight = $state(420);
+
+  const range = $derived(virtualRange(rows.length, scrollTop, viewHeight, ROW_PX, 18, 120));
+  const visibleRows = $derived(rows.slice(range.start, range.end));
 
   function nearBottom(node: HTMLElement): boolean {
     return node.scrollHeight - node.scrollTop - node.clientHeight <= STICK_PX;
   }
 
   function onScroll(): void {
-    if (box !== null) atBottom = nearBottom(box);
+    if (box === null) return;
+    scrollTop = box.scrollTop;
+    atBottom = nearBottom(box);
   }
 
   function jumpToLatest(): void {
     if (box === null) return;
     box.scrollTop = box.scrollHeight;
+    scrollTop = box.scrollTop;
     atBottom = true;
   }
 
@@ -49,6 +59,7 @@
     const node = box;
     if (node === null || !untrack(() => atBottom)) return;
     node.scrollTop = node.scrollHeight;
+    scrollTop = node.scrollTop;
   });
 
   /** 让滚动区正好占满页面剩下的高度，这样滚动的是日志本身，而不是整页。 */
@@ -64,9 +75,14 @@
         const padding = Number.parseFloat(getComputedStyle(scroller).paddingBottom) || 0;
         available = scroller.clientHeight - (top - frame.top + scroller.scrollTop) - padding;
       }
-      node.style.height = `${Math.max(MIN_HEIGHT_PX, Math.floor(available))}px`;
+      const nextH = Math.max(MIN_HEIGHT_PX, Math.floor(available));
+      node.style.height = `${nextH}px`;
+      viewHeight = nextH;
       // 高度变了之后，原本停在底部的继续停在底部。
-      if (atBottom) node.scrollTop = node.scrollHeight;
+      if (atBottom) {
+        node.scrollTop = node.scrollHeight;
+        scrollTop = node.scrollTop;
+      }
     };
 
     const observer = new ResizeObserver(update);
@@ -99,13 +115,19 @@
     {#if hidden > 0}
       <p class="note num">{tr(`仅显示最近 ${rows.length} 条，更早的 ${hidden} 条未显示；可以用搜索或级别筛选查找。`, `Showing latest ${rows.length} entries (${hidden} older hidden); use search or level filter to find earlier logs.`)}</p>
     {/if}
-    {#each rows as entry (entry.seq)}
+    {#if range.topPx > 0}
+      <div style:height={`${range.topPx}px`} aria-hidden="true"></div>
+    {/if}
+    {#each visibleRows as entry (entry.seq)}
       <div class="row">
         <span class="time num">{formatClock(entry.time)}</span>
         <span class="lv {levelClass(entry.level)}">{levelLabel(entry.level)}</span>
         <span class="msg">{entry.message}</span>
       </div>
     {/each}
+    {#if range.bottomPx > 0}
+      <div style:height={`${range.bottomPx}px`} aria-hidden="true"></div>
+    {/if}
   </div>
 
   {#if !atBottom}

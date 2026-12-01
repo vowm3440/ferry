@@ -7,7 +7,7 @@
 export const RULE_ID_LAN = 'builtin-lan';
 export const RULE_ID_DEFAULT = 'builtin-default';
 
-export const RULE_ACTIONS = ['proxy', 'direct', 'block'] as const;
+export const RULE_ACTIONS = ['proxy', 'direct', 'direct_fragment', 'block'] as const;
 export type RuleAction = (typeof RULE_ACTIONS)[number];
 
 export const RULE_NETWORKS = ['any', 'tcp', 'udp'] as const;
@@ -118,4 +118,28 @@ export interface RuleSetInfo {
   custom?: boolean;
   autoUpdate?: boolean;
   updateHours?: number;
+}
+
+export interface PackPreview {
+  name: string;
+  description?: string;
+  ruleSetCount: number;
+  appGroupCount: number;
+  preRuleCount: number;
+  postRuleCount: number;
+  groupCount: number;
+  hostCount: number;
+  dnsServerCount: number;
+  dnsRuleCount: number;
+  warnings?: string[];
+}
+
+export interface PackImportResult {
+  addedRules: number;
+  addedRuleSets: number;
+  addedAppGroups: number;
+  addedGroups: number;
+  addedHosts: number;
+  addedDnsServers: number;
+  addedDnsRules: number;
 }

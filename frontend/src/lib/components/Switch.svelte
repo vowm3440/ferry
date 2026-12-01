@@ -44,11 +44,16 @@
     left: 2px;
     width: 14px;
     height: 14px;
-    border-radius: 50%;
+    border-radius: 999px;
     background: var(--text-2);
     transition:
-      transform 0.18s var(--ease),
-      background 0.18s;
+      transform 180ms var(--ease),
+      width 180ms var(--ease),
+      background 180ms;
+  }
+
+  .switch:active:not(:disabled)::after {
+    width: 17px;
   }
 
   .switch.on {
@@ -59,6 +64,11 @@
   .switch.on::after {
     transform: translateX(14px);
     background: #fff;
+  }
+
+  .switch.on:active:not(:disabled)::after {
+    transform: translateX(11px);
+    width: 17px;
   }
 
   .switch:disabled {

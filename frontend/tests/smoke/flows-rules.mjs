@@ -159,13 +159,14 @@ async function tableSection(page) {
   await page.eval(`document.querySelector(${q(label('下移「直连改名」'))}).focus()`);
   await pressEnter(page);
   const moved = ['builtin-lan', idOf('代理测试'), first, idOf('IP 规则'), 'builtin-default'];
-  check('R4 用键盘下移：Reorder 收到完整的新顺序', await page.waitFor(`${q(q(moved))} === JSON.stringify(${ROW_IDS})`), q(lastCall('Rules.Reorder')?.args));
-  check('R4 Reorder 的参数正确', same(lastCall('Rules.Reorder')?.args, [moved]));
+  check('R4 用键盘下移：列表立即乐观更新为新顺序', await page.waitFor(`${q(q(moved))} === JSON.stringify(${ROW_IDS})`));
+  await sleep(500);
+  check('R4 防抖提交后 Reorder 收到完整的新顺序', same(lastCall('Rules.Reorder')?.args, [moved]), q(lastCall('Rules.Reorder')?.args));
   check('R4 移动后焦点仍在这条规则的按钮上', (await page.eval(FOCUS_LABEL)).includes('直连改名'), await page.eval(FOCUS_LABEL));
   reject('Rules.Reorder', STARTING);
   await page.click(label('上移「直连改名」'));
   check('R4 内核启动中时排序被拒绝，说明原样显示', await toastHas(page, STARTING));
-  check('R4 被拒绝后顺序不变', same(await page.eval(ROW_IDS), moved));
+  check('R4 被拒绝后顺序回滚不变', await page.waitFor(`${q(q(moved))} === JSON.stringify(${ROW_IDS})`));
 
   console.log('\n== R5 rules:applied 事件 ==');
   const before = countCalls('Rules.List');

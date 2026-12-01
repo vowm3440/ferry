@@ -3,37 +3,60 @@ package policy
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"time"
 )
 
 func validModernProtocol(kind string, o map[string]any) bool {
 	uuid, _ := o["uuid"].(string)
 	if kind == "vmess" {
 		security, _ := o["security"].(string)
-		return uuidPattern.MatchString(uuid) && contains([]string{"", "auto", "none", "zero", "aes-128-cfb", "aes-128-gcm", "chacha20-poly1305"}, security) && optionalInteger(o, "alter_id", 0, 65535)
+		return uuidPattern.MatchString(uuid) &&
+			contains([]string{"", "auto", "none", "zero", "aes-128-cfb", "aes-128-gcm", "chacha20-poly1305"}, security) &&
+			optionalInteger(o, "alter_id", 0, 65535) &&
+			optionalChoice(o, "packet_encoding", "", "packetaddr", "xudp")
 	}
 	tls, _ := o["tls"].(map[string]any)
 	if !requiredString(o, "password") || tls["enabled"] != true {
 		return false
 	}
 	if kind == "tuic" {
-		if !uuidPattern.MatchString(uuid) || !optionalChoice(o, "congestion_control", "cubic", "new_reno", "bbr") || !optionalChoice(o, "udp_relay_mode", "native", "quic") {
-			return false
-		}
-		if value, exists := o["zero_rtt_handshake"]; exists {
-			if _, ok := value.(bool); !ok {
-				return false
-			}
-		}
+		return validTUIC(o, uuid)
 	}
 	if kind == "hysteria2" {
-		if !optionalInteger(o, "up_mbps", 0, 1000000) || !optionalInteger(o, "down_mbps", 0, 1000000) {
+		return validHysteria2(o)
+	}
+	return true
+}
+
+func validTUIC(o map[string]any, uuid string) bool {
+	if !uuidPattern.MatchString(uuid) || !optionalChoice(o, "congestion_control", "cubic", "new_reno", "bbr") || !optionalChoice(o, "udp_relay_mode", "native", "quic") {
+		return false
+	}
+	if value, exists := o["zero_rtt_handshake"]; exists {
+		if _, ok := value.(bool); !ok {
 			return false
 		}
-		if value, exists := o["obfs"]; exists {
-			obfs, ok := value.(map[string]any)
-			if !ok || !allowed(obfs, "type password") || obfs["type"] != "salamander" || !requiredString(obfs, "password") || !optionalStrings(obfs, "password", 8192) {
-				return false
-			}
+	}
+	if value, exists := o["heartbeat"]; exists && !validDuration(value, time.Second, 24*time.Hour) {
+		return false
+	}
+	return true
+}
+
+func validHysteria2(o map[string]any) bool {
+	if !optionalInteger(o, "up_mbps", 0, 1000000) || !optionalInteger(o, "down_mbps", 0, 1000000) {
+		return false
+	}
+	if value, exists := o["server_ports"]; exists && !validServerPorts(value) {
+		return false
+	}
+	if value, exists := o["hop_interval"]; exists && !validDuration(value, 5*time.Second, 24*time.Hour) {
+		return false
+	}
+	if value, exists := o["obfs"]; exists {
+		obfs, ok := value.(map[string]any)
+		if !ok || !allowed(obfs, "type password") || obfs["type"] != "salamander" || !requiredString(obfs, "password") || !optionalStrings(obfs, "password", 8192) {
+			return false
 		}
 	}
 	return true

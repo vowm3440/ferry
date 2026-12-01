@@ -76,12 +76,16 @@ func (r *RuleSets) Update(ctx context.Context, ids []string) error {
 	}
 	r.session.mu.Lock()
 	config := r.session.snapshot().Config
+	mirrorPrefix := r.session.settings.GitHubMirror
 	r.session.mu.Unlock()
 	if err := validateRuleSetBatch(ids, config); err != nil {
 		return err
 	}
 	if err := r.syncCustomToCore(ctx, config.RuleSets); err != nil {
 		return err
+	}
+	if mirror, ok := r.session.remote.(ipc.RuleSetMirrorManager); ok {
+		_ = mirror.RuleSetSetMirror(ctx, mirrorPrefix)
 	}
 	for _, id := range ids {
 		if err := manager.RuleSetUpdate(ctx, id); err != nil {

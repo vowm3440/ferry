@@ -28,6 +28,9 @@ func Build(s spec.RunSpec, r spec.Rule) (map[string]any, error) {
 		result["action"] = "reject"
 	case "direct":
 		result["outbound"] = "__direct"
+	case "direct_fragment":
+		result["outbound"] = "__direct"
+		result["tls_fragment"] = true
 	case "proxy":
 		result["outbound"] = OutboundTag(s, r.TargetID)
 		if r.ID == spec.BuiltinDefaultRuleID {
@@ -89,6 +92,33 @@ func otherConditions(r spec.Rule) []map[string]any {
 		conditions = append(conditions, logical("or", fields))
 	}
 	return conditions
+}
+
+// DirectProcessRegexes returns process_path_regex patterns for enabled pure
+// direct-by-app rules so DNS compilation can bypass FakeIP for those processes.
+func DirectProcessRegexes(s spec.RunSpec) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range s.Rules {
+		if !r.Enabled || r.Action != "direct" || len(r.Apps) == 0 || len(r.Hosts) > 0 || len(r.Ports) > 0 {
+			continue
+		}
+		if r.Network != "" && r.Network != "any" {
+			continue
+		}
+		apps, err := s.ExpandApps(r.Apps)
+		if err != nil {
+			continue
+		}
+		for _, app := range apps {
+			pattern := processPattern(app)
+			if !seen[pattern] {
+				seen[pattern] = true
+				out = append(out, pattern)
+			}
+		}
+	}
+	return out
 }
 
 func logical(mode string, rules []map[string]any) map[string]any {

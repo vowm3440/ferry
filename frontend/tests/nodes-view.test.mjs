@@ -95,6 +95,7 @@ test('buildGroupViews：按后端顺序列出成员并标出当前选中项', ()
         kind: 'node',
         protocol: 'SOCKS',
         badge: 'SOCKS',
+        region: '',
         address: '127.0.0.1:1080',
         detour: '',
         detourName: '',
@@ -109,6 +110,7 @@ test('buildGroupViews：按后端顺序列出成员并标出当前选中项', ()
         kind: 'node',
         protocol: 'Trojan',
         badge: 'TROJAN',
+        region: '',
         address: 'example.com:443',
         detour: '',
         detourName: '',
@@ -169,7 +171,7 @@ test('buildGroupViews：成员可以是分组，找不到的成员如实标为�
   };
   const [outer] = buildGroupViews(list, ALL);
   assert.equal(outer.name, 'outer');
-  assert.equal(outer.kind, 'other');
+  assert.equal(outer.kind, 'fallback');
   assert.deepEqual(
     outer.members.map((member) => [member.id, member.kind, member.name, member.protocol, member.badge]),
     [

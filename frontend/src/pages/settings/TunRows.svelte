@@ -1,9 +1,11 @@
 <script lang="ts">
   import { CAP_SERVICE, CAP_TUN, CAP_TUN_SELFHEAL, messageOfError, type SettingsValue, type VirtualAdapter } from '../../lib/api';
+  import ConfirmDialog from '../../lib/components/ConfirmDialog.svelte';
+  import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
-  import { DEFAULT_TUN_EXCLUDES, checkCidr } from '../../lib/settings-view';
+  import { DEFAULT_TUN_EXCLUDES, checkCidr, isValidMtu } from '../../lib/settings-view';
   import { caps } from '../../lib/stores/caps.svelte';
   import { connection } from '../../lib/stores/connection.svelte';
   import { system, type ServiceAction } from '../../lib/stores/system.svelte';
@@ -20,11 +22,15 @@
 
   let { value, disabled = false, onChange }: Props = $props();
 
+  let cidrDialogOpen = $state(false);
   let cidrInput = $state('');
   let cidrError = $state('');
   let scanningAdapters = $state(false);
   let detectedAdapters = $state.raw<VirtualAdapter[]>([]);
   let scanAttempted = $state(false);
+  let confirmUninstall = $state(false);
+  let confirmClearCidrs = $state(false);
+  const mtuError = $derived(isValidMtu(value.tun.mtu) ? '' : tr('MTU 须为 1280 到 65535 之间的整数', 'MTU must be an integer between 1280 and 65535'));
 
   const canService = $derived(caps.has(CAP_SERVICE));
   const canTun = $derived(caps.has(CAP_TUN));
@@ -113,8 +119,14 @@
   }
 
   function clearExcludes(): void {
+    confirmClearCidrs = false;
     cidrError = '';
     updateTun({ excludes: [] });
+  }
+
+  async function confirmRunUninstall(): Promise<void> {
+    confirmUninstall = false;
+    await runService('uninstall');
   }
 
   async function runService(action: Exclude<ServiceAction, ''>): Promise<void> {
@@ -163,13 +175,13 @@
         <button type="button" class="btn sm" aria-disabled={busy} onclick={() => void runService('repair')}>
           {system.serviceAction === 'repair' ? tr('修复中…', 'Repairing…') : tr('修复服务', 'Repair')}
         </button>
-        <button type="button" class="btn sm danger" aria-disabled={busy} onclick={() => void runService('uninstall')}>
+        <button type="button" class="btn sm danger" aria-disabled={busy} onclick={() => { if (!busy) confirmUninstall = true; }}>
           {system.serviceAction === 'uninstall' ? tr('卸载中…', 'Uninstalling…') : tr('卸载服务', 'Uninstall')}
         </button>
       {/if}
     </div>
   </SettingRow>
-  <SettingRow title={tr('协议栈', 'TUN Stack')}>
+  <SettingRow title={tr('协议栈', 'TUN Stack')} desc={tr('推荐 system 或 mixed 原生高性能栈；上游 sing-box 1.15+ 计划逐步弱化 gvisor 栈', 'Prefer system or mixed native stack; upstream sing-box 1.15+ plans to deprecate gvisor')}>
     <select
       class="select"
       aria-label={tr('协议栈', 'TUN Stack')}
@@ -177,9 +189,9 @@
       disabled={!canTun || disabled}
       onchange={(event) => updateTun({ stack: event.currentTarget.value })}
     >
-      <option value="mixed">mixed</option>
-      <option value="system">system</option>
-      <option value="gvisor">gvisor</option>
+      <option value="mixed">{tr('mixed（推荐 · 平衡兼容）', 'mixed (Recommended)')}</option>
+      <option value="system">{tr('system（原生高性能）', 'system (Native High-Perf)')}</option>
+      <option value="gvisor">{tr('gvisor（兼容模式 · 上游将废弃）', 'gvisor (Legacy · Deprecating)')}</option>
     </select>
   </SettingRow>
   <SettingRow title={tr('严格路由', 'Strict Route')}>
@@ -190,15 +202,16 @@
       onchange={(next: boolean) => updateTun({ strictRoute: next })}
     />
   </SettingRow>
-  <SettingRow title="FakeIP DNS">
-    <Switch
-      checked={value.tun.fakeIp}
-      disabled={!canTun || disabled}
-      label="FakeIP DNS"
-      onchange={(next: boolean) => updateTun({ fakeIp: next })}
-    />
+  <SettingRow title={tr('排除网段', 'Excluded CIDRs')} desc={tr('局域网、Docker / WSL 虚拟网卡或自定义网段不进入 TUN', 'LAN, Docker/WSL adapters, and custom CIDRs bypassing TUN')}>
+    <div class="svc-actions">
+      <span class="chip num">{tr(`${value.tun.excludes.length} 条`, `${value.tun.excludes.length} CIDRs`)}</span>
+      <button type="button" class="btn sm" disabled={!canTun || disabled} onclick={() => (cidrDialogOpen = true)}>
+        {tr('管理网段…', 'Manage…')}
+      </button>
+    </div>
   </SettingRow>
-  <SettingRow title={tr('排除网段', 'Excluded CIDRs')} error={cidrError} wide>
+
+  <Dialog open={cidrDialogOpen} title={tr('管理 TUN 排除网段', 'Manage TUN Excluded CIDRs')} width={580} onclose={() => (cidrDialogOpen = false)}>
     <div class="cidr-box">
       <div class="cidr-bar">
         <label class="input cidr-in" class:invalid={cidrError !== ''}>
@@ -217,7 +230,7 @@
             }}
           />
         </label>
-        <button type="button" class="btn sm" disabled={!canTun || disabled} onclick={addCidr}>
+        <button type="button" class="btn sm primary" disabled={!canTun || disabled} onclick={addCidr}>
           <Icon name="plus" />{tr('添加', 'Add')}
         </button>
         <button type="button" class="btn sm" disabled={!canTun || disabled} onclick={fillDefaults}>
@@ -230,11 +243,14 @@
           {scanningAdapters ? tr('探测中…', 'Scanning…') : tr('探测虚拟网卡', 'Scan Virtual NICs')}
         </button>
         {#if value.tun.excludes.length > 0}
-          <button type="button" class="btn sm" disabled={!canTun || disabled} onclick={clearExcludes}>
+          <button type="button" class="btn sm danger" disabled={!canTun || disabled} onclick={() => (confirmClearCidrs = true)}>
             {tr('清空', 'Clear')}
           </button>
         {/if}
       </div>
+      {#if cidrError !== ''}
+        <div class="inline-error" role="alert"><Icon name="alert" /><span>{cidrError}</span></div>
+      {/if}
       {#if scanAttempted}
         <div class="nic-box">
           {#if detectedAdapters.length === 0}
@@ -275,15 +291,19 @@
         </div>
       {/if}
     </div>
-  </SettingRow>
-  <SettingRow title="MTU">
-    <label class="input mtu">
+    {#snippet footer()}
+      <button type="button" class="btn primary" onclick={() => (cidrDialogOpen = false)}>{tr('完成', 'Done')}</button>
+    {/snippet}
+  </Dialog>
+  <SettingRow title="MTU" error={mtuError}>
+    <label class="input mtu" class:invalid={mtuError !== ''}>
       <input
         class="num"
         type="number"
         min="1280"
         max="65535"
         aria-label="MTU"
+        aria-invalid={mtuError !== ''}
         value={value.tun.mtu}
         disabled={!canTun || disabled}
         oninput={(event) => {
@@ -302,6 +322,28 @@
     </SettingRow>
   {/if}
 {/if}
+
+<ConfirmDialog
+  open={confirmUninstall}
+  title={tr('卸载系统服务', 'Uninstall System Service')}
+  message={tr('卸载特权系统服务后将无法使用 TUN 虚拟网卡模式，当前 TUN 连接也会立即中断。确认卸载？', 'Uninstalling the privileged service disables TUN mode and drops active TUN connections. Continue?')}
+  confirmLabel={tr('确认卸载', 'Uninstall')}
+  busyLabel={tr('卸载中…', 'Uninstalling…')}
+  danger
+  busy={system.serviceAction === 'uninstall'}
+  onconfirm={() => void confirmRunUninstall()}
+  oncancel={() => (confirmUninstall = false)}
+/>
+
+<ConfirmDialog
+  open={confirmClearCidrs}
+  title={tr('清空排除网段', 'Clear Excluded CIDRs')}
+  message={tr(`确认清空全部 ${value.tun.excludes.length} 条 TUN 排除网段？清空后局域网或虚拟网卡流量将进入 TUN。`, `Clear all ${value.tun.excludes.length} TUN excluded CIDRs? LAN or virtual adapter traffic may route into TUN.`)}
+  confirmLabel={tr('确认清空', 'Clear All')}
+  danger
+  onconfirm={clearExcludes}
+  oncancel={() => (confirmClearCidrs = false)}
+/>
 
 <style>
   .sec-note {

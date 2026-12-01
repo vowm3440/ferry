@@ -8,8 +8,9 @@ import (
 // Production update feed and pinned ed25519 public key (Nw03fbVL3Yyy1b5YFUZUCJNUa6re558iL0NFjj+aSdU=).
 // Keep the corresponding private key (.keys/release-ed25519.key) offline and never commit it.
 var (
-	updateManifestURL = "https://github.com/vowm3440/ferry/releases/latest/download/manifest-{channel}.json"
-	updatePublicKey   = []byte{
+	updateManifestURL     = "https://github.com/vowm3440/ferry/releases/latest/download/manifest-stable.json"
+	updateBetaManifestURL = "https://github.com/vowm3440/ferry/releases/download/manifest-beta/manifest-beta.json"
+	updatePublicKey       = []byte{
 		0x37, 0x0d, 0x37, 0x7d, 0xb5, 0x4b, 0xdd, 0x8c,
 		0xb2, 0xd5, 0xbe, 0x58, 0x15, 0x46, 0x54, 0x08,
 		0x93, 0x54, 0x6b, 0xaa, 0xde, 0xe7, 0x9f, 0x22,
@@ -20,8 +21,9 @@ var (
 var ErrUpdateUnconfigured = errors.New("当前开发构建未配置生产更新地址与签名公钥，请手动下载安装包")
 
 type UpdateFeed struct {
-	ManifestURL string
-	PublicKey   ed25519.PublicKey
+	ManifestURL     string
+	BetaManifestURL string
+	PublicKey       ed25519.PublicKey
 }
 
 func RequireUpdateFeed() (UpdateFeed, error) {
@@ -29,7 +31,8 @@ func RequireUpdateFeed() (UpdateFeed, error) {
 		return UpdateFeed{}, ErrUpdateUnconfigured
 	}
 	return UpdateFeed{
-		ManifestURL: updateManifestURL,
-		PublicKey:   append(ed25519.PublicKey(nil), updatePublicKey...),
+		ManifestURL:     updateManifestURL,
+		BetaManifestURL: updateBetaManifestURL,
+		PublicKey:       append(ed25519.PublicKey(nil), updatePublicKey...),
 	}, nil
 }

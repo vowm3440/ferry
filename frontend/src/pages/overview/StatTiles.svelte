@@ -26,7 +26,11 @@
     return [
       tile(tr('活动连接', 'Active Conns'), traffic === null ? null : { value: formatCount(traffic.activeConns), unit: '' }),
       tile(tr('内核内存', 'Core Memory'), memory),
-      tile(tr('本次上传', 'Session Upload'), traffic === null ? null : splitUnit(formatBytes(traffic.totalUp))),
+      tile(
+        tr('本次上传', 'Session Upload'),
+        traffic === null ? null : splitUnit(formatBytes(traffic.totalUp)),
+        tr('仅统计经代理节点转发的上传流量，不含直连与国内分流流量', 'Counts proxied upload traffic only, excluding direct connections'),
+      ),
       tile(
         tr('本次下载', 'Session Download'),
         traffic === null ? null : splitUnit(formatBytes(traffic.totalDown)),

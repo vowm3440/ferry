@@ -17,6 +17,8 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { Action } from 'svelte/action';
+  import { cubicOut } from 'svelte/easing';
+  import { fade, scale } from 'svelte/transition';
   import { tr } from '../i18n/index.svelte';
   import { modal } from '../stores/modal.svelte';
   import Icon from './Icon.svelte';
@@ -122,7 +124,15 @@
 </script>
 
 {#if open}
-  <div class="overlay" role="presentation" use:layer onpointerdown={onPointerDown} onclick={onBackdropClick}>
+  <div
+    class="overlay"
+    role="presentation"
+    use:layer
+    in:fade={{ duration: 160 }}
+    out:fade={{ duration: 120 }}
+    onpointerdown={onPointerDown}
+    onclick={onBackdropClick}
+  >
     <div
       class="panel"
       role="dialog"
@@ -131,6 +141,8 @@
       aria-busy={busy}
       tabindex="-1"
       style:width="min({width}px, 100%)"
+      in:scale={{ start: 0.96, duration: 180, easing: cubicOut }}
+      out:scale={{ start: 0.97, duration: 130, easing: cubicOut }}
     >
       <header class="head">
         <h2 id={titleId}>{title}</h2>
@@ -149,15 +161,15 @@
 <style>
   .overlay {
     position: fixed;
-    /* 36px 是标题栏的高度（TitleBar.svelte）。 */
-    inset: 36px 0 0;
+    /* 与顶栏与侧栏顶部高度（40px）严格对齐，不裁切 Logo，且保持窗口拖拽和标题栏按钮可用。 */
+    inset: var(--titlebar-h, 40px) 0 0;
     /* 低于全局提示（Toasts 的 50）：对话框开着时提示仍然看得见、点得到。 */
     z-index: 40;
     display: grid;
     place-items: center;
     padding: 16px;
     background: rgba(6, 7, 9, 0.56);
-    animation: overlay-in 0.15s var(--ease);
+    backdrop-filter: blur(2px);
   }
 
   :global([data-theme='light']) .overlay {
@@ -168,13 +180,12 @@
     display: flex;
     flex-direction: column;
     max-width: 100%;
-    max-height: calc(100vh - 68px);
+    max-height: calc(100vh - 72px);
     min-height: 0;
     border-radius: var(--r-lg);
     border: 1px solid var(--border-strong);
     background: var(--surface);
     box-shadow: var(--shadow);
-    animation: panel-in 0.18s var(--ease);
   }
 
   .panel:focus-visible {
@@ -223,25 +234,5 @@
     gap: 8px;
     padding: 12px 18px 14px;
     border-top: 1px solid var(--border);
-  }
-
-  @keyframes overlay-in {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
-  @keyframes panel-in {
-    from {
-      opacity: 0;
-      transform: translateY(6px) scale(0.985);
-    }
-    to {
-      opacity: 1;
-      transform: none;
-    }
   }
 </style>

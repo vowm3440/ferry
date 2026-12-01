@@ -6,19 +6,16 @@
     /** 保存失败时后端给出的说明；非空时整条变成错误样式。 */
     saveError: string;
     portInvalid: boolean;
-    /** 内核运行中，后端拒绝修改设置。 */
+    mtuInvalid?: boolean;
+    /** 内核正处于启动/停止过渡态，稍后可保存。 */
     locked: boolean;
-    /** 内核正在处理别的操作：「停止内核」暂不响应。 */
-    coreBusy: boolean;
-    stopping: boolean;
     canSave: boolean;
     saving: boolean;
-    onStop: () => void;
     onRevert: () => void;
     onSave: () => void;
   }
 
-  let { saveError, portInvalid, locked, coreBusy, stopping, canSave, saving, onStop, onRevert, onSave }: Props = $props();
+  let { saveError, portInvalid, mtuInvalid = false, locked, canSave, saving, onRevert, onSave }: Props = $props();
 
   let saveButton = $state<HTMLButtonElement | null>(null);
 
@@ -34,17 +31,14 @@
       <span class="selectable" role="alert">{saveError}</span>
     {:else if portInvalid}
       <span>{tr('端口无效，修正后才能保存。', 'Invalid port; fix it before saving.')}</span>
+    {:else if mtuInvalid}
+      <span>{tr('TUN MTU 须在 1280 到 65535 之间。', 'TUN MTU must be between 1280 and 65535.')}</span>
     {:else if locked}
-      <span>{tr('内核运行中：需要先停止内核，才能修改设置。', 'Core is running: stop core before saving settings.')}</span>
+      <span>{tr('内核正在切换状态，请稍候再保存。', 'Core is transitioning; please wait to save.')}</span>
     {:else}
-      <span>{tr('有未保存的修改。', 'You have unsaved changes.')}</span>
+      <span>{tr('有未保存的修改（运行中保存会自动热重载生效）。', 'You have unsaved changes (saving hot-reloads active core).')}</span>
     {/if}
   </div>
-  {#if locked}
-    <button type="button" class="btn" aria-disabled={coreBusy} onclick={onStop}>
-      {stopping ? tr('停止中…', 'Stopping…') : tr('停止内核', 'Stop Core')}
-    </button>
-  {/if}
   <button type="button" class="btn ghost" disabled={saving} onclick={onRevert}>{tr('还原', 'Revert')}</button>
   <button type="button" class="btn primary" bind:this={saveButton} disabled={!canSave} aria-disabled={saving} onclick={onSave}>
     {saving ? tr('保存中…', 'Saving…') : tr('保存', 'Save')}

@@ -6,6 +6,7 @@
     type NetworkScene,
     type SettingsValue,
   } from '../../lib/api';
+  import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
@@ -25,6 +26,7 @@
 
   let { value, disabled, onChange }: Props = $props();
 
+  let scenesDialogOpen = $state(false);
   let currentNet = $state.raw<NetworkFingerprint | null>(null);
   let loadingNet = $state(false);
   let newName = $state('');
@@ -180,7 +182,16 @@
     </div>
   </SettingRow>
 
-  <SettingRow title={tr('场景规则列表', 'Scene Rules')} error={sceneError} wide>
+  <SettingRow title={tr('场景规则列表', 'Scene Rules')} desc={tr('按优先级匹配 Wi-Fi SSID、局域网网段或默认网关', 'Matched top-down by Wi-Fi SSID, subnet CIDR, or default gateway')}>
+    <div class="net-bar">
+      <span class="chip num">{tr(`${list.length} 条场景`, `${list.length} scenes`)}</span>
+      <button type="button" class="btn sm" onclick={() => (scenesDialogOpen = true)}>
+        {tr('管理场景…', 'Manage…')}
+      </button>
+    </div>
+  </SettingRow>
+
+  <Dialog open={scenesDialogOpen} title={tr('管理网络场景规则', 'Manage Network Scene Rules')} width={640} onclose={() => (scenesDialogOpen = false)}>
     <div class="scene-box">
       <div class="scene-form">
         <div class="row2">
@@ -219,9 +230,20 @@
           </select>
           <select class="select" aria-label={tr('默认出口', 'Primary Outbound')} {disabled} bind:value={newOutbound}>
             <option value="">{tr('默认出口：保持现状', 'Exit: Keep Current')}</option>
-            {#each nodes.list.nodes as n (n.id)}
-              <option value={n.id}>{nodeDisplayName(n)}</option>
-            {/each}
+            {#if nodes.list.groups.length > 0}
+              <optgroup label={tr('代理分组', 'Proxy Groups')}>
+                {#each nodes.list.groups.filter((g) => g.id !== 'proxy') as g (g.id)}
+                  <option value={g.id}>[{tr('组', 'GRP')}] {g.name}</option>
+                {/each}
+              </optgroup>
+            {/if}
+            {#if nodes.list.nodes.length > 0}
+              <optgroup label={tr('节点', 'Nodes')}>
+                {#each nodes.list.nodes as n (n.id)}
+                  <option value={n.id}>{nodeDisplayName(n)}</option>
+                {/each}
+              </optgroup>
+            {/if}
           </select>
           <select class="select" aria-label={tr('内网/分流 DNS', 'Intranet DNS')} {disabled} bind:value={newIntranetDns}>
             <option value="keep">{tr('分流 DNS：保持现状', 'Split DNS: Unchanged')}</option>
@@ -239,6 +261,9 @@
           </button>
         </div>
       </div>
+      {#if sceneError !== ''}
+        <div class="inline-error" role="alert"><Icon name="alert" /><span>{sceneError}</span></div>
+      {/if}
 
       {#if list.length > 0}
         <ul class="scene-list">
@@ -289,7 +314,10 @@
         </ul>
       {/if}
     </div>
-  </SettingRow>
+    {#snippet footer()}
+      <button type="button" class="btn primary" onclick={() => (scenesDialogOpen = false)}>{tr('完成', 'Done')}</button>
+    {/snippet}
+  </Dialog>
 {/if}
 
 <style>

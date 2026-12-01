@@ -124,17 +124,20 @@ svg.i {
 }
 
 .page {
-  animation: page-in 0.18s var(--ease);
+  animation: page-in 0.12s var(--ease);
+}
+
+.page.instant,
+.instant-nav .page {
+  animation: none;
 }
 
 @keyframes page-in {
   from {
     opacity: 0;
-    transform: translateY(4px);
   }
   to {
     opacity: 1;
-    transform: none;
   }
 }
 
@@ -209,32 +212,45 @@ svg.i {
   white-space: nowrap;
   transition:
     background var(--dur),
-    border-color var(--dur);
+    border-color var(--dur),
+    transform 140ms var(--ease);
 }
 
-.btn:hover:not(:disabled, [aria-disabled='true']) {
-  background: var(--surface-3);
+.btn:active:not(:disabled, [aria-disabled='true']),
+.icon-btn:active:not(:disabled, [aria-disabled='true']) {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not(:disabled, [aria-disabled='true']) {
+    background: var(--surface-3);
+  }
+
+  .btn.primary:hover:not(:disabled, [aria-disabled='true']) {
+    background: var(--btn-primary-hover);
+  }
+
+  .btn.ghost:hover:not(:disabled, [aria-disabled='true']) {
+    background: var(--muted-soft);
+    color: var(--text);
+  }
+
+  .icon-btn:hover:not(:disabled, [aria-disabled='true']) {
+    background: var(--muted-soft);
+    color: var(--text);
+  }
 }
 
 .btn.primary {
-  background: var(--accent);
+  background: var(--btn-primary-bg);
   border-color: transparent;
   color: #fff;
-}
-
-.btn.primary:hover:not(:disabled, [aria-disabled='true']) {
-  background: var(--accent-strong);
 }
 
 .btn.ghost {
   background: transparent;
   border-color: transparent;
   color: var(--text-2);
-}
-
-.btn.ghost:hover:not(:disabled, [aria-disabled='true']) {
-  background: var(--muted-soft);
-  color: var(--text);
 }
 
 .btn.danger {
@@ -278,11 +294,10 @@ svg.i {
   border-radius: var(--r-sm);
   color: var(--text-2);
   cursor: pointer;
-}
-
-.icon-btn:hover:not(:disabled, [aria-disabled='true']) {
-  background: var(--muted-soft);
-  color: var(--text);
+  transition:
+    background var(--dur),
+    color var(--dur),
+    transform 140ms var(--ease);
 }
 
 .input {
@@ -630,11 +645,17 @@ textarea.control {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .page,
+  .spin > svg.i {
+    animation: none !important;
+  }
+
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+    transition-property: opacity, background-color, border-color, color !important;
+    transition-duration: 120ms !important;
   }
 }
 

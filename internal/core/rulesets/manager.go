@@ -12,6 +12,12 @@ import (
 	"github.com/sagernet/sing-box/option"
 )
 
+type srsMetaCache struct {
+	size    int64
+	modTime int64
+	valid   bool
+}
+
 // Manager owns an offline cache. Updates are serialized and cancellable;
 // readers keep using the previous complete file until atomic publication.
 type Manager struct {
@@ -21,7 +27,11 @@ type Manager struct {
 	gate         chan struct{}
 	mu           sync.RWMutex
 	status       map[string]string
-	custom       []Info
+	metaCache    map[string]srsMetaCache
+	custom         []Info
+	customSupplied bool
+	localProxyPort uint16
+	mirrorPrefix   string
 }
 
 // New accepts a trusted, absolute data directory, such as the user-mode core's
@@ -31,12 +41,35 @@ func New(root string) *Manager { return NewWithClient(root, nil) }
 // NewWithClient uses only the supplied client's transport and bounded timeout.
 func NewWithClient(root string, client *http.Client) *Manager {
 	return &Manager{
-		root:         root,
-		client:       downloadClient(client, checkRedirect),
-		customClient: downloadClient(client, checkCustomRedirect),
-		gate:         make(chan struct{}, 1),
-		status:       make(map[string]string),
+		root:           root,
+		client:         downloadClient(client, checkRedirect),
+		customClient:   downloadClient(client, checkCustomRedirect),
+		customSupplied: client != nil,
+		gate:           make(chan struct{}, 1),
+		status:         make(map[string]string),
+		metaCache:      make(map[string]srsMetaCache),
 	}
+}
+
+// SetLocalProxyPort sets the active local mixed proxy port used for proxy-first
+// rule-set downloads while the core is running (0 disables proxy-first mode).
+func (m *Manager) SetLocalProxyPort(port uint16) {
+	m.mu.Lock()
+	m.localProxyPort = port
+	m.mu.Unlock()
+}
+
+// SetMirrorPrefix configures an optional HTTPS acceleration prefix for
+// raw.githubusercontent.com rule-set downloads (empty clears it).
+func (m *Manager) SetMirrorPrefix(prefix string) error {
+	normalized, err := normalizeMirrorPrefix(prefix)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.mirrorPrefix = normalized
+	m.mu.Unlock()
+	return nil
 }
 
 // SyncCustom replaces the in-memory custom remote rule-set definitions.
@@ -72,6 +105,7 @@ func (m *Manager) Delete(id string) error {
 	}
 	m.mu.Lock()
 	delete(m.status, id)
+	delete(m.metaCache, id)
 	m.mu.Unlock()
 	root, err := openCacheRoot(m.root, false)
 	if err != nil {
@@ -108,25 +142,64 @@ func (m *Manager) List() []Info {
 	m.mu.RLock()
 	result = append(result, m.custom...)
 	m.mu.RUnlock()
+	root, rootErr := openCacheRoot(m.root, false)
+	if rootErr == nil {
+		defer root.Close()
+	}
 	for index := range result {
-		item := &result[index]
-		_, info, err := m.load(item.ID)
-		switch {
-		case err == nil:
-			item.Status = "ready"
-			item.SizeBytes, item.UpdatedAt = info.Size(), info.ModTime().UnixMilli()
-		case errors.Is(err, os.ErrNotExist):
-			item.Status = "missing"
-		default:
-			item.Status = "invalid"
-		}
-		m.mu.RLock()
-		if state := m.status[item.ID]; state != "" {
-			item.Status = state
-		}
-		m.mu.RUnlock()
+		m.populateItemStatus(root, rootErr, &result[index])
 	}
 	return result
+}
+
+func (m *Manager) populateItemStatus(root *os.Root, rootErr error, item *Info) {
+	if rootErr != nil {
+		if errors.Is(rootErr, os.ErrNotExist) {
+			item.Status = "missing"
+		} else {
+			item.Status = "invalid"
+		}
+	} else {
+		item.Status, item.SizeBytes, item.UpdatedAt = m.inspectCachedFile(root, item.ID)
+	}
+	m.mu.RLock()
+	if state := m.status[item.ID]; state != "" {
+		item.Status = state
+	}
+	m.mu.RUnlock()
+}
+
+func (m *Manager) inspectCachedFile(root *os.Root, id string) (string, int64, int64) {
+	info, err := root.Stat(id + ".srs")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "missing", 0, 0
+		}
+		return "invalid", 0, 0
+	}
+	size, modMs := info.Size(), info.ModTime().UnixMilli()
+	m.mu.RLock()
+	cached, hit := m.metaCache[id]
+	m.mu.RUnlock()
+	if hit && cached.size == size && cached.modTime == modMs {
+		if cached.valid {
+			return "ready", size, modMs
+		}
+		return "invalid", 0, 0
+	}
+	data, _, readErr := readCacheFile(root, id+".srs")
+	valid := readErr == nil
+	if valid {
+		_, validateErr := validateSRS(data)
+		valid = validateErr == nil
+	}
+	m.mu.Lock()
+	m.metaCache[id] = srsMetaCache{size: size, modTime: modMs, valid: valid}
+	m.mu.Unlock()
+	if valid {
+		return "ready", size, modMs
+	}
+	return "invalid", 0, 0
 }
 
 // Resolve verifies a local resource and returns its core-owned path without downloading.
@@ -204,7 +277,13 @@ func (m *Manager) downloadAndPublish(ctx context.Context, item Info) error {
 	if _, err = validateSRSContext(ctx, data); err != nil {
 		return err
 	}
-	return publish(ctx, root, item.ID+".srs", data)
+	if err := publish(ctx, root, item.ID+".srs", data); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	delete(m.metaCache, item.ID)
+	m.mu.Unlock()
+	return nil
 }
 
 func (m *Manager) setStatus(id, state string) {

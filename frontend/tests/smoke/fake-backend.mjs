@@ -1,9 +1,9 @@
 // 假的 Wails 后端（仅用于冒烟）：按 @wailsio/runtime 3.1.0 的线上协议应答 POST /wails/runtime，
 // 业务行为照抄 internal/app 的 Go 实现（错误文案逐字相同），用来走通前端真实的适配层。
 const PREFIX = 'ferry/internal/app.';
-const MAX_BYTES = 1 << 20;
+const MAX_BYTES = 10 << 20;
 const SPEC_KEYS = ['nodes', 'groups', 'rules', 'dns', 'inbound', 'mode', 'log'];
-const IP_DNS = /^(https|tls|tcp|udp):\/\/\d{1,3}(\.\d{1,3}){3}/;
+const VALID_DNS = /^(local|(https|h3|quic|tls):\/\/[a-zA-Z0-9.\-:\[\]]+|(tcp|udp):\/\/\d{1,3}(\.\d{1,3}){3})/;
 
 /** Go 方法返回 error：应答 422 RuntimeError，message 原样给界面。 */
 export class Rejected extends Error {}
@@ -18,7 +18,7 @@ function defaultSettings() {
     mixedPort: 7890,
     allowLan: false,
     sysProxyOnStart: false,
-    tun: { stack: 'mixed', strictRoute: true, excludes: [], mtu: 9000, fakeIp: true },
+    tun: { stack: 'mixed', strictRoute: true, excludes: [], mtu: 1500, fakeIp: true },
     dns: { remote: 'https://1.1.1.1/dns-query', direct: 'https://223.5.5.5/dns-query', strategy: 'prefer_ipv4' },
     ruleSetAutoUpdate: false,
     subscriptionUA: 'clash.meta',
@@ -209,10 +209,9 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
     'Subs.List': () => s.subs.map((sub) => sub.view),
     // 只认 socks5://host:port#name；其余按 internal/convert 的文案跳过，足够走通界面。
     'Subs.AddFromText': (name, text) => {
-      if (text.length > MAX_BYTES) throw new Rejected('内容过大：不能超过 1 MiB');
+      if (text.length > MAX_BYTES) throw new Rejected('内容过大：不能超过 10 MiB');
       const lines = text.split(/\r?\n/).map((line) => line.trim());
       if (!lines.some((line) => line.includes('://'))) throw new Rejected('没有找到可导入的节点链接');
-      if (s.status === 'running') throw new Rejected('请先停止内核，再导入节点');
       const kept = s.subs.length === 0 ? [] : s.nodes;
       const skipped = [];
       const fresh = [];
@@ -262,18 +261,21 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
     'Subs.Remove': (id) => {
       const target = s.subs.find((sub) => sub.view.id === id);
       if (target === undefined) throw new Rejected('订阅不存在');
-      if (s.status === 'running') throw new Rejected('请先停止内核，再删除订阅');
       s.nodes = s.nodes.filter((node) => !target.nodeIds.includes(node.id));
       s.subs = s.subs.filter((sub) => sub !== target);
       s.selected = new Map();
+      if (s.nodes.length === 0 && s.status === 'running') s.status = 'stopped';
     },
     'System.Capabilities': () => [...s.capabilities],
     'Settings.Get': () => s.settings,
     'Settings.Set': (value) => {
       validateSettings(value);
-      if (s.status === 'running') throw new Rejected('请先停止内核，再修改设置');
-      if (!IP_DNS.test(value.dns.remote) || !IP_DNS.test(value.dns.direct)) throw new Rejected('设置无效，请检查 DNS、端口和入站设置');
+      if (!VALID_DNS.test(value.dns.remote) || !VALID_DNS.test(value.dns.direct)) throw new Rejected('设置无效，请检查 DNS、端口和入站设置');
       s.settings = value;
+    },
+    'Settings.SetLanguage': (lang) => {
+      if (!['zh-CN', 'en-US'].includes(lang)) throw new Rejected('语言设置无效');
+      s.settings = { ...s.settings, language: lang };
     },
   };
 

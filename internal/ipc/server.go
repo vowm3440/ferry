@@ -32,7 +32,7 @@ func newRoutes(b Backend) http.Handler {
 	mux.HandleFunc("GET /v1/traffic", func(w http.ResponseWriter, r *http.Request) {
 		value, err := b.Snapshot(r.Context())
 		if err != nil {
-			failure(w)
+			failureErr(w, err)
 			return
 		}
 		writeJSON(w, 200, value)
@@ -80,6 +80,7 @@ func registerExtraRoutes(mux *http.ServeMux, b Backend) {
 	registerRuleSets(mux, b)
 	registerRules(mux, b)
 	registerInspection(mux, b)
+	registerExitInspection(mux, b)
 }
 
 func authenticated(token string, next http.Handler) http.Handler {
@@ -134,13 +135,17 @@ func readJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 
 func complete(w http.ResponseWriter, err error) {
 	if err != nil {
-		failure(w)
+		failureErr(w, err)
 		return
 	}
 	writeJSON(w, 200, struct{}{})
 }
 
-func failure(w http.ResponseWriter) {
+func failureErr(w http.ResponseWriter, err error) {
+	if msg, ok := UserErrorMessage(err); ok {
+		writeError(w, 500, msg)
+		return
+	}
 	writeError(w, 500, "内核操作失败，请检查配置或端口占用")
 }
 func writeError(w http.ResponseWriter, code int, message string) {
@@ -163,7 +168,7 @@ func writeJSON(w http.ResponseWriter, code int, value any) {
 }
 
 func Serve(ctx context.Context, listener net.Listener, handler http.Handler) error {
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 5 * time.Minute, MaxHeaderBytes: 8 << 10}
 	stopped := make(chan struct{})
 	go func() {
 		select {

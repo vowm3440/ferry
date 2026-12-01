@@ -4,6 +4,7 @@
   import Switch from '../../lib/components/Switch.svelte';
   import { i18n, LOCALE_OPTIONS, tr, type Locale } from '../../lib/i18n/index.svelte';
   import { caps } from '../../lib/stores/caps.svelte';
+  import { settings } from '../../lib/stores/settings.svelte';
   import { system } from '../../lib/stores/system.svelte';
   import { theme, themeOptions, type ThemeChoice } from '../../lib/stores/theme.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
@@ -25,9 +26,10 @@
     onChange?.({ ...value, ...patch });
   }
 
-  function setLocale(next: Locale): void {
-    i18n.set(next);
+  async function setLocale(next: Locale): Promise<void> {
     update({ language: next });
+    const res = await settings.setLanguage(next);
+    if (!res.ok) toasts.error(res.message);
   }
 
   async function toggleDeepLink(next: boolean): Promise<void> {

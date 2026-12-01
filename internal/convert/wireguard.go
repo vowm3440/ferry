@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"encoding/base64"
 	"errors"
 	"net/netip"
 	"net/url"
@@ -34,7 +35,7 @@ func parseWireGuard(line string) (draft, string) {
 	if reason := applyWGExtras(o, q); reason != "" {
 		return draft{}, reason
 	}
-	known := []string{"publickey", "address", "presharedkey", "reserved", "mtu"}
+	known := []string{"publickey", "address", "presharedkey", "reserved", "mtu", "keepalive"}
 	return draft{name: u.Fragment, outbound: o}, unsupportedParam(q, known...)
 }
 
@@ -46,22 +47,80 @@ func applyWGExtras(o map[string]any, q url.Values) string {
 		}
 		o["mtu"] = mtu
 	}
-	if raw := q.Get("reserved"); raw != "" {
-		parts := strings.Split(raw, ",")
-		if len(parts) != 3 {
-			return "WireGuard reserved 必须为 3 个字节"
+	if raw := q.Get("keepalive"); raw != "" {
+		ka, err := strconv.Atoi(raw)
+		if err != nil || ka < 0 || ka > 65535 {
+			return "WireGuard keepalive 参数无效"
 		}
-		res := make([]int, 3)
-		for i, part := range parts {
-			v, err := strconv.Atoi(strings.TrimSpace(part))
-			if err != nil || v < 0 || v > 255 {
-				return "WireGuard reserved 数值无效"
-			}
-			res[i] = v
+		o["persistent_keepalive_interval"] = ka
+	}
+	if raw := q.Get("reserved"); raw != "" {
+		res, ok := decodeWGReserved(raw)
+		if !ok {
+			return "WireGuard reserved 必须为 3 个字节或有效 Base64"
 		}
 		o["reserved"] = res
 	}
 	return ""
+}
+
+func decodeWGReserved(raw any) ([]int, bool) {
+	switch v := raw.(type) {
+	case string:
+		return decodeWGReservedString(strings.TrimSpace(v))
+	case []any:
+		return decodeWGReservedSlice(v)
+	default:
+		return nil, false
+	}
+}
+
+func decodeWGReservedString(s string) ([]int, bool) {
+	if strings.Contains(s, ",") {
+		parts := strings.Split(s, ",")
+		if len(parts) != 3 {
+			return nil, false
+		}
+		res := make([]int, 3)
+		for i, part := range parts {
+			n, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil || n < 0 || n > 255 {
+				return nil, false
+			}
+			res[i] = n
+		}
+		return res, true
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if decoded, err := enc.DecodeString(s); err == nil && len(decoded) == 3 {
+			return []int{int(decoded[0]), int(decoded[1]), int(decoded[2])}, true
+		}
+	}
+	return nil, false
+}
+
+func decodeWGReservedSlice(v []any) ([]int, bool) {
+	if len(v) != 3 {
+		return nil, false
+	}
+	res := make([]int, 3)
+	for i, item := range v {
+		switch n := item.(type) {
+		case int:
+			if n < 0 || n > 255 {
+				return nil, false
+			}
+			res[i] = n
+		case float64:
+			if float64(int(n)) != n || n < 0 || n > 255 {
+				return nil, false
+			}
+			res[i] = int(n)
+		default:
+			return nil, false
+		}
+	}
+	return res, true
 }
 
 func parseWGAddressList(raw string) ([]string, bool) {
@@ -104,64 +163,99 @@ func clashWireGuard(o, raw map[string]any) string {
 	}
 	o["local_address"] = addrs
 	for key, field := range map[string]string{
-		"private-key":    "private_key",
-		"public-key":     "peer_public_key",
-		"pre-shared-key": "pre_shared_key",
-		"reserved":       "reserved",
-		"mtu":            "mtu",
+		"private-key":          "private_key",
+		"public-key":           "peer_public_key",
+		"pre-shared-key":       "pre_shared_key",
+		"mtu":                  "mtu",
+		"persistent-keepalive": "persistent_keepalive_interval",
+		"workers":              "workers",
 	} {
 		if v, exists := raw[key]; exists {
 			o[field] = v
 		}
 	}
+	if v, exists := raw["reserved"]; exists {
+		res, ok := decodeWGReserved(v)
+		if !ok {
+			return "WireGuard reserved 参数无效"
+		}
+		o["reserved"] = res
+	}
 	return ""
 }
 
 func singboxWireGuardEndpoint(raw map[string]any) (draft, string) {
-	known := []string{"type", "tag", "address", "private_key", "mtu", "peers", "detour"}
+	known := []string{"type", "tag", "address", "private_key", "mtu", "workers", "peers", "detour"}
 	for key := range raw {
 		if !containsKey(known, key) {
 			return draft{}, "WireGuard 端点含暂不支持的字段"
 		}
 	}
 	peers, ok := raw["peers"].([]any)
-	if !ok || len(peers) != 1 {
-		return draft{}, "WireGuard 端点必须包含单个对端配置"
+	if !ok || len(peers) == 0 || len(peers) > 16 {
+		return draft{}, "WireGuard 端点必须包含有效的对端配置"
 	}
-	peer, ok := peers[0].(map[string]any)
-	if !ok {
-		return draft{}, "WireGuard 对端配置无效"
-	}
-	return buildWireGuardEndpointDraft(raw, peer)
+	return buildWireGuardEndpointDraft(raw, peers)
 }
 
-func buildWireGuardEndpointDraft(raw, peer map[string]any) (draft, string) {
-	peerKnown := []string{"address", "port", "public_key", "pre_shared_key", "allowed_ips", "reserved"}
-	for key := range peer {
-		if !containsKey(peerKnown, key) {
-			return draft{}, "WireGuard 对端含暂不支持的字段"
+func normalizeWGPeers(peers []any) ([]any, string) {
+	peerKnown := []string{"address", "port", "public_key", "pre_shared_key", "allowed_ips", "reserved", "persistent_keepalive_interval"}
+	out := make([]any, 0, len(peers))
+	for _, item := range peers {
+		peer, ok := item.(map[string]any)
+		if !ok {
+			return nil, "WireGuard 对端配置无效"
 		}
+		cp := map[string]any{}
+		for key, val := range peer {
+			if !containsKey(peerKnown, key) {
+				return nil, "WireGuard 对端含暂不支持的字段"
+			}
+			if key == "reserved" {
+				res, valid := decodeWGReserved(val)
+				if !valid {
+					return nil, "WireGuard reserved 参数无效"
+				}
+				cp[key] = res
+				continue
+			}
+			cp[key] = val
+		}
+		out = append(out, cp)
 	}
+	return out, ""
+}
+
+func buildWireGuardEndpointDraft(raw map[string]any, peers []any) (draft, string) {
+	normalizedPeers, reason := normalizeWGPeers(peers)
+	if reason != "" {
+		return draft{}, reason
+	}
+	first := normalizedPeers[0].(map[string]any)
 	detour, reason := parseDetourField(raw["detour"])
 	if reason != "" {
 		return draft{}, reason
 	}
 	o := map[string]any{
 		"type":            "wireguard",
-		"server":          peer["address"],
-		"server_port":     peer["port"],
+		"server":          first["address"],
+		"server_port":     first["port"],
 		"local_address":   raw["address"],
 		"private_key":     raw["private_key"],
-		"peer_public_key": peer["public_key"],
+		"peer_public_key": first["public_key"],
 	}
-	if v, ok := peer["pre_shared_key"]; ok {
-		o["pre_shared_key"] = v
+	for _, k := range []string{"pre_shared_key", "reserved", "persistent_keepalive_interval"} {
+		if v, ok := first[k]; ok {
+			o[k] = v
+		}
 	}
-	if v, ok := peer["reserved"]; ok {
-		o["reserved"] = v
+	for _, k := range []string{"mtu", "workers"} {
+		if v, ok := raw[k]; ok {
+			o[k] = v
+		}
 	}
-	if v, ok := raw["mtu"]; ok {
-		o["mtu"] = v
+	if len(normalizedPeers) > 1 {
+		o["peers"] = normalizedPeers
 	}
 	name, _ := raw["tag"].(string)
 	return draft{name: name, detour: detour, outbound: o}, ""

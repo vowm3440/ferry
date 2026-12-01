@@ -50,7 +50,7 @@ func (s RunSpec) ValidateRule(r Rule) error {
 	if !validID(r.ID) || !validLabel(r.Name) {
 		return errors.New("规则标识或名称无效")
 	}
-	if !oneOf(r.Network, "any", "tcp", "udp") || !oneOf(r.Action, "direct", "block", "proxy") {
+	if !oneOf(r.Network, "any", "tcp", "udp") || !oneOf(r.Action, "direct", "direct_fragment", "block", "proxy") {
 		return errors.New("规则协议或动作无效")
 	}
 	if err := validatePinnedRule(r); err != nil {

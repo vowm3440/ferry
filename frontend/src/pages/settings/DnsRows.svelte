@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { DnsRule, DnsServer, DnsSettings, SettingsValue } from '../../lib/api';
+  import type { DnsRule, DnsServer, DnsSettings, HostEntry, SettingsValue } from '../../lib/api';
+  import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import { i18n, tr } from '../../lib/i18n/index.svelte';
@@ -16,6 +17,7 @@
 
   let { value, disabled, onChange }: Props = $props();
 
+  let splitDialogOpen = $state(false);
   let newSrvId = $state('');
   let newSrvName = $state('');
   let newSrvAddr = $state('');
@@ -27,13 +29,19 @@
   let newRuleServer = $state('direct');
   let ruleErr = $state('');
 
+  let hostsDialogOpen = $state(false);
+  let newHostDomain = $state('');
+  let newHostIps = $state('');
+  let hostErr = $state('');
+
   const serverHint = $derived(
-    tr('仅支持 IP 地址（如 https://1.1.1.1/dns-query 或 udp://10.0.0.53）', 'IP addresses only (e.g. https://1.1.1.1/dns-query or udp://10.0.0.53)'),
+    tr('支持 local、IP 或加密域名（https://dns.alidns.com/dns-query、quic://、h3://、tls://、udp://10.0.0.53）', 'Supports local, IP, or encrypted domains (https://, quic://, h3://, tls://, udp://10.0.0.53)'),
   );
 
   const strategies = $derived((void i18n.locale, optionsWith(dnsStrategyOptions(), value.dns.strategy)));
   const servers = $derived(value.dns.servers ?? []);
   const dnsRules = $derived(value.dns.rules ?? []);
+  const dnsHosts = $derived(value.dns.hosts ?? []);
 
   const serverOptions = $derived([
     { value: 'direct', label: tr('直连 DNS（国内 DoH）', 'Direct DNS (Domestic DoH)') },
@@ -64,7 +72,7 @@
       return;
     }
     if (!isValidDnsServerUrl(address)) {
-      srvErr = tr('地址须为 IP 字面量的 udp/tcp/tls/https 服务器', 'Address must be a literal-IP udp/tcp/tls/https server');
+      srvErr = tr('地址须为 local 或有效的 udp/tcp/tls/https/quic/h3 服务器', 'Address must be local or a valid udp/tcp/tls/https/quic/h3 server');
       return;
     }
     if (servers.length >= MAX_DNS_SERVERS) {
@@ -125,6 +133,32 @@
 
   function removeRule(id: string): void {
     setDns({ rules: dnsRules.filter((r) => r.id !== id) });
+  }
+
+  function addHostEntry(): void {
+    const domain = newHostDomain.trim().toLowerCase();
+    const ips = parseTokens(newHostIps);
+    if (domain === '' || !/^[a-z0-9.-]+$/i.test(domain) || !domain.includes('.')) {
+      hostErr = tr('请输入有效的域名（如 github.com 或 nas.lan）', 'Please enter a valid domain name');
+      return;
+    }
+    if (ips.length === 0) {
+      hostErr = tr('请输入至少一个 IPv4 或 IPv6 地址（逗号或空格分隔）', 'Enter at least one IPv4 or IPv6 address');
+      return;
+    }
+    if (dnsHosts.some((h) => h.domain.toLowerCase() === domain)) {
+      hostErr = tr('该域名已在 Hosts 表中', 'Domain already exists in Hosts table');
+      return;
+    }
+    const entry: HostEntry = { domain, ips };
+    setDns({ hosts: [...dnsHosts, entry] });
+    newHostDomain = '';
+    newHostIps = '';
+    hostErr = '';
+  }
+
+  function removeHostEntry(domain: string): void {
+    setDns({ hosts: dnsHosts.filter((h) => h.domain !== domain) });
   }
 
   function quickIntranetTemplate(): void {
@@ -190,86 +224,150 @@
   />
 </SettingRow>
 
-<div class="split-block">
-  <div class="block-head">
-    <div>
-      <b>{tr('自定义 / 内网 DNS 上游', 'Custom / Intranet DNS Servers')}</b>
-      <span class="muted">{tr('可添加公司内网 DNS（如 udp://10.0.0.53）或额外 DoH 上游', 'Add intranet DNS (e.g. udp://10.0.0.53) or extra DoH resolvers')}</span>
-    </div>
-    <button type="button" class="btn sm ghost" {disabled} onclick={quickIntranetTemplate}>
-      <Icon name="zap" />{tr('填入内网模板', 'Intranet Template')}
+<SettingRow
+  title={tr('自定义与分流 DNS', 'Custom & Split DNS')}
+  desc={tr('配置公司内网 DNS 上游及域名 / 规则集定向解析策略', 'Configure intranet DNS resolvers and domain / rule-set split DNS rules')}
+>
+  <div class="summary-act">
+    <span class="chip num">
+      {tr(`${servers.length} 个上游 · ${dnsRules.length} 条规则`, `${servers.length} servers · ${dnsRules.length} rules`)}
+    </span>
+    <button type="button" class="btn sm" onclick={() => (splitDialogOpen = true)}>
+      {tr('管理分流 DNS…', 'Manage…')}
     </button>
   </div>
+</SettingRow>
 
-  {#if servers.length > 0}
-    <div class="list">
-      {#each servers as srv (srv.id)}
-        <div class="item">
-          <span class="chip">{srv.id}</span>
-          <b class="item-name">{srv.name}</b>
-          <span class="mono muted item-addr">{srv.address}</span>
-          <span class="pill">{srv.detour === 'proxy' ? tr('代理', 'Proxy') : tr('直连', 'Direct')}</span>
-          <button type="button" class="icon-btn" {disabled} aria-label={tr(`删除 DNS「${srv.name}」`, `Remove DNS "${srv.name}"`)} onclick={() => removeServer(srv.id)}>
-            <Icon name="trash" />
-          </button>
-        </div>
-      {/each}
-    </div>
-  {/if}
-
-  <div class="add-grid">
-    <input class="control mono" placeholder={tr('标识 (corp-dns)', 'ID (corp-dns)')} {disabled} value={newSrvId} oninput={(e) => (newSrvId = e.currentTarget.value)} />
-    <input class="control" placeholder={tr('名称 (公司内网 DNS)', 'Name (Corp DNS)')} {disabled} value={newSrvName} oninput={(e) => (newSrvName = e.currentTarget.value)} />
-    <input class="control mono" placeholder="udp://10.0.0.53" {disabled} value={newSrvAddr} oninput={(e) => (newSrvAddr = e.currentTarget.value)} />
-    <select class="select" {disabled} value={newSrvDetour} onchange={(e) => (newSrvDetour = e.currentTarget.value === 'proxy' ? 'proxy' : 'direct')}>
-      <option value="direct">{tr('直连', 'Direct')}</option>
-      <option value="proxy">{tr('代理', 'Proxy')}</option>
-    </select>
-    <button type="button" class="btn sm" {disabled} onclick={addServer}><Icon name="plus" />{tr('添加', 'Add')}</button>
+<SettingRow
+  title={tr('静态 Hosts 映射', 'Static Hosts Mapping')}
+  desc={tr('优先于 FakeIP 与远程 DNS 解析，适合内网服务、开发域名或直连抗干扰', 'Overrides FakeIP and upstream DNS; great for LAN services, dev domains, or anti-tampering')}
+>
+  <div class="summary-act">
+    <span class="chip num">{tr(`${dnsHosts.length} 条`, `${dnsHosts.length} entries`)}</span>
+    <button type="button" class="btn sm" onclick={() => (hostsDialogOpen = true)}>
+      {tr('管理 Hosts…', 'Manage Hosts…')}
+    </button>
   </div>
-  {#if srvErr !== ''}
-    <div class="err-line" role="alert">{srvErr}</div>
-  {/if}
-</div>
+</SettingRow>
 
-<div class="split-block">
-  <div class="block-head">
-    <div>
-      <b>{tr('分流 DNS 规则（域名 / 规则集定向解析）', 'Split DNS Rules (Domain / Rule-Set Routing)')}</b>
-      <span class="muted">{tr('自上而下匹配：如 *.corp, *.local 走内网 DNS，geosite:cn 走直连 DoH，其余走远程防泄露', 'Top-down: e.g. *.corp -> intranet DNS, geosite:cn -> direct DoH, fallback -> remote')}</span>
+<Dialog open={hostsDialogOpen} title={tr('管理静态 Hosts 映射', 'Manage Static Hosts')} width={560} onclose={() => (hostsDialogOpen = false)}>
+  <div class="split-block first">
+    {#if dnsHosts.length > 0}
+      <div class="list">
+        {#each dnsHosts as entry (entry.domain)}
+          <div class="item">
+            <b class="item-name mono">{entry.domain}</b>
+            <span class="mono muted item-addr" title={entry.ips.join(', ')}>{entry.ips.join(', ')}</span>
+            <button type="button" class="icon-btn" {disabled} aria-label={tr(`删除 Hosts「${entry.domain}」`, `Remove Host "${entry.domain}"`)} onclick={() => removeHostEntry(entry.domain)}>
+              <Icon name="trash" />
+            </button>
+          </div>
+        {/each}
+      </div>
+    {:else}
+      <div class="muted" style="font-size: 12.5px;">{tr('尚未添加静态 Hosts 映射。', 'No static host entries configured yet.')}</div>
+    {/if}
+
+    <div class="add-grid hosts-grid">
+      <input class="control mono" placeholder="github.com" {disabled} bind:value={newHostDomain} />
+      <input class="control mono" placeholder="140.82.114.4" {disabled} bind:value={newHostIps} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addHostEntry(); } }} />
+      <button type="button" class="btn sm primary" {disabled} onclick={addHostEntry}><Icon name="plus" />{tr('添加', 'Add')}</button>
     </div>
+    {#if hostErr !== ''}
+      <div class="err-line" role="alert">{hostErr}</div>
+    {/if}
+  </div>
+  {#snippet footer()}
+    <button type="button" class="btn primary" onclick={() => (hostsDialogOpen = false)}>{tr('完成', 'Done')}</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={splitDialogOpen} title={tr('管理自定义与分流 DNS', 'Manage Custom & Split DNS')} width={680} onclose={() => (splitDialogOpen = false)}>
+  <div class="split-block first">
+    <div class="block-head">
+      <div>
+        <b>{tr('自定义 / 内网 DNS 上游', 'Custom / Intranet DNS Servers')}</b>
+        <span class="muted">{tr('可添加公司内网 DNS（如 udp://10.0.0.53）或额外 DoH/DoQ 上游', 'Add intranet DNS (e.g. udp://10.0.0.53) or extra DoH/DoQ resolvers')}</span>
+      </div>
+      <button type="button" class="btn sm ghost" {disabled} onclick={quickIntranetTemplate}>
+        <Icon name="zap" />{tr('填入内网模板', 'Intranet Template')}
+      </button>
+    </div>
+
+    {#if servers.length > 0}
+      <div class="list">
+        {#each servers as srv (srv.id)}
+          <div class="item">
+            <span class="chip">{srv.id}</span>
+            <b class="item-name">{srv.name}</b>
+            <span class="mono muted item-addr">{srv.address}</span>
+            <span class="pill">{srv.detour === 'proxy' ? tr('代理', 'Proxy') : tr('直连', 'Direct')}</span>
+            <button type="button" class="icon-btn" {disabled} aria-label={tr(`删除 DNS「${srv.name}」`, `Remove DNS "${srv.name}"`)} onclick={() => removeServer(srv.id)}>
+              <Icon name="trash" />
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    <div class="add-grid">
+      <input class="control mono" placeholder={tr('标识 (corp-dns)', 'ID (corp-dns)')} {disabled} value={newSrvId} oninput={(e) => (newSrvId = e.currentTarget.value)} />
+      <input class="control" placeholder={tr('名称 (公司内网 DNS)', 'Name (Corp DNS)')} {disabled} value={newSrvName} oninput={(e) => (newSrvName = e.currentTarget.value)} />
+      <input class="control mono" placeholder="udp://10.0.0.53" {disabled} value={newSrvAddr} oninput={(e) => (newSrvAddr = e.currentTarget.value)} />
+      <select class="select" {disabled} value={newSrvDetour} onchange={(e) => (newSrvDetour = e.currentTarget.value === 'proxy' ? 'proxy' : 'direct')}>
+        <option value="direct">{tr('直连', 'Direct')}</option>
+        <option value="proxy">{tr('代理', 'Proxy')}</option>
+      </select>
+      <button type="button" class="btn sm" {disabled} onclick={addServer}><Icon name="plus" />{tr('添加', 'Add')}</button>
+    </div>
+    {#if srvErr !== ''}
+      <div class="err-line" role="alert">{srvErr}</div>
+    {/if}
   </div>
 
-  {#if dnsRules.length > 0}
-    <div class="list">
-      {#each dnsRules as r (r.id)}
-        <div class="item" class:off={!r.enabled}>
-          <Switch checked={r.enabled} {disabled} label={tr(`启用分流 DNS「${r.name}」`, `Enable split DNS "${r.name}"`)} onchange={(on) => toggleRule(r.id, on)} />
-          <b class="item-name">{r.name}</b>
-          <span class="mono muted item-addr" title={r.domains.join(', ')}>{r.domains.join(', ')}</span>
-          <span class="pill">{serverLabel(r.server)}</span>
-          <button type="button" class="icon-btn" {disabled} aria-label={tr(`删除分流 DNS「${r.name}」`, `Remove split DNS "${r.name}"`)} onclick={() => removeRule(r.id)}>
-            <Icon name="trash" />
-          </button>
-        </div>
-      {/each}
+  <div class="split-block">
+    <div class="block-head">
+      <div>
+        <b>{tr('分流 DNS 规则（域名 / 规则集定向解析）', 'Split DNS Rules (Domain / Rule-Set Routing)')}</b>
+        <span class="muted">{tr('自上而下匹配：如 *.corp, *.local 走内网 DNS，geosite:cn 走直连 DoH，其余走远程防泄露', 'Top-down: e.g. *.corp -> intranet DNS, geosite:cn -> direct DoH, fallback -> remote')}</span>
+      </div>
     </div>
-  {/if}
 
-  <div class="add-grid rules">
-    <input class="control" placeholder={tr('规则名称（如：内网域名）', 'Rule name (e.g. Intranet)')} {disabled} value={newRuleName} oninput={(e) => (newRuleName = e.currentTarget.value)} />
-    <input class="control mono" placeholder={tr('*.corp, *.local 或 geosite:cn, ruleset:apple-cn', '*.corp, *.local or geosite:cn')} {disabled} value={newRuleDomains} oninput={(e) => (newRuleDomains = e.currentTarget.value)} />
-    <select class="select" {disabled} value={newRuleServer} onchange={(e) => (newRuleServer = e.currentTarget.value)}>
-      {#each serverOptions as opt (opt.value)}
-        <option value={opt.value}>{opt.label}</option>
-      {/each}
-    </select>
-    <button type="button" class="btn sm" {disabled} onclick={addRule}><Icon name="plus" />{tr('添加规则', 'Add Rule')}</button>
+    {#if dnsRules.length > 0}
+      <div class="list">
+        {#each dnsRules as r (r.id)}
+          <div class="item" class:off={!r.enabled}>
+            <Switch checked={r.enabled} {disabled} label={tr(`启用分流 DNS「${r.name}」`, `Enable split DNS "${r.name}"`)} onchange={(on) => toggleRule(r.id, on)} />
+            <b class="item-name">{r.name}</b>
+            <span class="mono muted item-addr" title={r.domains.join(', ')}>{r.domains.join(', ')}</span>
+            <span class="pill">{serverLabel(r.server)}</span>
+            <button type="button" class="icon-btn" {disabled} aria-label={tr(`删除分流 DNS「${r.name}」`, `Remove split DNS "${r.name}"`)} onclick={() => removeRule(r.id)}>
+              <Icon name="trash" />
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    <div class="add-grid rules">
+      <input class="control" placeholder={tr('规则名称（如：内网域名）', 'Rule name (e.g. Intranet)')} {disabled} value={newRuleName} oninput={(e) => (newRuleName = e.currentTarget.value)} />
+      <input class="control mono" placeholder={tr('*.corp, *.local 或 geosite:cn, ruleset:apple-cn', '*.corp, *.local or geosite:cn')} {disabled} value={newRuleDomains} oninput={(e) => (newRuleDomains = e.currentTarget.value)} />
+      <select class="select" {disabled} value={newRuleServer} onchange={(e) => (newRuleServer = e.currentTarget.value)}>
+        {#each serverOptions as opt (opt.value)}
+          <option value={opt.value}>{opt.label}</option>
+        {/each}
+      </select>
+      <button type="button" class="btn sm" {disabled} onclick={addRule}><Icon name="plus" />{tr('添加规则', 'Add Rule')}</button>
+    </div>
+    {#if ruleErr !== ''}
+      <div class="err-line" role="alert">{ruleErr}</div>
+    {/if}
   </div>
-  {#if ruleErr !== ''}
-    <div class="err-line" role="alert">{ruleErr}</div>
-  {/if}
-</div>
+
+  {#snippet footer()}
+    <button type="button" class="btn primary" onclick={() => (splitDialogOpen = false)}>{tr('完成', 'Done')}</button>
+  {/snippet}
+</Dialog>
 
 <style>
   .server {
@@ -278,11 +376,22 @@
     max-width: 100%;
   }
 
+  .summary-act {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
   .split-block {
-    padding: 12px 16px;
+    padding: 12px 0;
     border-top: 1px solid var(--border);
     display: grid;
     gap: 10px;
+  }
+
+  .split-block.first {
+    padding-top: 0;
+    border-top: 0;
   }
 
   .block-head {
@@ -346,6 +455,10 @@
 
   .add-grid.rules {
     grid-template-columns: minmax(110px, 0.9fr) minmax(160px, 1.6fr) auto auto;
+  }
+
+  .add-grid.hosts-grid {
+    grid-template-columns: minmax(140px, 1fr) minmax(160px, 1.4fr) auto;
   }
 
   .add-grid .control,

@@ -93,7 +93,7 @@ func transportOptions(q url.Values) (map[string]any, string) {
 		if q.Get("host") != "" || q.Get("path") != "" {
 			return nil, "gRPC 请使用 serviceName 参数"
 		}
-		if mode := q.Get("mode"); mode != "" && mode != "gun" {
+		if mode := q.Get("mode"); mode != "" && mode != "gun" && mode != "multi" {
 			return nil, "暂不支持该 gRPC 模式"
 		}
 		return map[string]any{"type": "grpc", "service_name": q.Get("serviceName")}, ""
@@ -103,21 +103,95 @@ func transportOptions(q url.Values) (map[string]any, string) {
 		}
 		return nil, ""
 	case "ws":
-		if q.Get("serviceName") != "" {
-			return nil, "WebSocket 不支持 serviceName 参数"
-		}
-		path := q.Get("path")
-		if path == "" {
-			path = "/"
-		}
-		transport := map[string]any{"type": "ws", "path": path}
-		if host := q.Get("host"); host != "" {
-			transport["headers"] = map[string]any{"Host": host}
-		}
-		return transport, ""
+		return buildWSTransport(q)
+	case "httpupgrade":
+		return buildHTTPUpgradeTransport(q)
+	case "http", "h2":
+		return buildHTTPTransport(q)
+	case "quic":
+		return map[string]any{"type": "quic"}, ""
+	case "xhttp", "splithttp":
+		return nil, "暂不支持 XHTTP/SplitHTTP 传输（当前 sing-box 1.14 内核未内置）"
 	default:
 		return nil, "暂不支持该传输方式"
 	}
+}
+
+func buildWSTransport(q url.Values) (map[string]any, string) {
+	if q.Get("serviceName") != "" {
+		return nil, "WebSocket 不支持 serviceName 参数"
+	}
+	path, earlyData, errReason := splitWSEarlyData(q.Get("path"))
+	if errReason != "" {
+		return nil, errReason
+	}
+	transport := map[string]any{"type": "ws", "path": path}
+	if earlyData > 0 {
+		transport["max_early_data"] = earlyData
+		transport["early_data_header_name"] = "Sec-WebSocket-Protocol"
+	}
+	if host := q.Get("host"); host != "" {
+		transport["headers"] = map[string]any{"Host": host}
+	}
+	return transport, ""
+}
+
+func splitWSEarlyData(raw string) (string, int, string) {
+	if raw == "" {
+		return "/", 0, ""
+	}
+	basePath, rawQuery, hasQ := strings.Cut(raw, "?")
+	if !hasQ {
+		return raw, 0, ""
+	}
+	pq, err := url.ParseQuery(rawQuery)
+	if err != nil || pq.Get("ed") == "" {
+		return raw, 0, ""
+	}
+	ed, err := strconv.Atoi(pq.Get("ed"))
+	if err != nil || ed < 0 || ed > 65535 {
+		return "", 0, "WebSocket ed 参数无效"
+	}
+	pq.Del("ed")
+	if basePath == "" {
+		basePath = "/"
+	}
+	if rest := pq.Encode(); rest != "" {
+		return basePath + "?" + rest, ed, ""
+	}
+	return basePath, ed, ""
+}
+
+func buildHTTPUpgradeTransport(q url.Values) (map[string]any, string) {
+	path := q.Get("path")
+	if path == "" {
+		path = "/"
+	}
+	transport := map[string]any{"type": "httpupgrade", "path": path}
+	if host := q.Get("host"); host != "" {
+		transport["host"] = host
+	}
+	return transport, ""
+}
+
+func buildHTTPTransport(q url.Values) (map[string]any, string) {
+	path := q.Get("path")
+	if path == "" {
+		path = "/"
+	}
+	transport := map[string]any{"type": "http", "path": path}
+	if host := q.Get("host"); host != "" {
+		parts := []string{}
+		for _, h := range strings.Split(host, ",") {
+			if trimmed := strings.TrimSpace(h); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+		if len(parts) > 0 {
+			transport["host"] = parts
+		}
+	}
+	return transport, ""
 }
 
 var streamParams = []string{"security", "sni", "peer", "type", "host", "path", "alpn", "allowInsecure", "insecure", "headerType", "fp", "serviceName", "mode"}
@@ -151,7 +225,12 @@ func parseVLESS(line string) (draft, string) {
 	if flow := q.Get("flow"); flow != "" {
 		outbound["flow"] = flow
 	}
-	known := append([]string{"encryption", "flow", "pbk", "sid", "spx"}, streamParams...)
+	if pe := q.Get("packetEncoding"); pe != "" {
+		outbound["packet_encoding"] = pe
+	} else if pe := q.Get("packet_encoding"); pe != "" {
+		outbound["packet_encoding"] = pe
+	}
+	known := append([]string{"encryption", "flow", "pbk", "sid", "spx", "packetEncoding", "packet_encoding"}, streamParams...)
 	return draft{name: u.Fragment, outbound: outbound}, unsupportedParam(q, known...)
 }
 
@@ -167,7 +246,7 @@ func parseTrojan(line string) (draft, string) {
 	if password == "" {
 		return draft{}, "缺少密码"
 	}
-	if security := q.Get("security"); security != "" && security != "tls" {
+	if security := q.Get("security"); security != "" && security != "tls" && security != "reality" {
 		return draft{}, "暂不支持该传输安全类型"
 	}
 	if reason = validateTLSParams(q, true); reason != "" {
@@ -179,7 +258,8 @@ func parseTrojan(line string) (draft, string) {
 	if reason = applyTransport(outbound, q); reason != "" {
 		return draft{}, reason
 	}
-	return draft{name: u.Fragment, outbound: outbound}, unsupportedParam(q, streamParams...)
+	known := append([]string{"pbk", "sid", "spx"}, streamParams...)
+	return draft{name: u.Fragment, outbound: outbound}, unsupportedParam(q, known...)
 }
 
 func applyTransport(outbound map[string]any, q url.Values) string {
@@ -230,9 +310,6 @@ func parseShadowsocks(line string) (draft, string) {
 	if reason != "" {
 		return draft{}, reason
 	}
-	if query.Get("plugin") != "" {
-		return draft{}, "暂不支持 Shadowsocks 插件"
-	}
 	credentials, address, ok := shadowsocksParts(strings.TrimSuffix(rest, "/"))
 	if !ok {
 		return draft{}, "链接无法解析"
@@ -243,7 +320,36 @@ func parseShadowsocks(line string) (draft, string) {
 		return draft{}, "地址或端口无效"
 	}
 	outbound := map[string]any{"type": "shadowsocks", "server": host, "server_port": port, "method": method, "password": password}
-	return draft{name: name, outbound: outbound}, unsupportedParam(query)
+	if rawPlugin := query.Get("plugin"); rawPlugin != "" {
+		plugin, opts, reason := parseSSPluginParam(rawPlugin)
+		if reason != "" {
+			return draft{}, reason
+		}
+		outbound["plugin"] = plugin
+		if opts != "" {
+			outbound["plugin_opts"] = opts
+		}
+	}
+	if uot := query.Get("uot"); uot != "" {
+		if truthy(uot) {
+			outbound["udp_over_tcp"] = true
+		} else if uot != "0" && !strings.EqualFold(uot, "false") {
+			return draft{}, "Shadowsocks uot 参数无效"
+		}
+	}
+	return draft{name: name, outbound: outbound}, unsupportedParam(query, "plugin", "uot")
+}
+
+func parseSSPluginParam(raw string) (string, string, string) {
+	name, opts, _ := strings.Cut(raw, ";")
+	name = strings.TrimSpace(name)
+	if name == "simple-obfs" || name == "obfs" {
+		name = "obfs-local"
+	}
+	if name != "obfs-local" && name != "v2ray-plugin" {
+		return "", "", "暂不支持 Shadowsocks 插件 " + name
+	}
+	return name, strings.TrimSpace(opts), ""
 }
 
 func shadowsocksParts(rest string) (credentials, address string, ok bool) {

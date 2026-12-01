@@ -114,7 +114,7 @@
     <DemoBanner />
   {/if}
 
-  <main class="content" bind:this={contentEl}>
+  <main class="content" class:instant-nav={nav.viaKeyboard} bind:this={contentEl}>
     {#if !ready}
       <div class="page"><BackendNotice /></div>
     {:else if nav.current === 'overview'}

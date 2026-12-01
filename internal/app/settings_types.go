@@ -16,6 +16,7 @@ type DNSSettings struct {
 	Strategy string           `json:"strategy"`
 	Servers  []spec.DNSServer `json:"servers,omitempty"`
 	Rules    []spec.DNSRule   `json:"rules,omitempty"`
+	Hosts    []spec.HostEntry `json:"hosts,omitempty"`
 }
 
 type NetworkScene struct {
@@ -48,6 +49,7 @@ type SettingsValue struct {
 	Scenes                  []NetworkScene     `json:"scenes,omitempty"`
 	RuleSetAutoUpdate       bool               `json:"ruleSetAutoUpdate"`
 	RuleSetUpdateHours      int                `json:"ruleSetUpdateHours,omitempty"`
+	GitHubMirror            string             `json:"githubMirror,omitempty"`
 	SubscriptionUA          string             `json:"subscriptionUA"`
 	SubscriptionUpdateHours int                `json:"subscriptionUpdateHours"`
 	LogLevel                string             `json:"logLevel"`

@@ -31,6 +31,8 @@ export interface MemberView {
   readonly protocol: string;
   /** 徽标短名，例如 SS。 */
   readonly badge: string;
+  /** 从节点名自动识别的地区码（如 HK / JP / US），未识别为空串。 */
+  readonly region: string;
   /** server:port，仅节点有。 */
   readonly address: string;
   /** 前置代理目标 ID 与展示名（链式代理），无则为空串。 */
@@ -43,13 +45,15 @@ export interface MemberView {
   readonly selected: boolean;
 }
 
-export type GroupKind = 'select' | 'urltest' | 'other' | 'orphan';
+export type GroupKind = 'select' | 'urltest' | 'fallback' | 'other' | 'orphan';
 
 export interface GroupView {
   readonly id: string;
   readonly name: string;
-  /** select 手动选择；urltest 自动选择；orphan 不属于任何分组的节点。 */
+  /** select 手动选择；urltest 自动测速；fallback 故障转移；orphan 不属于任何分组的节点。 */
   readonly kind: GroupKind;
+  /** 是否为正则动态自动匹配分组。 */
+  readonly dynamic?: boolean;
   /** 当前选中成员的名称，仅手动选择分组有值。 */
   readonly selectedName: string;
   /** 过滤前的成员总数。 */
@@ -95,6 +99,33 @@ export function protocolBadge(type: string): string {
   return PROTOCOL_BADGES.get(type) ?? type.slice(0, BADGE_MAX_LENGTH).toUpperCase();
 }
 
+const REGION_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['HK', /🇭🇰|香港|hong\s*kong|\bhk\b/i],
+  ['TW', /🇹🇼|台湾|台灣|taiwan|\btw\b/i],
+  ['JP', /🇯🇵|日本|东京|東京|大阪|japan|tokyo|osaka|\bjp\b/i],
+  ['SG', /🇸🇬|新加坡|狮城|獅城|singapore|\bsg\b/i],
+  ['US', /🇺🇸|美国|美國|洛杉矶|硅谷|圣何塞|西雅图|united\s*states|america|\busa?\b/i],
+  ['KR', /🇰🇷|韩国|韓國|首尔|首爾|korea|seoul|\bkr\b/i],
+  ['UK', /🇬🇧|英国|英國|伦敦|倫敦|united\s*kingdom|london|\buk\b|\bgb\b/i],
+  ['DE', /🇩🇪|德国|德國|法兰克福|germany|frankfurt|\bde\b/i],
+  ['FR', /🇫🇷|法国|法國|巴黎|france|paris|\bfr\b/i],
+  ['NL', /🇳🇱|荷兰|荷蘭|阿姆斯特丹|netherlands|\bnl\b/i],
+  ['CA', /🇨🇦|加拿大|多伦多|温哥华|canada|\bca\b/i],
+  ['AU', /🇦🇺|澳大利亚|澳洲|悉尼|australia|sydney|\bau\b/i],
+  ['IN', /🇮🇳|印度|孟买|india|mumbai|\bin\b/i],
+  ['TR', /🇹🇷|土耳其|伊斯坦布尔|turkey|\btr\b/i],
+  ['MY', /🇲🇾|马来西亚|馬來西亞|吉隆坡|malaysia|\bmy\b/i],
+  ['RU', /🇷🇺|俄罗斯|俄羅斯|莫斯科|russia|\bru\b/i],
+];
+
+/** 从节点名称中自动识别地区代码（如 HK / JP / SG / US），未命中返回空串。 */
+export function regionCode(name: string): string {
+  for (const [code, pattern] of REGION_PATTERNS) {
+    if (pattern.test(name)) return code;
+  }
+  return '';
+}
+
 export function nodeDisplayName(node: Node): string {
   if (node.name !== '') return node.name;
   return node.tag !== '' ? node.tag : node.id;
@@ -109,16 +140,19 @@ function formatAddress(server: string, port: number): string {
 function groupKind(type: string): GroupKind {
   if (type === 'select') return 'select';
   if (type === 'urltest') return 'urltest';
+  if (type === 'fallback') return 'fallback';
   return 'other';
 }
 
 function nodeMember(node: Node, selected: boolean): MemberView {
+  const name = nodeDisplayName(node);
   return {
     id: node.id,
-    name: nodeDisplayName(node),
+    name,
     kind: 'node',
     protocol: protocolLabel(node.type),
     badge: protocolBadge(node.type),
+    region: regionCode(name),
     address: formatAddress(node.server, node.port),
     detour: node.detour ?? '',
     detourName: node.detourName ?? '',
@@ -136,6 +170,7 @@ function groupMember(group: Group, selected: boolean): MemberView {
     kind: 'group',
     protocol: t('分组', 'Group'),
     badge: t('组', 'GRP'),
+    region: '',
     address: '',
     detour: '',
     detourName: '',
@@ -153,6 +188,7 @@ function unknownMember(id: string, selected: boolean): MemberView {
     kind: 'unknown',
     protocol: t('未知成员', 'Unknown'),
     badge: '?',
+    region: '',
     address: '',
     detour: '',
     detourName: '',
@@ -209,10 +245,12 @@ function toGroupView(group: Group, lookup: Lookup, filter: NodeFilter): GroupVie
   const selectedId = kind === 'select' ? (group.selected ?? '') : '';
   const members = group.members.map((id) => resolveMember(id, lookup, selectedId !== '' && id === selectedId));
   const selected = members.find((member) => member.selected);
+  const isDynamic = Boolean(group.matchRegex || group.excludeRegex || (group.sourceSubIds && group.sourceSubIds.length > 0));
   return {
     id: group.id,
     name: group.name !== '' ? group.name : group.id,
     kind,
+    ...(isDynamic ? { dynamic: true } : {}),
     selectedName: selected?.name ?? '',
     total: members.length,
     members: applyFilter(members, filter),

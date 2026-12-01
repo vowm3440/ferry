@@ -8,13 +8,14 @@ import { APP_GROUP_PREFIX, DEFAULT_TARGET_ID, RULE_ACTIONS, RULE_NETWORKS, TEST_
 import { t } from './i18n/locale';
 import { appProblem, hostProblem, isIpLiteral, isValidLabel, isValidRuleApp, looksLikeRuleSet, MAX_RULE_ITEMS, portProblem } from './rules-validate';
 
-export const ACTION_LABELS: Readonly<Record<string, string>> = { proxy: '代理', direct: '直连', block: '拦截' };
+export const ACTION_LABELS: Readonly<Record<string, string>> = { proxy: '代理', direct: '直连', direct_fragment: '直连分片', block: '拦截' };
 export const NETWORK_LABELS: Readonly<Record<string, string>> = { any: '任意', tcp: 'TCP', udp: 'UDP' };
 export const IMPORT_KIND_LABELS: Readonly<Record<string, string>> = { clash: 'Clash', singbox: 'sing-box', ppx: 'Proxifier (PPX)' };
 
 export function actionLabel(action: string): string {
   if (action === 'proxy') return t('代理', 'Proxy');
   if (action === 'direct') return t('直连', 'Direct');
+  if (action === 'direct_fragment') return t('直连分片', 'Direct+Frag');
   if (action === 'block') return t('拦截', 'Block');
   return action;
 }

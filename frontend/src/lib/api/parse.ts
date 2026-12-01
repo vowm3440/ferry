@@ -18,24 +18,29 @@ import type {
   DnsServer,
   DnsSettings,
   Group,
+  HostEntry,
   NetworkScene,
   Node,
+  NodeDetail,
   NodeList,
   PortBinding,
   SettingsValue,
   SkippedLine,
+  SubFilter,
   Subscription,
   Traffic,
   TunSettings,
 } from './types';
 
-function parseNode(value: unknown): Node {
+export function parseNode(value: unknown): Node {
   const source = asRecord(value);
   const detour = readString(source, 'detour');
   const detourName = readString(source, 'detourName');
+  const alias = readString(source, 'alias');
   return {
     id: readString(source, 'id'),
     tag: readString(source, 'tag'),
+    ...(alias === '' ? {} : { alias }),
     name: readString(source, 'name'),
     groupId: readString(source, 'groupId'),
     type: readString(source, 'type'),
@@ -50,9 +55,21 @@ function parseNode(value: unknown): Node {
   };
 }
 
+export function parseNodeDetail(value: unknown): NodeDetail {
+  const source = asRecord(value);
+  return {
+    node: parseNode(source.node),
+    outboundJson: readString(source, 'outboundJson'),
+  };
+}
+
 export function parseGroup(value: unknown): Group {
   const source = asRecord(value);
   const selected = readString(source, 'selected');
+  const tolerance = readNumber(source, 'tolerance');
+  const matchRegex = readString(source, 'matchRegex');
+  const excludeRegex = readString(source, 'excludeRegex');
+  const sourceSubIds = readStringArray(source, 'sourceSubIds');
   return {
     id: readString(source, 'id'),
     name: readString(source, 'name'),
@@ -61,6 +78,11 @@ export function parseGroup(value: unknown): Group {
     ...(selected === '' ? {} : { selected }),
     testUrl: readString(source, 'testUrl'),
     intervalMin: readNumber(source, 'intervalMin'),
+    ...(tolerance > 0 ? { tolerance } : {}),
+    ...(readBool(source, 'interruptExist') ? { interruptExist: true } : {}),
+    ...(matchRegex === '' ? {} : { matchRegex }),
+    ...(excludeRegex === '' ? {} : { excludeRegex }),
+    ...(sourceSubIds.length === 0 ? {} : { sourceSubIds }),
   };
 }
 
@@ -77,10 +99,30 @@ function parseSkipped(value: unknown): SkippedLine {
   return { line: readNumber(source, 'line'), reason: readString(source, 'reason') };
 }
 
+function parseSubFilter(value: unknown): SubFilter | undefined {
+  const src = asRecord(value);
+  const excludeRegex = readString(src, 'excludeRegex');
+  const includeRegex = readString(src, 'includeRegex');
+  const renamePrefix = readString(src, 'renamePrefix');
+  const renameFind = readString(src, 'renameFind');
+  const renameReplace = readString(src, 'renameReplace');
+  if (excludeRegex === '' && includeRegex === '' && renamePrefix === '' && renameFind === '' && renameReplace === '') {
+    return undefined;
+  }
+  return {
+    ...(excludeRegex === '' ? {} : { excludeRegex }),
+    ...(includeRegex === '' ? {} : { includeRegex }),
+    ...(renamePrefix === '' ? {} : { renamePrefix }),
+    ...(renameFind === '' ? {} : { renameFind }),
+    ...(renameReplace === '' ? {} : { renameReplace }),
+  };
+}
+
 export function parseSubscription(value: unknown): Subscription {
   const source = asRecord(value);
   const error = readString(source, 'error');
   const remainingBytes = readNumber(source, 'remainingBytes');
+  const filter = parseSubFilter(source.filter);
   return {
     id: readString(source, 'id'),
     name: readString(source, 'name'),
@@ -101,6 +143,7 @@ export function parseSubscription(value: unknown): Subscription {
       .map(parseSkipped)
       .filter((item) => item.reason !== ''),
     warnings: readStringArray(source, 'warnings').filter((item) => item !== ''),
+    ...(filter === undefined ? {} : { filter }),
   };
 }
 
@@ -173,6 +216,14 @@ function parseDnsRule(value: unknown): DnsRule {
   };
 }
 
+function parseHostEntry(value: unknown): HostEntry {
+  const source = asRecord(value);
+  return {
+    domain: readString(source, 'domain'),
+    ips: readStringArray(source, 'ips'),
+  };
+}
+
 function parseDns(value: unknown): DnsSettings {
   const source = asRecord(value);
   return {
@@ -181,6 +232,7 @@ function parseDns(value: unknown): DnsSettings {
     strategy: readString(source, 'strategy'),
     servers: readArray(source, 'servers').map(parseDnsServer).filter((item) => item.id !== ''),
     rules: readArray(source, 'rules').map(parseDnsRule).filter((item) => item.id !== ''),
+    hosts: readArray(source, 'hosts').map(parseHostEntry).filter((item) => item.domain !== ''),
   };
 }
 
@@ -235,6 +287,7 @@ export function parseSettings(value: unknown): SettingsValue {
     scenes: readArray(source, 'scenes').map(parseNetworkScene).filter((item) => item.id !== ''),
     ruleSetAutoUpdate: readBool(source, 'ruleSetAutoUpdate'),
     ruleSetUpdateHours: ruleSetUpdateHours > 0 ? ruleSetUpdateHours : 24,
+    githubMirror: readString(source, 'githubMirror'),
     subscriptionUA: readString(source, 'subscriptionUA'),
     subscriptionUpdateHours: readNumber(source, 'subscriptionUpdateHours'),
     logLevel: readString(source, 'logLevel', 'info'),

@@ -18,6 +18,7 @@
   let showQr = $state(false);
   /** 当前分享的链接：只在这里。 */
   let link = $state('');
+  let selectedIP = $state('');
 
   const url = $derived(lanShare.active ? link : '');
 
@@ -31,8 +32,13 @@
     else toasts.error(tr(`局域网分享没有停止：${result.message}`, `Failed to stop LAN share: ${result.message}`));
   }
 
-  // 打开面板时读一次状态：上一次没能停掉的分享还在的话，把链接取回来。
+  // 打开面板时读一次状态：上一次没能停掉的分享还在的话，把链接取回来，同时探测物理网卡。
   onMount(() => {
+    void lanShare.loadInterfaces().then(() => {
+      if (!alive || selectedIP !== '') return;
+      const primary = lanShare.interfaces.find((item) => item.primary) ?? lanShare.interfaces[0];
+      if (primary !== undefined) selectedIP = primary.ip;
+    });
     void lanShare.refresh().then((current) => {
       if (alive && link === '') link = current;
     });
@@ -51,7 +57,7 @@
 
   async function start(): Promise<void> {
     if (lanShare.busy) return;
-    const result = await lanShare.start();
+    const result = await lanShare.start(selectedIP);
     if (!alive) {
       // 还没开好对话框就关了：开成功了也立刻停掉。
       if (result.ok) await stopAfterClose();
@@ -117,6 +123,16 @@
       <div class="qr"><QrBox payload={url} label={tr('局域网分享链接的二维码', 'QR code for LAN share link')} /></div>
     {/if}
   {:else}
+    {#if lanShare.interfaces.length > 1}
+      <label class="nic-pick">
+        <span class="muted">{tr('监听网卡：', 'LAN Interface:')}</span>
+        <select class="select" aria-label={tr('监听网卡', 'LAN Interface')} bind:value={selectedIP}>
+          {#each lanShare.interfaces as iface (iface.ip)}
+            <option value={iface.ip}>{iface.name} ({iface.ip}){iface.primary ? tr(' · 推荐', ' · Primary') : ''}</option>
+          {/each}
+        </select>
+      </label>
+    {/if}
     <p class="warn">
       <Icon name="alert" size={14} />
       <span>{tr('开启后 10 分钟内，局域网里任何拿到链接的人都能读取一次全部节点（含凭据）。只在可信的网络里使用；关闭此对话框会同时停止分享。', 'For 10 minutes, anyone on your LAN with the link can fetch all nodes (including credentials) once. Use only on trusted networks; closing this dialog stops sharing.')}</span>
@@ -203,5 +219,17 @@
 
   .warn.err {
     color: var(--err);
+  }
+
+  .nic-pick {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .nic-pick .select {
+    flex: 1;
+    min-width: 0;
   }
 </style>

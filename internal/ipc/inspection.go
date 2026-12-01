@@ -15,6 +15,10 @@ type Inspector interface {
 	SetLogLevel(context.Context, string) error
 }
 
+type ExitInspector interface {
+	InspectExit(context.Context, string) (telemetry.ExitInfo, error)
+}
+
 type latencyRequest struct {
 	NodeIDs []string `json:"nodeIds"`
 }
@@ -37,7 +41,7 @@ func registerInspection(mux *http.ServeMux, backend Backend) {
 		}
 		value, err := b.LatencyTest(r.Context(), input.NodeIDs)
 		if err != nil {
-			failure(w)
+			failureErr(w, err)
 			return
 		}
 		writeJSON(w, 200, value)
@@ -45,7 +49,7 @@ func registerInspection(mux *http.ServeMux, backend Backend) {
 	mux.HandleFunc("GET /v1/connections", func(w http.ResponseWriter, r *http.Request) {
 		value, err := b.Connections(r.Context())
 		if err != nil {
-			failure(w)
+			failureErr(w, err)
 			return
 		}
 		writeJSON(w, 200, value)
@@ -63,7 +67,7 @@ func registerInspection(mux *http.ServeMux, backend Backend) {
 		}
 		value, err := b.Logs(r.Context(), input.After, input.Limit)
 		if err != nil {
-			failure(w)
+			failureErr(w, err)
 			return
 		}
 		writeJSON(w, 200, value)
@@ -73,6 +77,25 @@ func registerInspection(mux *http.ServeMux, backend Backend) {
 		if readJSON(w, r, &input) {
 			complete(w, b.SetLogLevel(r.Context(), input.Level))
 		}
+	})
+}
+
+func registerExitInspection(mux *http.ServeMux, backend Backend) {
+	exit, ok := backend.(ExitInspector)
+	if !ok {
+		return
+	}
+	mux.HandleFunc("POST /v1/nodes/exit", func(w http.ResponseWriter, r *http.Request) {
+		var input closeRequest
+		if !readJSON(w, r, &input) {
+			return
+		}
+		info, err := exit.InspectExit(r.Context(), input.ID)
+		if err != nil {
+			failureErr(w, err)
+			return
+		}
+		writeJSON(w, 200, info)
 	})
 }
 
@@ -96,4 +119,9 @@ func (c *Client) Logs(ctx context.Context, after int64, limit int) ([]telemetry.
 }
 func (c *Client) SetLogLevel(ctx context.Context, level string) error {
 	return c.call(ctx, "POST", "/v1/log-level", levelRequest{level}, nil)
+}
+func (c *Client) InspectExit(ctx context.Context, nodeID string) (telemetry.ExitInfo, error) {
+	var info telemetry.ExitInfo
+	err := c.call(ctx, "POST", "/v1/nodes/exit", closeRequest{nodeID}, &info)
+	return info, err
 }

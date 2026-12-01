@@ -72,6 +72,11 @@ export function parsePort(text: string): number | null {
   return value >= 1 && value <= 65535 ? value : null;
 }
 
+/** 校验 TUN MTU（1280–65535）。 */
+export function isValidMtu(mtu: number): boolean {
+  return Number.isInteger(mtu) && mtu >= 1280 && mtu <= 65535;
+}
+
 /** 新建订阅默认的自动更新间隔（小时）。后端允许 1–720，这里列常用值。 */
 const UPDATE_HOURS_PRESETS: readonly number[] = [1, 3, 6, 12, 24, 48, 72, 168];
 const MIN_UPDATE_HOURS = 1;
@@ -198,10 +203,10 @@ function stable(value: unknown): unknown {
 }
 
 /**
- * 是否有未保存的修改。忽略 theme：主题由前端本地保存、立即生效，
+ * 是否有未保存的修改。忽略 theme 与 language：二者均即时持久化生效，
  * 保存设置时会一并写回后端，不该让表单显示成「已被修改」。
  */
 export function sameSettings(a: SettingsValue, b: SettingsValue): boolean {
-  const strip = (value: SettingsValue): string => JSON.stringify(stable({ ...cloneSettings(value), theme: '' }));
+  const strip = (value: SettingsValue): string => JSON.stringify(stable({ ...cloneSettings(value), theme: '', language: '' }));
   return strip(a) === strip(b);
 }

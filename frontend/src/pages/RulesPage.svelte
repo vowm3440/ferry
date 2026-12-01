@@ -20,6 +20,7 @@
   import AppGroupsTab from './rules/AppGroupsTab.svelte';
   import ImportDialog from './rules/ImportDialog.svelte';
   import LazyPresetDialog from './rules/LazyPresetDialog.svelte';
+  import PackDialog from './rules/PackDialog.svelte';
   import RuleEditor from './rules/RuleEditor.svelte';
   import RuleSetsTab from './rules/RuleSetsTab.svelte';
   import RuleTester from './rules/RuleTester.svelte';
@@ -32,11 +33,23 @@
   let editing = $state.raw<RuleForm | null>(null);
   let importing = $state(false);
   let presetOpen = $state(false);
+  let packOpen = $state(false);
   let highlightedId = $state('');
   let removing = $state.raw<Rule | null>(null);
   let removeBusy = $state(false);
   let removeError = $state('');
   let page = $state<HTMLElement | null>(null);
+  let tabListEl = $state<HTMLDivElement | null>(null);
+  let indicator = $state({ left: 0, width: 0, ready: false });
+
+  $effect(() => {
+    const activeTab = current;
+    const list = tabListEl;
+    if (list === null) return;
+    const btn = list.querySelector<HTMLElement>(`[data-tab="${activeTab}"]`);
+    if (btn === null) return;
+    indicator = { left: btn.offsetLeft + 10, width: Math.max(16, btn.offsetWidth - 20), ready: true };
+  });
 
   const available = $derived(caps.has(CAP_RULES));
   const tabs = $derived<ReadonlyArray<{ id: TabId; label: string }>>([
@@ -121,9 +134,10 @@
   <div class="page-head">
     <h1 id="rules-title">{tr('规则', 'Rules')}</h1>
     <span class="sub num">{tr('自上而下匹配，首条命中生效', 'Evaluated top-down; first match wins')}</span>
-    {#if available}
+    {#if available && current === 'rules'}
       <div class="actions">
-        <button type="button" class="btn ghost" data-lazy-preset aria-disabled={rules.busy} onclick={() => { if (!rules.busy) { tab = 'rules'; presetOpen = true; } }}><Icon name="zap" />{tr('懒人预设', 'Lazy Preset')}</button>
+        <button type="button" class="btn ghost" data-lazy-preset aria-disabled={rules.busy} onclick={() => { if (!rules.busy) { tab = 'rules'; presetOpen = true; } }}><Icon name="zap" />{tr('分流预设方案', 'Routing Presets')}</button>
+        <button type="button" class="btn ghost" aria-disabled={rules.busy} onclick={() => { if (!rules.busy) { tab = 'rules'; packOpen = true; } }}><Icon name="box" />{tr('配置包', 'Packs')}</button>
         <button type="button" class="btn ghost" aria-disabled={rules.busy} onclick={openImport}><Icon name="import" />{tr('导入', 'Import')}</button>
         <button type="button" class="btn primary" data-rule-create aria-disabled={rules.busy} onclick={create}><Icon name="plus" />{tr('新建规则', 'New Rule')}</button>
       </div>
@@ -132,7 +146,7 @@
 
   <CapGate cap={CAP_RULES} feature={tr('规则', 'Rules')} icon="rules">
     {#if tabs.length > 1}
-      <div class="tabs" role="tablist" aria-label={tr('规则分类', 'Rule sections')}>
+      <div class="tabs" role="tablist" aria-label={tr('规则分类', 'Rule sections')} bind:this={tabListEl}>
         {#each tabs as item, index (item.id)}
           <button
             type="button"
@@ -149,6 +163,9 @@
             {item.label}
           </button>
         {/each}
+        {#if indicator.ready}
+          <span class="tab-ink" style:transform={`translateX(${indicator.left}px)`} style:width={`${indicator.width}px`} aria-hidden="true"></span>
+        {/if}
       </div>
     {/if}
 
@@ -192,6 +209,9 @@
     {#if presetOpen}
       <LazyPresetDialog onclose={() => (presetOpen = false)} />
     {/if}
+    {#if packOpen}
+      <PackDialog onclose={() => (packOpen = false)} />
+    {/if}
     <ConfirmDialog
       open={removing !== null}
       title={tr('删除规则', 'Remove Rule')}
@@ -212,6 +232,7 @@
 
 <style>
   .tabs {
+    position: relative;
     display: flex;
     gap: 2px;
     margin-bottom: 12px;
@@ -228,6 +249,7 @@
     color: var(--text-2);
     cursor: pointer;
     white-space: nowrap;
+    transition: color var(--dur) var(--ease);
   }
 
   .tabs button:hover {
@@ -236,17 +258,20 @@
 
   .tabs button.on {
     color: var(--text);
+    font-weight: 500;
   }
 
-  .tabs button.on::after {
-    content: '';
+  .tab-ink {
     position: absolute;
-    left: 12px;
-    right: 12px;
+    left: 0;
     bottom: -1px;
     height: 2px;
     border-radius: 2px;
     background: var(--accent);
+    transition:
+      transform 180ms var(--ease),
+      width 180ms var(--ease);
+    pointer-events: none;
   }
 
   .gap {

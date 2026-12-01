@@ -1,8 +1,10 @@
 <script lang="ts">
   import type { Group, NodeList } from '../../lib/api';
+  import ConfirmDialog from '../../lib/components/ConfirmDialog.svelte';
   import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import Segmented from '../../lib/components/Segmented.svelte';
+  import Switch from '../../lib/components/Switch.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
   import { nodeDisplayName, protocolBadge } from '../../lib/nodes-view';
   import { nodes } from '../../lib/stores/nodes.svelte';
@@ -19,19 +21,51 @@
   let { open, target, list, onclose }: Props = $props();
 
   let name = $state('');
-  let kind = $state<'select' | 'urltest'>('select');
+  let kind = $state<'select' | 'urltest' | 'fallback'>('select');
+  let memberMode = $state<'manual' | 'regex'>('manual');
   let members = $state.raw<readonly string[]>([]);
   let testUrl = $state('https://cp.cloudflare.com/generate_204');
   let intervalText = $state('5');
+  let toleranceText = $state('100');
+  let interruptExist = $state(false);
+  let matchRegex = $state('');
+  let excludeRegex = $state('');
   let search = $state('');
   let error = $state('');
+  let confirmDelete = $state(false);
   let syncedKey = '';
 
   const busy = $derived(nodes.savingGroup);
   const typeOptions = $derived([
-    { value: 'select' as const, label: tr('手动选择 (Select)', 'Manual (Select)') },
-    { value: 'urltest' as const, label: tr('自动测速 (URLTest)', 'Auto (URLTest)') },
+    { value: 'select' as const, label: tr('手动选择', 'Select') },
+    { value: 'urltest' as const, label: tr('自动测速', 'URLTest') },
+    { value: 'fallback' as const, label: tr('故障转移', 'Fallback') },
   ]);
+  const modeOptions = $derived([
+    { value: 'manual' as const, label: tr('手动挑选成员', 'Manual Pick') },
+    { value: 'regex' as const, label: tr('正则自动匹配', 'Dynamic Regex') },
+  ]);
+
+  const regexPreview = $derived.by(() => {
+    if (memberMode !== 'regex') return { valid: true, matches: [] as string[], msg: '' };
+    let inc: RegExp | null = null;
+    let exc: RegExp | null = null;
+    try {
+      if (matchRegex.trim() !== '') inc = new RegExp(matchRegex.trim());
+      if (excludeRegex.trim() !== '') exc = new RegExp(excludeRegex.trim());
+    } catch {
+      return { valid: false, matches: [] as string[], msg: tr('正则表达式语法无效', 'Invalid regular expression') };
+    }
+    const matches = list.nodes
+      .filter((n) => {
+        const label = nodeDisplayName(n);
+        if (inc && !inc.test(label) && !inc.test(n.tag)) return false;
+        if (exc && (exc.test(label) || exc.test(n.tag))) return false;
+        return true;
+      })
+      .map((n) => nodeDisplayName(n));
+    return { valid: true, matches, msg: '' };
+  });
 
   const candidates = $derived.by(() => {
     const q = search.trim().toLowerCase();
@@ -55,19 +89,30 @@
     if (!open) return;
     if (target !== null) {
       name = target.name;
-      kind = target.type === 'urltest' ? 'urltest' : 'select';
+      kind = target.type === 'fallback' ? 'fallback' : target.type === 'urltest' ? 'urltest' : 'select';
+      memberMode = target.matchRegex || target.excludeRegex ? 'regex' : 'manual';
       members = [...target.members];
       testUrl = target.testUrl || 'https://cp.cloudflare.com/generate_204';
       intervalText = String(target.intervalMin > 0 ? target.intervalMin : 5);
+      toleranceText = String(target.tolerance ?? (kind === 'fallback' ? 5000 : 100));
+      interruptExist = target.interruptExist === true;
+      matchRegex = target.matchRegex ?? '';
+      excludeRegex = target.excludeRegex ?? '';
     } else {
       name = '';
       kind = 'select';
-      members = list.nodes.slice(0, 2).map((n) => n.id);
+      memberMode = 'manual';
+      members = [];
       testUrl = 'https://cp.cloudflare.com/generate_204';
       intervalText = '5';
+      toleranceText = '100';
+      interruptExist = false;
+      matchRegex = '';
+      excludeRegex = '';
     }
     search = '';
     error = '';
+    confirmDelete = false;
   });
 
   function toggleMember(id: string): void {
@@ -87,6 +132,7 @@
 
   async function remove(): Promise<void> {
     if (target === null || busy) return;
+    confirmDelete = false;
     const res = await nodes.removeGroup(target.id);
     if (!res.ok) {
       error = res.message;
@@ -104,13 +150,29 @@
       error = tr('请填写分组名称', 'Please enter a group name');
       return;
     }
-    if (members.length === 0) {
+    if (memberMode === 'manual' && members.length === 0) {
       error = tr('请至少选择一个成员节点或子分组', 'Select at least one node or sub-group');
       return;
     }
+    if (memberMode === 'regex') {
+      if (matchRegex.trim() === '' && excludeRegex.trim() === '') {
+        error = tr('请填写匹配或排除正则表达式', 'Enter a match or exclude regex');
+        return;
+      }
+      if (!regexPreview.valid) {
+        error = regexPreview.msg;
+        return;
+      }
+    }
+    const isProbe = kind === 'urltest' || kind === 'fallback';
     const mins = Number.parseInt(intervalText.trim(), 10);
-    if (kind === 'urltest' && (!Number.isInteger(mins) || mins < 1 || mins > 1440)) {
+    if (isProbe && (!Number.isInteger(mins) || mins < 1 || mins > 1440)) {
       error = tr('测速间隔须为 1–1440 分钟的整数', 'Interval must be 1–1440 minutes');
+      return;
+    }
+    const tol = Number.parseInt(toleranceText.trim(), 10);
+    if (isProbe && (!Number.isInteger(tol) || tol < 0 || tol > 60000)) {
+      error = tr('容差须为 0–60000 毫秒的整数', 'Tolerance must be 0–60000 ms');
       return;
     }
     error = '';
@@ -118,9 +180,11 @@
       id: target?.id ?? '',
       name: trimmedName,
       type: kind,
-      members: [...members],
-      testUrl: kind === 'urltest' ? testUrl.trim() : '',
-      intervalMin: kind === 'urltest' ? mins : 0,
+      members: memberMode === 'manual' ? [...members] : [],
+      testUrl: isProbe ? testUrl.trim() : '',
+      intervalMin: isProbe ? mins : 0,
+      ...(isProbe ? { tolerance: tol, interruptExist } : {}),
+      ...(memberMode === 'regex' ? { matchRegex: matchRegex.trim(), excludeRegex: excludeRegex.trim() } : {}),
     };
     const res = await nodes.saveGroup(payload);
     if (!res.ok) {
@@ -148,44 +212,88 @@
 
     <div class="field">
       <span class="label">{tr('策略类型', 'Strategy Type')}</span>
-      <Segmented options={typeOptions} value={kind} label={tr('策略类型', 'Strategy Type')} onchange={(next) => (kind = next)} />
+      <Segmented options={typeOptions} value={kind} label={tr('策略类型', 'Strategy Type')} onchange={(next) => {
+        kind = next;
+        if (next === 'fallback' && toleranceText === '100') toleranceText = '5000';
+      }} />
     </div>
 
-    {#if kind === 'urltest'}
+    {#if kind === 'urltest' || kind === 'fallback'}
       <div class="row2">
         <label class="field">
-          <span class="label">{tr('测速地址', 'Test URL')}</span>
+          <span class="label">{tr('健康检查 URL', 'Health Check URL')}</span>
           <input class="control mono" type="url" autocomplete="off" bind:value={testUrl} />
         </label>
         <label class="field">
-          <span class="label">{tr('间隔（分钟）', 'Interval (min)')}</span>
+          <span class="label">{tr('间隔（分）', 'Interval (m)')}</span>
           <input class="control num" type="number" min="1" max="1440" bind:value={intervalText} />
         </label>
+      </div>
+      <div class="row2">
+        <label class="field">
+          <span class="label">{kind === 'fallback' ? tr('粘性容差（ms，默认 5000 仅断连切换）', 'Sticky Tolerance (ms, 5000 = failover only)') : tr('切换容差（ms）', 'Tolerance (ms)')}</span>
+          <input class="control num" type="number" min="0" max="60000" bind:value={toleranceText} />
+        </label>
+        <div class="field">
+          <span class="label">{tr('切换中断旧连接', 'Interrupt Old Conns')}</span>
+          <span style="display:flex;align-items:center;height:32px;">
+            <Switch checked={interruptExist} label={tr('切换时中断旧连接', 'Interrupt existing connections on switch')} onchange={(v) => (interruptExist = v)} />
+          </span>
+        </div>
       </div>
     {/if}
 
     <div class="field">
-      <div class="mem-head">
-        <span class="label">{tr(`成员（已选 ${members.length} 项）`, `Members (${members.length} selected)`)}</span>
-        <button type="button" class="link-btn" onclick={selectAllVisible}>{tr('全选当前列表', 'Select visible')}</button>
-      </div>
-      <label class="input">
-        <Icon name="search" />
-        <input type="search" placeholder={tr('筛选节点或子分组', 'Filter nodes or groups')} bind:value={search} />
-      </label>
-      <div class="mem-list" role="group" aria-label={tr('分组成员', 'Group Members')}>
-        {#each candidates as item (item.id)}
-          {@const checked = members.includes(item.id)}
-          <label class="mem-item" class:checked>
-            <input type="checkbox" {checked} onchange={() => toggleMember(item.id)} />
-            <span class="pill">{item.badge}</span>
-            <span class="mem-name">{item.label}</span>
-          </label>
-        {:else}
-          <div class="muted empty-mem">{tr('没有可选成员', 'No matching members')}</div>
-        {/each}
-      </div>
+      <span class="label">{tr('成员来源', 'Membership Mode')}</span>
+      <Segmented options={modeOptions} value={memberMode} label={tr('成员来源', 'Membership Mode')} onchange={(v) => (memberMode = v)} />
     </div>
+
+    {#if memberMode === 'regex'}
+      <label class="field">
+        <span class="label">{tr('匹配正则（订阅更新自动纳管新节点）', 'Match Regex (Auto-synced on sub updates)')}</span>
+        <input class="control mono" type="text" maxlength="256" placeholder="(?i)HK|香港|Hong Kong" bind:value={matchRegex} />
+      </label>
+      <label class="field">
+        <span class="label">{tr('排除正则（可选）', 'Exclude Regex (Optional)')}</span>
+        <input class="control mono" type="text" maxlength="256" placeholder="倍率|过期" bind:value={excludeRegex} />
+      </label>
+      <div class="inline-note">
+        <Icon name="filter" />
+        <span>
+          {#if !regexPreview.valid}
+            {regexPreview.msg}
+          {:else}
+            {tr(`当前命中 ${regexPreview.matches.length} 个节点`, `Matches ${regexPreview.matches.length} nodes`)}
+            {#if regexPreview.matches.length > 0}
+              ：{regexPreview.matches.slice(0, 4).join('、')}{regexPreview.matches.length > 4 ? '…' : ''}
+            {/if}
+          {/if}
+        </span>
+      </div>
+    {:else}
+      <div class="field">
+        <div class="mem-head">
+          <span class="label">{tr(`成员（已选 ${members.length} 项）`, `Members (${members.length} selected)`)}</span>
+          <button type="button" class="link-btn" onclick={selectAllVisible}>{tr('全选当前列表', 'Select visible')}</button>
+        </div>
+        <label class="input">
+          <Icon name="search" />
+          <input type="search" placeholder={tr('筛选节点或子分组', 'Filter nodes or groups')} bind:value={search} />
+        </label>
+        <div class="mem-list" role="group" aria-label={tr('分组成员', 'Group Members')}>
+          {#each candidates as item (item.id)}
+            {@const checked = members.includes(item.id)}
+            <label class="mem-item" class:checked>
+              <input type="checkbox" {checked} onchange={() => toggleMember(item.id)} />
+              <span class="pill">{item.badge}</span>
+              <span class="mem-name">{item.label}</span>
+            </label>
+          {:else}
+            <div class="muted empty-mem">{tr('没有可选成员', 'No matching members')}</div>
+          {/each}
+        </div>
+      </div>
+    {/if}
 
     {#if error !== ''}
       <div class="inline-error" role="alert"><Icon name="alert" /><span>{error}</span></div>
@@ -194,7 +302,7 @@
 
   {#snippet footer()}
     {#if target !== null && target.id !== 'proxy'}
-      <button type="button" class="btn danger mr-auto" aria-disabled={busy} onclick={() => void remove()}>
+      <button type="button" class="btn danger mr-auto" aria-disabled={busy} onclick={() => { if (!busy) confirmDelete = true; }}>
         <Icon name="trash" />{tr('删除分组', 'Delete')}
       </button>
     {/if}
@@ -204,6 +312,18 @@
     </button>
   {/snippet}
 </Dialog>
+
+<ConfirmDialog
+  open={confirmDelete && target !== null}
+  title={tr('删除代理分组', 'Delete Proxy Group')}
+  message={target === null ? '' : tr(`确认删除分组「${target.name}」？此操作无法撤销。`, `Delete group "${target.name}"? This cannot be undone.`)}
+  confirmLabel={tr('删除', 'Delete')}
+  busyLabel={tr('删除中…', 'Deleting…')}
+  danger
+  {busy}
+  onconfirm={() => void remove()}
+  oncancel={() => (confirmDelete = false)}
+/>
 
 <style>
   .form {

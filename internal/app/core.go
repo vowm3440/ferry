@@ -111,17 +111,19 @@ func (c *Core) SetMode(ctx context.Context, mode string) error {
 		return errors.New("代理模式无效")
 	}
 	c.session.mu.Lock()
-	defer c.session.mu.Unlock()
 	status, err := c.session.knownStatus(ctx)
 	if err != nil {
+		c.session.mu.Unlock()
 		return err
 	}
 	if status == "starting" {
+		c.session.mu.Unlock()
 		return errors.New("内核正在启动，请稍后重试")
 	}
 	running := status == "running"
 	if running {
 		if err := c.session.remote.SetMode(ctx, mode); err != nil {
+			c.session.mu.Unlock()
 			return err
 		}
 	}
@@ -130,31 +132,38 @@ func (c *Core) SetMode(ctx context.Context, mode string) error {
 	if err := c.session.commit(next); err != nil {
 		if running {
 			if rollback := c.session.remote.SetMode(ctx, c.session.config.Mode); rollback != nil {
+				c.session.mu.Unlock()
 				return errors.New("模式保存失败，内核回退失败，请停止后重试")
 			}
 		}
+		c.session.mu.Unlock()
 		return err
 	}
-	c.session.markSceneManualOverrideLocked()
+	sceneStatus, emitScene := c.session.markSceneManualOverrideLocked()
+	c.session.mu.Unlock()
+	c.session.emitSceneStatus(sceneStatus, emitScene)
 	return nil
 }
 
 func (c *Core) SelectNode(ctx context.Context, groupID, nodeID string) error {
 	c.session.mu.Lock()
-	defer c.session.mu.Unlock()
 	if err := c.session.validateSelectionLocked(groupID, nodeID); err != nil {
+		c.session.mu.Unlock()
 		return err
 	}
 	status, err := c.session.knownStatus(ctx)
 	if err != nil {
+		c.session.mu.Unlock()
 		return err
 	}
 	if status == "starting" {
+		c.session.mu.Unlock()
 		return errors.New("内核正在启动，请稍后重试")
 	}
 	running := status == "running"
 	if running {
 		if err := c.session.remote.SelectNode(ctx, groupID, nodeID); err != nil {
+			c.session.mu.Unlock()
 			return err
 		}
 	}
@@ -165,14 +174,16 @@ func (c *Core) SelectNode(ctx context.Context, groupID, nodeID string) error {
 	next.Selected[groupID] = nodeID
 	if err := c.session.commit(next); err != nil {
 		if running {
-			prev := c.session.selected[groupID]
-			if prev != "" {
+			if prev := c.session.selected[groupID]; prev != "" {
 				_ = c.session.remote.SelectNode(ctx, groupID, prev)
 			}
 		}
+		c.session.mu.Unlock()
 		return err
 	}
-	c.session.markSceneManualOverrideLocked()
+	sceneStatus, emitScene := c.session.markSceneManualOverrideLocked()
+	c.session.mu.Unlock()
+	c.session.emitSceneStatus(sceneStatus, emitScene)
 	return nil
 }
 

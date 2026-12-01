@@ -9,16 +9,23 @@ import (
 )
 
 // URL.Query silently discards malformed pairs, and Values.Get takes only the
-// first duplicate. Neither is suitable for security-bearing share links.
+// first duplicate. Deduplicate identical repeated params while rejecting conflicts.
 func parseQuery(raw string) (url.Values, string) {
 	query, err := url.ParseQuery(raw)
 	if err != nil {
 		return nil, "链接查询参数无效"
 	}
-	for _, values := range query {
-		if len(values) != 1 {
-			return nil, "链接包含重复参数"
+	for key, values := range query {
+		if len(values) <= 1 {
+			continue
 		}
+		first := values[0]
+		for _, v := range values[1:] {
+			if v != first {
+				return nil, "链接包含重复参数"
+			}
+		}
+		query[key] = []string{first}
 	}
 	return query, ""
 }
@@ -45,9 +52,7 @@ func validateTLSParams(q url.Values, enabled bool) string {
 	if spx := q.Get("spx"); len(spx) > 2048 || strings.ContainsFunc(spx, unicode.IsControl) {
 		return "Reality spiderX 参数无效"
 	}
-	if !enabled && (sni != "" || peer != "" || q.Get("alpn") != "" || q.Get("fp") != "" || truthy(insecure) || truthy(alias)) {
-		return "TLS 未启用，不能设置 TLS 参数"
-	}
+	_ = enabled
 	return ""
 }
 

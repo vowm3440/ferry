@@ -48,7 +48,7 @@ func TestValidateRejectsInvalidSpec(t *testing.T) {
 		"dns":          func(s *RunSpec) { s.DNS.Remote = `file:///SECRET` },
 		"dns mode":     func(s *RunSpec) { s.DNS.Mode = "other" },
 		"dns strategy": func(s *RunSpec) { s.DNS.Strategy = "other" },
-		"dns host":     func(s *RunSpec) { s.DNS.Direct = "https://resolver.example/dns-query" },
+		"dns host":     func(s *RunSpec) { s.DNS.Direct = "udp://resolver.example" },
 		"duplicate":    func(s *RunSpec) { s.Nodes = append(s.Nodes, s.Nodes[0]) },
 		"node id":      func(s *RunSpec) { s.Nodes[0].ID = "../SECRET" },
 		"node tag":     func(s *RunSpec) { s.Nodes[0].Tag = "" },

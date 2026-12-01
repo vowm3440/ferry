@@ -42,6 +42,39 @@ type NetworkFingerprint struct {
 	Hash     string   `json:"hash"`
 }
 
+type LANInterface struct {
+	Name    string `json:"name"`
+	IP      string `json:"ip"`
+	Primary bool   `json:"primary"`
+}
+
+type physicalRouteCandidate struct {
+	IfIndex         uint32
+	EffectiveMetric uint64
+	HasDefaultRoute bool
+}
+
+func selectBestPhysicalIfIndex(candidates []physicalRouteCandidate) uint32 {
+	bestIdx := uint32(0)
+	var best physicalRouteCandidate
+	for _, c := range candidates {
+		if bestIdx == 0 {
+			best, bestIdx = c, c.IfIndex
+			continue
+		}
+		if c.HasDefaultRoute != best.HasDefaultRoute {
+			if c.HasDefaultRoute {
+				best, bestIdx = c, c.IfIndex
+			}
+			continue
+		}
+		if c.EffectiveMetric < best.EffectiveMetric || (c.EffectiveMetric == best.EffectiveMetric && c.IfIndex < best.IfIndex) {
+			best, bestIdx = c, c.IfIndex
+		}
+	}
+	return bestIdx
+}
+
 // ExcludePresets returns built-in categorized TUN route-exclude CIDR presets.
 func ExcludePresets() []ExcludePreset {
 	return []ExcludePreset{

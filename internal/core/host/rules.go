@@ -130,7 +130,7 @@ func matchOptions(ctx context.Context, value map[string]any, input telemetry.Rul
 
 func actionOnly(value map[string]any) bool {
 	for key := range value {
-		if key != "action" && key != "outbound" {
+		if key != "action" && key != "outbound" && key != "tls_fragment" && key != "tls_record_fragment" {
 			return false
 		}
 	}
@@ -139,7 +139,7 @@ func actionOnly(value map[string]any) bool {
 
 func ruleResult(s spec.RunSpec, r spec.Rule) telemetry.RuleTestResult {
 	tag := r.TargetID
-	if r.Action == "direct" {
+	if r.Action == "direct" || r.Action == "direct_fragment" {
 		tag = "__direct"
 	}
 	if r.Action == "block" {

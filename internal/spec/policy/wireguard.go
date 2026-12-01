@@ -12,10 +12,40 @@ func validWireGuard(o map[string]any) bool {
 	if !validWGKey(o["pre_shared_key"], false) || !optionalInteger(o, "mtu", 1280, 65535) {
 		return false
 	}
-	if !validWGAddresses(o["local_address"]) {
+	if !optionalInteger(o, "persistent_keepalive_interval", 0, 65535) || !optionalInteger(o, "workers", 1, 64) {
 		return false
 	}
-	return validWGReserved(o["reserved"])
+	if !validWGAddresses(o["local_address"]) || !validWGReserved(o["reserved"]) {
+		return false
+	}
+	if peers, exists := o["peers"]; exists {
+		return validWGPeers(peers)
+	}
+	return true
+}
+
+func validWGPeers(value any) bool {
+	list, ok := value.([]any)
+	if !ok || len(list) == 0 || len(list) > 16 {
+		return false
+	}
+	for _, item := range list {
+		peer, ok := item.(map[string]any)
+		if !ok || !allowed(peer, "address port public_key pre_shared_key allowed_ips reserved persistent_keepalive_interval") {
+			return false
+		}
+		addr, _ := peer["address"].(string)
+		if !Host(addr) || !integer(peer["port"], 1, 65535) || !validWGKey(peer["public_key"], true) || !validWGKey(peer["pre_shared_key"], false) {
+			return false
+		}
+		if !validWGReserved(peer["reserved"]) || !optionalInteger(peer, "persistent_keepalive_interval", 0, 65535) {
+			return false
+		}
+		if allowedIPs, exists := peer["allowed_ips"]; exists && !validWGAddresses(allowedIPs) {
+			return false
+		}
+	}
+	return true
 }
 
 func validWGKey(value any, required bool) bool {

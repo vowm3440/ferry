@@ -44,9 +44,12 @@ func TestCompileSplitDNSWithIntranetAndRuleSetsBeforeFakeIP(t *testing.T) {
 	if err := json.Unmarshal(rawRules, &parsed); err != nil {
 		t.Fatal(err)
 	}
-	// Expected: [0]=clash_mode:direct, [1]=corp-dns, [2]=cn direct, [3]=fakeip catch-all
-	if len(parsed) != 4 || parsed[1]["server"] != "__dns_custom_corp-dns" || parsed[2]["server"] != "__dns_direct" || parsed[3]["server"] != "__dns_fakeip" {
-		t.Fatalf("unexpected DNS rule order (intranet/CN must precede fakeip): %v", parsed)
+	// Expected: [0]=clash_mode:direct, [1]=clash_mode:global(fakeip), [2]=clash_mode:global(remote), [3]=corp-dns, [4]=cn direct, [5]=fakeip catch-all
+	if len(parsed) != 6 || parsed[0]["clash_mode"] != "direct" || parsed[1]["clash_mode"] != "global" || parsed[2]["clash_mode"] != "global" || parsed[3]["server"] != "__dns_custom_corp-dns" || parsed[4]["server"] != "__dns_direct" || parsed[5]["server"] != "__dns_fakeip" {
+		t.Fatalf("unexpected DNS rule order (global & intranet/CN must precede catch-all fakeip): %v", parsed)
+	}
+	if !options.DNS.IndependentCache {
+		t.Fatal("expected independent_cache: true on compiled DNS options")
 	}
 	ctx := service.ExtendContext(include.Context(context.Background()))
 	instance, err := box.New(box.Options{Context: ctx, Options: options})
@@ -91,6 +94,64 @@ func TestCompileIPv4OnlyOmitsTunAndFakeIPv6(t *testing.T) {
 	instance, err := box.New(box.Options{Context: ctx, Options: options})
 	if err != nil {
 		t.Fatalf("sing-box rejected ipv4_only TUN config: %v", err)
+	}
+	_ = instance.Close()
+}
+
+func TestCompileDirectProcessBypassesFakeIPSniff100msAndInterruptSelector(t *testing.T) {
+	s := fixture()
+	s.DNS.Mode = "fakeip"
+	s.Rules = []spec.Rule{
+		s.Rules[0],
+		{
+			ID: "r-wechat", Name: "WeChat Direct", Enabled: true,
+			Apps: []string{"WeChat.exe"}, Network: "any", Action: "direct",
+		},
+		s.Rules[1],
+	}
+	options, err := Compile(s)
+	if err != nil {
+		t.Fatalf("Compile failed: %v", err)
+	}
+	raw, err := corejson.Marshal(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	dnsRules := parsed["dns"].(map[string]any)["rules"].([]any)
+	foundProcDirect := false
+	for _, item := range dnsRules {
+		m := item.(map[string]any)
+		if _, hasProc := m["process_path_regex"]; hasProc && m["server"] == "__dns_direct" {
+			foundProcDirect = true
+		}
+	}
+	if !foundProcDirect {
+		t.Fatalf("expected direct process DNS rule before fakeip, got %v", dnsRules)
+	}
+	routeRules := parsed["route"].(map[string]any)["rules"].([]any)
+	sniff := routeRules[0].(map[string]any)
+	if sniff["action"] != "sniff" || sniff["timeout"] != "100ms" {
+		t.Fatalf("expected sniff timeout 100ms, got %v", sniff)
+	}
+	outbounds := parsed["outbounds"].([]any)
+	foundInterrupt := false
+	for _, ob := range outbounds {
+		m := ob.(map[string]any)
+		if m["type"] == "selector" && m["interrupt_exist_connections"] == true {
+			foundInterrupt = true
+		}
+	}
+	if !foundInterrupt {
+		t.Fatalf("expected selector interrupt_exist_connections=true, got %v", outbounds)
+	}
+	ctx := service.ExtendContext(include.Context(context.Background()))
+	instance, err := box.New(box.Options{Context: ctx, Options: options})
+	if err != nil {
+		t.Fatalf("sing-box rejected compiled config: %v", err)
 	}
 	_ = instance.Close()
 }

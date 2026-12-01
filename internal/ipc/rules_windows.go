@@ -8,10 +8,9 @@ import (
 )
 
 func (p *Process) TestRule(ctx context.Context, input telemetry.RuleTestRequest) (telemetry.RuleTestResult, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := p.connect(ctx); err != nil {
+	client, err := p.ensureClient(ctx)
+	if err != nil {
 		return telemetry.RuleTestResult{}, err
 	}
-	return p.client.TestRule(ctx, input)
+	return client.TestRule(ctx, input)
 }

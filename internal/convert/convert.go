@@ -21,7 +21,7 @@ import (
 )
 
 // MaxBytes bounds pasted text and downloaded subscription bodies.
-const MaxBytes = 1 << 20
+const MaxBytes = 10 << 20
 
 const maxLabelBytes = 256
 
@@ -42,7 +42,7 @@ type Result struct {
 // ParseText accepts one link per line, or the same list wrapped in base64.
 func ParseText(text string) (Result, error) {
 	if len(text) > MaxBytes {
-		return Result{}, errors.New("内容过大：不能超过 1 MiB")
+		return Result{}, errors.New("内容过大：不能超过 10 MiB")
 	}
 	if structuredDocument(text) {
 		return parseDocument(text)

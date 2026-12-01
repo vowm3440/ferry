@@ -26,6 +26,7 @@ func (n *Nodes) SaveGroup(ctx context.Context, group Group) (Group, error) {
 	if len(next.Config.Groups) > spec.MaxGroups {
 		return Group{}, errors.New("分组数量超过限制")
 	}
+	syncDynamicGroups(&next)
 	if err := next.Config.Validate(); err != nil {
 		return Group{}, err
 	}
@@ -35,15 +36,26 @@ func (n *Nodes) SaveGroup(ctx context.Context, group Group) (Group, error) {
 	if err := n.session.reconfigure(ctx, next); err != nil {
 		return Group{}, err
 	}
-	interval, _ := time.ParseDuration(specGrp.Interval)
+	return specGroupToView(findSpecGroup(next.Config.Groups, specGrp.ID)), nil
+}
+
+func findSpecGroup(groups []spec.Group, id string) spec.Group {
+	for _, g := range groups {
+		if g.ID == id {
+			return g
+		}
+	}
+	return spec.Group{}
+}
+
+func specGroupToView(g spec.Group) Group {
+	interval, _ := time.ParseDuration(g.Interval)
 	return Group{
-		ID:          specGrp.ID,
-		Name:        specGrp.Name,
-		Type:        specGrp.Type,
-		Members:     slices.Clone(specGrp.Members),
-		TestURL:     specGrp.TestURL,
-		IntervalMin: int(interval.Minutes()),
-	}, nil
+		ID: g.ID, Name: g.Name, Type: g.Type, Members: slices.Clone(g.Members),
+		TestURL: g.TestURL, IntervalMin: int(interval.Minutes()), Tolerance: g.Tolerance,
+		InterruptExist: g.InterruptExist, MatchRegex: g.MatchRegex, ExcludeRegex: g.ExcludeRegex,
+		SourceSubIDs: slices.Clone(g.SourceSubIDs),
+	}
 }
 
 func (n *Nodes) RemoveGroup(ctx context.Context, id string) error {
@@ -75,41 +87,62 @@ func toSpecGroup(group Group) (spec.Group, error) {
 	if name == "" || len(name) > 256 || strings.ContainsFunc(name, unicode.IsControl) {
 		return spec.Group{}, errors.New("分组名称无效")
 	}
-	if group.Type != "select" && group.Type != "urltest" {
-		return spec.Group{}, errors.New("分组类型仅支持手动选择或自动测速")
+	if group.Type != "select" && group.Type != "urltest" && group.Type != "fallback" {
+		return spec.Group{}, errors.New("分组类型仅支持手动选择、自动测速或故障转移")
 	}
-	if len(group.Members) == 0 {
+	matchRe := strings.TrimSpace(group.MatchRegex)
+	excRe := strings.TrimSpace(group.ExcludeRegex)
+	dynamic := matchRe != "" || excRe != "" || len(group.SourceSubIDs) > 0
+	if !dynamic && len(group.Members) == 0 {
 		return spec.Group{}, errors.New("请至少选择一个节点或子分组")
 	}
-	id := strings.TrimSpace(group.ID)
-	if id == "" {
-		var raw [8]byte
-		if _, err := rand.Read(raw[:]); err != nil {
-			return spec.Group{}, errors.New("无法生成分组标识")
-		}
-		id = "g-" + hex.EncodeToString(raw[:])
+	id, err := resolveGroupID(group.ID)
+	if err != nil {
+		return spec.Group{}, err
 	}
-	interval := ""
-	testURL := ""
-	if group.Type == "urltest" {
-		mins := group.IntervalMin
-		if mins <= 0 {
-			mins = 5
-		}
-		if mins < 1 || mins > 1440 {
-			return spec.Group{}, errors.New("测速间隔必须在 1 分钟到 24 小时之间")
-		}
-		interval = strconv.Itoa(mins) + "m"
-		testURL = strings.TrimSpace(group.TestURL)
+	testURL, interval, tol, err := groupProbeSettings(group)
+	if err != nil {
+		return spec.Group{}, err
+	}
+	members := slices.Clone(group.Members)
+	if len(members) == 0 {
+		members = []string{"__direct"}
 	}
 	return spec.Group{
-		ID:       id,
-		Name:     name,
-		Type:     group.Type,
-		Members:  slices.Clone(group.Members),
-		TestURL:  testURL,
-		Interval: interval,
+		ID: id, Name: name, Type: group.Type, Members: members, TestURL: testURL,
+		Interval: interval, Tolerance: tol, InterruptExist: group.InterruptExist,
+		MatchRegex: matchRe, ExcludeRegex: excRe, SourceSubIDs: slices.Clone(group.SourceSubIDs),
 	}, nil
+}
+
+func resolveGroupID(raw string) (string, error) {
+	id := strings.TrimSpace(raw)
+	if id != "" {
+		return id, nil
+	}
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", errors.New("无法生成分组标识")
+	}
+	return "g-" + hex.EncodeToString(buf[:]), nil
+}
+
+func groupProbeSettings(group Group) (string, string, uint16, error) {
+	if group.Type != "urltest" && group.Type != "fallback" {
+		return "", "", 0, nil
+	}
+	mins := group.IntervalMin
+	if mins <= 0 {
+		mins = 5
+	}
+	if mins < 1 || mins > 1440 {
+		return "", "", 0, errors.New("测速间隔必须在 1 分钟到 24 小时之间")
+	}
+	tol := group.Tolerance
+	if group.Type == "fallback" && tol == 0 {
+		tol = 5000
+	}
+	return strings.TrimSpace(group.TestURL), strconv.Itoa(mins) + "m", tol, nil
 }
 
 func upsertSpecGroup(groups []spec.Group, target spec.Group) []spec.Group {

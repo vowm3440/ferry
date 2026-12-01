@@ -10,13 +10,23 @@ import (
 )
 
 func (s *Subs) AddFromURL(ctx context.Context, name, raw string, autoUpdate bool) (Subscription, error) {
+	return s.AddFromURLWithUA(ctx, name, raw, autoUpdate, "")
+}
+
+func (s *Subs) AddFromURLWithUA(ctx context.Context, name, raw string, autoUpdate bool, customUA string) (Subscription, error) {
 	if _, err := subscriptionURL(raw); err != nil {
 		return Subscription{}, err
+	}
+	customUA = strings.TrimSpace(customUA)
+	if len(customUA) > 256 || strings.ContainsAny(customUA, "\r\n\x00") {
+		return Subscription{}, errors.New("订阅 User-Agent 无效")
 	}
 	s.session.mu.Lock()
 	settings := s.session.settings
 	s.session.mu.Unlock()
-	body, headers, err := fetchSubscription(ctx, raw, settings.SubscriptionUA)
+	ua := effectiveSubUA(customUA, settings.SubscriptionUA)
+	proxyURL := s.session.runningProxyURL(ctx)
+	body, headers, err := fetchSubscriptionWithOptions(ctx, raw, ua, proxyURL, settings.GitHubMirror)
 	if err != nil {
 		return Subscription{}, err
 	}
@@ -31,9 +41,9 @@ func (s *Subs) AddFromURL(ctx context.Context, name, raw string, autoUpdate bool
 	if err != nil {
 		return Subscription{}, err
 	}
-	view := subscriptionMetadata(headers, raw, settings.SubscriptionUA, autoUpdate, settings.SubscriptionUpdateHours)
+	view := subscriptionMetadata(headers, raw, ua, autoUpdate, settings.SubscriptionUpdateHours)
 	applyDetectedUsage(&view, string(body), parsed.Nodes)
-	return s.add(ctx, name, parsed, strings.TrimSpace(raw), view)
+	return s.add(ctx, name, parsed, strings.TrimSpace(raw), customUA, view)
 }
 
 func (s *Subs) Rename(_ context.Context, id, name string) error {

@@ -1,0 +1,197 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"ferry/internal/ipc"
+	"ferry/internal/spec"
+	"ferry/internal/telemetry"
+)
+
+type PruneResult struct {
+	Removed int `json:"removed"`
+	Skipped int `json:"skipped"`
+}
+
+// LatencyTestWithMode supports "http" (Clash API 204 probe through running core)
+// and "tcp" (direct concurrent TCP handshake RTT, usable even while core is stopped).
+func (c *Core) LatencyTestWithMode(ctx context.Context, ids []string, mode string) (map[string]int, error) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" || mode == "http" {
+		return c.LatencyTest(ctx, ids)
+	}
+	if mode != "tcp" {
+		return nil, errors.New("测速模式仅支持 http 或 tcp")
+	}
+	targets, err := c.resolveTCPTargets(ids)
+	if err != nil {
+		return nil, err
+	}
+	c.session.markTesting(ids)
+	result := probeTCPTargets(ctx, ids, targets)
+	c.session.markLatency(ids, result)
+	if ctx.Err() != nil {
+		return result, errors.New("测速已取消")
+	}
+	return result, nil
+}
+
+func (c *Core) resolveTCPTargets(ids []string) (map[string]string, error) {
+	if len(ids) == 0 || len(ids) > 1024 {
+		return nil, errors.New("请选择需要测速的节点")
+	}
+	c.session.mu.Lock()
+	defer c.session.mu.Unlock()
+	byID := make(map[string]spec.Node, len(c.session.config.Nodes))
+	for _, n := range c.session.config.Nodes {
+		byID[n.ID] = n
+	}
+	targets := make(map[string]string, len(ids))
+	for _, id := range ids {
+		node, ok := byID[id]
+		if !ok {
+			return nil, errors.New("测速节点不存在")
+		}
+		var ep struct {
+			Server string `json:"server"`
+			Port   uint16 `json:"server_port"`
+		}
+		if json.Unmarshal(node.Outbound, &ep) == nil && ep.Server != "" && ep.Port > 0 {
+			targets[id] = net.JoinHostPort(ep.Server, strconv.Itoa(int(ep.Port)))
+		}
+	}
+	return targets, nil
+}
+
+func probeTCPTargets(ctx context.Context, ids []string, targets map[string]string) map[string]int {
+	result := make(map[string]int, len(ids))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 16)
+	dialer := &net.Dialer{Timeout: 3 * time.Second}
+	for _, id := range ids {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return result
+		}
+		wg.Add(1)
+		go func(nodeID string) {
+			defer wg.Done()
+			defer func() { <-slots }()
+			delay := measureTCPDial(ctx, dialer, targets[nodeID])
+			mu.Lock()
+			result[nodeID] = delay
+			mu.Unlock()
+		}(id)
+	}
+	wg.Wait()
+	return result
+}
+
+func measureTCPDial(ctx context.Context, dialer *net.Dialer, addr string) int {
+	if addr == "" {
+		return -1
+	}
+	started := time.Now()
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return -1
+	}
+	_ = conn.Close()
+	return max(1, int(time.Since(started).Milliseconds()))
+}
+
+// PruneTimedOut removes nodes whose latest latency status is "timeout",
+// skipping any node still referenced by rules, extra inbounds, or detour chains.
+func (n *Nodes) PruneTimedOut(ctx context.Context) (PruneResult, error) {
+	timedOut := n.timedOutNodeIDs()
+	if len(timedOut) == 0 {
+		return PruneResult{}, nil
+	}
+	n.session.mu.Lock()
+	defer n.session.mu.Unlock()
+	next := n.session.snapshot()
+	protected := protectedNodeRefs(next.Config)
+	removed, skipped := 0, 0
+	for _, id := range timedOut {
+		if protected[id] || !slices.ContainsFunc(next.Config.Nodes, func(node spec.Node) bool { return node.ID == id }) {
+			if protected[id] {
+				skipped++
+			}
+			continue
+		}
+		next.Config.Nodes = slices.DeleteFunc(slices.Clone(next.Config.Nodes), func(node spec.Node) bool { return node.ID == id })
+		detachNodeReferences(&next, id)
+		removed++
+	}
+	if removed == 0 {
+		return PruneResult{Removed: 0, Skipped: skipped}, nil
+	}
+	syncDynamicGroups(&next)
+	if err := next.Config.Validate(); err != nil {
+		return PruneResult{}, err
+	}
+	next.Selected = filterValidSelections(next.Config, next.Selected)
+	if err := n.session.reconfigure(ctx, next); err != nil {
+		return PruneResult{}, err
+	}
+	return PruneResult{Removed: removed, Skipped: skipped}, nil
+}
+
+func (n *Nodes) timedOutNodeIDs() []string {
+	n.session.inspection.mu.Lock()
+	defer n.session.inspection.mu.Unlock()
+	var out []string
+	for id, val := range n.session.inspection.latencies {
+		if val.Status == "timeout" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func protectedNodeRefs(cfg spec.RunSpec) map[string]bool {
+	protected := map[string]bool{}
+	for _, node := range cfg.Nodes {
+		if d, _ := node.EffectiveDetour(); d != "" {
+			protected[d] = true
+		}
+	}
+	for _, r := range cfg.Rules {
+		if r.TargetID != "" && r.TargetID != "proxy" {
+			protected[r.TargetID] = true
+		}
+	}
+	for _, b := range cfg.Inbound.ExtraInbounds {
+		if b.Target != "" && b.Target != "direct" && b.Target != "block" && b.Target != "proxy" {
+			protected[b.Target] = true
+		}
+	}
+	return protected
+}
+
+// InspectExit probes a node's real egress IP, country, ASN, and ISP via the core.
+func (n *Nodes) InspectExit(ctx context.Context, nodeID string) (telemetry.ExitInfo, error) {
+	nodeID = strings.TrimSpace(nodeID)
+	n.session.mu.Lock()
+	exists := slices.ContainsFunc(n.session.config.Nodes, func(node spec.Node) bool { return node.ID == nodeID })
+	inspector, ok := n.session.remote.(ipc.ExitInspector)
+	n.session.mu.Unlock()
+	if !exists {
+		return telemetry.ExitInfo{}, errors.New("节点不存在")
+	}
+	if !ok {
+		return telemetry.ExitInfo{}, errors.New("当前内核不支持出口体检")
+	}
+	return inspector.InspectExit(ctx, nodeID)
+}

@@ -13,8 +13,25 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/windows"
+)
+
+type lockedFileKey struct {
+	volumeSerial uint32
+	fileIndexHi  uint32
+	fileIndexLo  uint32
+	fileSizeHi   uint32
+	fileSizeLo   uint32
+	writeHi      uint32
+	writeLo      uint32
+	finalPath    string
+}
+
+var (
+	lockedHashMu    sync.RWMutex
+	lockedHashCache = map[lockedFileKey]string{}
 )
 
 var hex64Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -61,17 +78,70 @@ func HashFileLocked(path string) (digest, finalPath string, release func() error
 		return "", "", nil, errors.New("无法锁定读取目标程序")
 	}
 	file := os.NewFile(uintptr(handle), clean)
-	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(file, 256<<20)); err != nil {
-		_ = file.Close()
-		return "", "", nil, errors.New("无法计算程序完整性摘要")
-	}
 	resolved, err := finalHandlePath(handle)
 	if err != nil {
 		_ = file.Close()
 		return "", "", nil, errors.New("无法解析目标程序真实路径")
 	}
-	return hex.EncodeToString(h.Sum(nil)), resolved, file.Close, nil
+	if key, ok := lockedFileIdentity(handle, resolved); ok {
+		if cached, hit := lookupLockedHash(key); hit {
+			return cached, resolved, file.Close, nil
+		}
+		sum, hashErr := hashLockedReader(file)
+		if hashErr != nil {
+			_ = file.Close()
+			return "", "", nil, hashErr
+		}
+		storeLockedHash(key, sum)
+		return sum, resolved, file.Close, nil
+	}
+	sum, hashErr := hashLockedReader(file)
+	if hashErr != nil {
+		_ = file.Close()
+		return "", "", nil, hashErr
+	}
+	return sum, resolved, file.Close, nil
+}
+
+func lockedFileIdentity(handle windows.Handle, finalPath string) (lockedFileKey, bool) {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return lockedFileKey{}, false
+	}
+	return lockedFileKey{
+		volumeSerial: info.VolumeSerialNumber,
+		fileIndexHi:  info.FileIndexHigh,
+		fileIndexLo:  info.FileIndexLow,
+		fileSizeHi:   info.FileSizeHigh,
+		fileSizeLo:   info.FileSizeLow,
+		writeHi:      info.LastWriteTime.HighDateTime,
+		writeLo:      info.LastWriteTime.LowDateTime,
+		finalPath:    strings.ToLower(finalPath),
+	}, true
+}
+
+func lookupLockedHash(key lockedFileKey) (string, bool) {
+	lockedHashMu.RLock()
+	defer lockedHashMu.RUnlock()
+	sum, ok := lockedHashCache[key]
+	return sum, ok
+}
+
+func storeLockedHash(key lockedFileKey, sum string) {
+	lockedHashMu.Lock()
+	defer lockedHashMu.Unlock()
+	if len(lockedHashCache) >= 32 {
+		lockedHashCache = map[lockedFileKey]string{}
+	}
+	lockedHashCache[key] = sum
+}
+
+func hashLockedReader(file *os.File) (string, error) {
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(file, 256<<20)); err != nil {
+		return "", errors.New("无法计算程序完整性摘要")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func finalHandlePath(handle windows.Handle) (string, error) {

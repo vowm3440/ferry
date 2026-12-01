@@ -132,56 +132,65 @@ func (p *Process) Close() error {
 	}
 }
 
-func (p *Process) Status(ctx context.Context) (State, error) {
+func (p *Process) currentClient() *Client {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.client == nil {
-		return State{Status: "stopped", Mode: "rule"}, nil
-	}
-	return p.client.Status(ctx)
+	return p.client
 }
 
-func (p *Process) Snapshot(ctx context.Context) (Traffic, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.client == nil {
-		return Traffic{UpHistory: make([]int64, 60), DownHistory: make([]int64, 60)}, nil
-	}
-	return p.client.Snapshot(ctx)
-}
-
-func (p *Process) Start(ctx context.Context, config json.RawMessage) error {
+func (p *Process) ensureClient(ctx context.Context) (*Client, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.connect(ctx); err != nil {
+		return nil, err
+	}
+	return p.client, nil
+}
+
+func (p *Process) Status(ctx context.Context) (State, error) {
+	client := p.currentClient()
+	if client == nil {
+		return State{Status: "stopped", Mode: "rule"}, nil
+	}
+	return client.Status(ctx)
+}
+
+func (p *Process) Snapshot(ctx context.Context) (Traffic, error) {
+	client := p.currentClient()
+	if client == nil {
+		return Traffic{UpHistory: make([]int64, 60), DownHistory: make([]int64, 60)}, nil
+	}
+	return client.Snapshot(ctx)
+}
+
+func (p *Process) Start(ctx context.Context, config json.RawMessage) error {
+	client, err := p.ensureClient(ctx)
+	if err != nil {
 		return err
 	}
-	return p.client.Start(ctx, config)
+	return client.Start(ctx, config)
 }
 
 func (p *Process) Stop(ctx context.Context) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.client == nil {
+	client := p.currentClient()
+	if client == nil {
 		return nil
 	}
-	return p.client.Stop(ctx)
+	return client.Stop(ctx)
 }
 
 func (p *Process) SetMode(ctx context.Context, mode string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.client == nil {
+	client := p.currentClient()
+	if client == nil {
 		return errors.New("内核尚未启动")
 	}
-	return p.client.SetMode(ctx, mode)
+	return client.SetMode(ctx, mode)
 }
 
 func (p *Process) SelectNode(ctx context.Context, group, node string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.client == nil {
+	client := p.currentClient()
+	if client == nil {
 		return errors.New("内核尚未启动")
 	}
-	return p.client.SelectNode(ctx, group, node)
+	return client.SelectNode(ctx, group, node)
 }

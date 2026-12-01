@@ -8,6 +8,7 @@
     type PortBinding,
     type SettingsValue,
   } from '../../lib/api';
+  import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
@@ -31,6 +32,7 @@
   let { value, portText, portInvalid, disabled, onChange, onPortText }: Props = $props();
 
   let probing = $state(false);
+  let extraDialogOpen = $state(false);
   let newName = $state('');
   let newPort = $state('7891');
   let newTarget = $state('direct');
@@ -198,9 +200,20 @@
   <SettingRow
     title={tr('多入站端口绑定', 'Extra Mixed Inbounds')}
     desc={tr('为不同本地端口绑定固定出口节点或策略组（端口 1024–65535，最多 16 条）', 'Bind additional local mixed ports to dedicated exit nodes or groups (1024–65535, max 16)')}
-    error={bindError}
-    wide
   >
+    <div class="port-row">
+      <span class="chip num">
+        {bindings.length > 0
+          ? tr(`已配置 ${bindings.length} 条`, `${bindings.length} configured`)
+          : tr('未配置', 'None')}
+      </span>
+      <button type="button" class="btn sm" onclick={() => (extraDialogOpen = true)}>
+        {tr('管理端口…', 'Manage…')}
+      </button>
+    </div>
+  </SettingRow>
+
+  <Dialog open={extraDialogOpen} title={tr('管理多入站端口绑定', 'Manage Extra Mixed Inbounds')} width={620} onclose={() => (extraDialogOpen = false)}>
     <div class="extra-box">
       <div class="extra-form">
         <label class="input name-in">
@@ -246,10 +259,13 @@
           <input type="checkbox" {disabled} bind:checked={newAllowLan} />
           <span>{tr('局域网', 'LAN')}</span>
         </label>
-        <button type="button" class="btn sm" {disabled} onclick={addBinding}>
+        <button type="button" class="btn sm primary" {disabled} onclick={addBinding}>
           <Icon name="plus" />{tr('添加', 'Add')}
         </button>
       </div>
+      {#if bindError !== ''}
+        <div class="inline-error" role="alert"><Icon name="alert" /><span>{bindError}</span></div>
+      {/if}
 
       {#if bindings.length > 0}
         <ul class="bind-list">
@@ -294,7 +310,10 @@
         </ul>
       {/if}
     </div>
-  </SettingRow>
+    {#snippet footer()}
+      <button type="button" class="btn primary" onclick={() => (extraDialogOpen = false)}>{tr('完成', 'Done')}</button>
+    {/snippet}
+  </Dialog>
 {/if}
 
 <style>

@@ -24,7 +24,7 @@ func TestSubscriptionGzipLimitAndRedirectDoNotExposeReferer(t *testing.T) {
 		case "/gzip":
 			w.Header().Set("Content-Encoding", "gzip")
 			writer := gzip.NewWriter(w)
-			fmt.Fprint(writer, strings.Repeat("x", 2<<20))
+			fmt.Fprint(writer, strings.Repeat("x", 11<<20))
 			writer.Close()
 		}
 	}))

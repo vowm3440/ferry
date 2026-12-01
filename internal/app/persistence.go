@@ -23,6 +23,7 @@ type savedSubscription struct {
 	GroupIDs []string     `json:"groupIds,omitempty"`
 	URL      string       `json:"url,omitempty"`
 	CustomUA string       `json:"customUa,omitempty"`
+	Filter   SubFilter    `json:"filter,omitempty"`
 }
 
 type savedSession struct {
@@ -61,13 +62,15 @@ func (s *Session) snapshot() savedSession {
 	state.Config.RuleSets = slices.Clone(s.config.RuleSets)
 	state.Config.DNS.Servers = cloneDNSServers(s.config.DNS.Servers)
 	state.Config.DNS.Rules = cloneDNSRules(s.config.DNS.Rules)
+	state.Config.DNS.Hosts = cloneDNSHosts(s.config.DNS.Hosts)
 	state.Settings.ExtraInbounds = cloneExtraInbounds(s.settings.ExtraInbounds)
 	state.Settings.Scenes = cloneScenes(s.settings.Scenes)
 	state.Settings.Tun.Excludes = slices.Clone(s.settings.Tun.Excludes)
 	state.Settings.DNS.Servers = cloneDNSServers(s.settings.DNS.Servers)
 	state.Settings.DNS.Rules = cloneDNSRules(s.settings.DNS.Rules)
+	state.Settings.DNS.Hosts = cloneDNSHosts(s.settings.DNS.Hosts)
 	for _, sub := range s.subs {
-		state.Subs = append(state.Subs, savedSubscription{View: sub.view, NodeIDs: slices.Clone(sub.nodeIDs), GroupIDs: slices.Clone(sub.groupIDs), URL: sub.url, CustomUA: sub.customUA})
+		state.Subs = append(state.Subs, savedSubscription{View: sub.view, NodeIDs: slices.Clone(sub.nodeIDs), GroupIDs: slices.Clone(sub.groupIDs), URL: sub.url, CustomUA: sub.customUA, Filter: sub.filter})
 	}
 	return state
 }
@@ -98,7 +101,9 @@ func (s *Session) apply(state savedSession) {
 	}
 	s.subs = make([]subscription, 0, len(state.Subs))
 	for _, sub := range state.Subs {
-		s.subs = append(s.subs, subscription{view: sub.View, nodeIDs: sub.NodeIDs, groupIDs: sub.GroupIDs, url: sub.URL, customUA: sub.CustomUA})
+		view := sub.View
+		view.Filter = sub.Filter
+		s.subs = append(s.subs, subscription{view: view, nodeIDs: sub.NodeIDs, groupIDs: sub.GroupIDs, url: sub.URL, customUA: sub.CustomUA, filter: sub.Filter})
 	}
 }
 
@@ -136,7 +141,7 @@ func validSavedSubscriptions(state savedSession) bool {
 		if sub.View.ID == "" || ids[sub.View.ID] || sub.View.NodeCount != len(sub.NodeIDs) || sub.View.GroupCount != len(sub.GroupIDs) {
 			return false
 		}
-		if len(sub.CustomUA) > 256 || strings.ContainsAny(sub.CustomUA, "\r\n\x00") {
+		if len(sub.CustomUA) > 256 || strings.ContainsAny(sub.CustomUA, "\r\n\x00") || validateSubFilter(sub.Filter) != nil {
 			return false
 		}
 		if sub.URL != "" {

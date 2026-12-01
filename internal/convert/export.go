@@ -130,6 +130,8 @@ func exportDocumentGroups(groups []spec.Group, format string, names map[string]s
 			kind := group.Type
 			if kind == "select" {
 				kind = "selector"
+			} else if kind == "fallback" {
+				kind = "urltest"
 			}
 			value["tag"], value["type"], value["outbounds"] = names[group.ID], kind, members
 		}

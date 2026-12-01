@@ -80,15 +80,18 @@ func (c *windowController) handleClosing(target managedWindow) bool {
 	if c.quitting.Load() {
 		return false
 	}
-	c.hidden.Store(true)
-	if c.lightweight.Load() {
-		c.mu.Lock()
-		if c.current == target {
-			c.current = nil
-		}
+	c.mu.Lock()
+	if c.current != target {
 		c.mu.Unlock()
 		return false
 	}
+	c.hidden.Store(true)
+	if c.lightweight.Load() {
+		c.current = nil
+		c.mu.Unlock()
+		return false
+	}
+	c.mu.Unlock()
 	target.HideWin()
 	return true
 }

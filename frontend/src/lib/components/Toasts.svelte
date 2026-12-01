@@ -13,7 +13,14 @@
 
 <div class="toasts" role="region" aria-label={tr('通知', 'Notifications')}>
   {#each toasts.items as toast (toast.id)}
-    <div class="toast {toast.kind}" role={toast.kind === 'error' ? 'alert' : 'status'}>
+    <div
+      class="toast {toast.kind}"
+      role={toast.kind === 'error' ? 'alert' : 'status'}
+      onpointerenter={() => toasts.pause(toast.id)}
+      onpointerleave={() => toasts.resume(toast.id)}
+      onfocusin={() => toasts.pause(toast.id)}
+      onfocusout={() => toasts.resume(toast.id)}
+    >
       <span class="ic"><Icon name={ICONS[toast.kind]} /></span>
       <span class="msg selectable">{toast.message}</span>
       <button type="button" class="icon-btn" aria-label={tr('关闭通知', 'Dismiss notification')} onclick={() => toasts.dismiss(toast.id)}>
@@ -27,15 +34,16 @@
   .toasts {
     position: fixed;
     right: 18px;
-    /* 页面有贴底的操作栏时（见 lib/bottom-inset.ts）上移，避免盖住栏里的按钮。 */
-    bottom: max(18px, var(--bottom-inset, 0px));
+    bottom: 18px;
+    /* 页面有贴底的操作栏时（见 lib/bottom-inset.ts）通过 GPU transform 上移，避免触发 layout 重排。 */
+    transform: translateY(calc(-1 * max(0px, var(--bottom-inset, 0px) - 18px)));
     z-index: 50;
     display: flex;
     flex-direction: column;
     gap: 8px;
     width: min(380px, calc(100vw - 36px));
     pointer-events: none;
-    transition: bottom var(--dur) var(--ease);
+    transition: transform var(--dur) var(--ease);
   }
 
   .toast {

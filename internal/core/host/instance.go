@@ -13,6 +13,8 @@ import (
 	"github.com/sagernet/sing/service"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -34,13 +36,13 @@ type instance struct {
 	started      time.Time
 }
 
-func newInstance(options option.Options, s spec.RunSpec, logs *logBuffer) (*instance, error) {
+func newInstance(options option.Options, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, error) {
 	inst, err := startWithControllerRetry(maxControllerStartAttempts, func() (*instance, string, error) {
-		return startInstanceOnce(options, s, logs)
+		return startInstanceOnce(options, s, logs, cachePath)
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "bind") || errors.Is(err, syscall.EADDRINUSE) {
-			return nil, errors.New("内核启动失败，请检查代理端口是否被占用及节点参数")
+			return nil, userError("内核启动失败，请检查代理端口是否被占用及节点参数")
 		}
 		return nil, err
 	}
@@ -80,21 +82,24 @@ func isControllerBindError(err error, addr string) bool {
 		strings.Contains(lower, "bind:")
 }
 
-func startInstanceOnce(options option.Options, s spec.RunSpec, logs *logBuffer) (*instance, string, error) {
+func startInstanceOnce(options option.Options, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, string, error) {
 	address, secret, err := controllerCredentials()
 	if err != nil {
 		return nil, "", err
 	}
-	options.Experimental = &option.ExperimentalOptions{ClashAPI: &option.ClashAPIOptions{
-		ExternalController: address, Secret: secret, DefaultMode: s.Mode,
-		AccessControlAllowOrigin: []string{"http://ferry.invalid"},
-	}}
+	options.Experimental = &option.ExperimentalOptions{
+		ClashAPI: &option.ClashAPIOptions{
+			ExternalController: address, Secret: secret, DefaultMode: s.Mode,
+			AccessControlAllowOrigin: []string{"http://ferry.invalid"},
+		},
+		CacheFile: buildCacheFileOptions(cachePath),
+	}
 	ctx, cancel := context.WithCancel(service.ExtendContext(include.Context(context.Background())))
 	logs.configure(s)
 	core, err := box.New(box.Options{Context: ctx, Options: options})
 	if err != nil {
 		cancel()
-		return nil, address, errors.New("内核配置初始化失败，请检查节点参数")
+		return nil, address, userError("内核配置初始化失败，请检查节点参数")
 	}
 	// Passing PlatformLogWriter to box.New implicitly enables sing-box's
 	// cache.db. Attach after construction to preserve Ferry's own state source.
@@ -108,13 +113,34 @@ func startInstanceOnce(options option.Options, s spec.RunSpec, logs *logBuffer) 
 		if isControllerBindError(err, address) {
 			return nil, address, err
 		}
-		return nil, address, errors.New("内核启动失败，请检查代理端口是否被占用及节点参数")
+		return nil, address, userError("内核启动失败，请检查代理端口是否被占用及节点参数")
 	}
-	return &instance{box: core, cancel: cancel, address: address, secret: secret,
+	inst := &instance{box: core, cancel: cancel, address: address, secret: secret,
 		client: &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}},
 		groups: selectionGroups(s), nodes: nodeSet(s), ruleLookup: buildRuleLookup(core, s),
 		proxyTraffic: proxyTraffic, started: time.Now(),
-	}, address, nil
+	}
+	if cachePath != "" && s.Mode != "" {
+		syncCtx, syncCancel := context.WithTimeout(ctx, 2*time.Second)
+		_ = inst.request(syncCtx, http.MethodPatch, "/configs", map[string]string{"mode": s.Mode}, nil)
+		syncCancel()
+	}
+	return inst, address, nil
+}
+
+func buildCacheFileOptions(cachePath string) *option.CacheFileOptions {
+	if cachePath == "" || !filepath.IsAbs(cachePath) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o700); err != nil {
+		return nil
+	}
+	return &option.CacheFileOptions{
+		Enabled:     true,
+		Path:        cachePath,
+		StoreFakeIP: true,
+		StoreRDRC:   true,
+	}
 }
 
 func buildRuleLookup(core *box.Box, s spec.RunSpec) map[string]compile.RuleMeta {

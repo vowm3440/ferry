@@ -27,23 +27,18 @@ func (r *Rules) DefaultLazyPreset(context.Context) routing.LazyPresetOptions {
 // referenced rule-sets are downloaded first so core restart succeeds cleanly.
 func (r *Rules) ApplyLazyPreset(ctx context.Context, opts routing.LazyPresetOptions) (ApplyPresetResult, error) {
 	r.session.mu.Lock()
-	next := r.session.snapshot()
+	baseConfig := r.session.snapshot().Config
 	r.session.mu.Unlock()
-	built, err := routing.BuildLazyPreset(next.Config, opts)
+	preview, err := routing.BuildLazyPreset(baseConfig, opts)
 	if err != nil {
 		return ApplyPresetResult{}, err
 	}
-	next.Config = built
-	next.Settings = fromSpec(next.Settings, built)
-	next.Settings.RuleSetAutoUpdate = true
-	if next.Settings.RuleSetUpdateHours <= 0 {
-		next.Settings.RuleSetUpdateHours = 24
-	}
-	missing, err := r.preparePresetRuleSets(ctx, built)
+	missing, err := r.preparePresetRuleSets(ctx, preview)
 	if err != nil {
 		return ApplyPresetResult{}, err
 	}
-	if err := r.commitPreset(ctx, next); err != nil {
+	built, err := r.commitPreset(ctx, opts)
+	if err != nil {
 		return ApplyPresetResult{}, err
 	}
 	return ApplyPresetResult{
@@ -92,9 +87,19 @@ func (r *Rules) preparePresetRuleSets(ctx context.Context, config spec.RunSpec) 
 	return missing, nil
 }
 
-func (r *Rules) commitPreset(ctx context.Context, next savedSession) error {
+func (r *Rules) commitPreset(ctx context.Context, opts routing.LazyPresetOptions) (spec.RunSpec, error) {
 	r.session.mu.Lock()
-	err := validateImportedConfig(next.Config)
+	next := r.session.snapshot()
+	built, err := routing.BuildLazyPreset(next.Config, opts)
+	if err == nil {
+		next.Config = built
+		next.Settings = fromSpec(next.Settings, built)
+		next.Settings.RuleSetAutoUpdate = true
+		if next.Settings.RuleSetUpdateHours <= 0 {
+			next.Settings.RuleSetUpdateHours = 24
+		}
+		err = validateImportedConfig(next.Config)
+	}
 	if err == nil {
 		err = r.session.reconfigure(ctx, next)
 	}
@@ -102,9 +107,9 @@ func (r *Rules) commitPreset(ctx context.Context, next savedSession) error {
 	sets := slices.Clone(next.Config.RuleSets)
 	r.session.mu.Unlock()
 	if err != nil {
-		return err
+		return spec.RunSpec{}, err
 	}
 	_ = r.session.RuleSets().syncCustomToCore(ctx, sets)
 	r.session.emit("rules:applied", map[string]uint64{"version": version})
-	return nil
+	return built, nil
 }

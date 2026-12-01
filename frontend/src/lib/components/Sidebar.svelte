@@ -4,9 +4,16 @@
   import { tr } from '../i18n/index.svelte';
   import { connection } from '../stores/connection.svelte';
   import { core } from '../stores/core.svelte';
-  import { nav, pageTitle, PAGES } from '../stores/nav.svelte';
+  import { nav, pageTitle, PAGES, type PageId } from '../stores/nav.svelte';
+  import { nodes } from '../stores/nodes.svelte';
   import { theme } from '../stores/theme.svelte';
   import Icon from './Icon.svelte';
+
+  function badgeOf(pageId: PageId): number {
+    if (pageId === 'nodes') return nodes.list.nodes.length;
+    if (pageId === 'conns') return core.running ? (core.traffic?.activeConns ?? 0) : 0;
+    return 0;
+  }
 
   interface ChipView {
     readonly tone: '' | 'ok' | 'warn' | 'err';
@@ -60,6 +67,9 @@
       >
         <Icon name={page.icon} />
         <span class="label">{label}</span>
+        {#if badgeOf(page.id) > 0}
+          <span class="nav-badge num">{badgeOf(page.id)}</span>
+        {/if}
       </button>
     {/each}
   </nav>
@@ -86,7 +96,7 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
-    padding: 10px 10px 12px;
+    padding: 0 10px 12px;
     background: var(--mica);
     border-right: 1px solid var(--border);
     overflow: hidden auto;
@@ -96,10 +106,10 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 36px;
+    height: var(--titlebar-h, 40px);
     flex: none;
     padding: 0 8px;
-    margin-bottom: 10px;
+    margin-bottom: 8px;
     --wails-draggable: drag;
     --wails-non-client-region: caption;
   }
@@ -177,6 +187,21 @@
     color: var(--accent-strong);
   }
 
+  .nav-badge {
+    margin-left: auto;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--muted-soft);
+    color: var(--text-3);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+
+  .nav button.active .nav-badge {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+  }
+
   .nav-sep {
     height: 1px;
     flex: none;
@@ -228,7 +253,7 @@
   /* 窄窗口：侧栏收成图标栏。文字用裁剪隐藏，读屏仍可读到。 */
   @media (max-width: 760px) {
     .sidebar {
-      padding: 10px 8px 12px;
+      padding: 0 8px 12px;
     }
 
     .brand {
@@ -238,6 +263,7 @@
 
     .brand b,
     .brand span,
+    .nav-badge,
     .mem,
     .ver {
       display: none;

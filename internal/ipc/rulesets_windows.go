@@ -9,34 +9,37 @@ import (
 )
 
 func (p *Process) RuleSetList(ctx context.Context) ([]telemetry.RuleSetInfo, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := p.connect(ctx); err != nil {
+	client, err := p.ensureClient(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return p.client.RuleSetList(ctx)
+	return client.RuleSetList(ctx)
 }
 func (p *Process) RuleSetUpdate(ctx context.Context, id string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := p.connect(ctx); err != nil {
+	client, err := p.ensureClient(ctx)
+	if err != nil {
 		return err
 	}
-	return p.client.RuleSetUpdate(ctx, id)
+	return client.RuleSetUpdate(ctx, id)
 }
 func (p *Process) RuleSetSync(ctx context.Context, sets []spec.RuleSet) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := p.connect(ctx); err != nil {
+	client, err := p.ensureClient(ctx)
+	if err != nil {
 		return err
 	}
-	return p.client.RuleSetSync(ctx, sets)
+	return client.RuleSetSync(ctx, sets)
 }
 func (p *Process) RuleSetDelete(ctx context.Context, id string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := p.connect(ctx); err != nil {
+	client, err := p.ensureClient(ctx)
+	if err != nil {
 		return err
 	}
-	return p.client.RuleSetDelete(ctx, id)
+	return client.RuleSetDelete(ctx, id)
+}
+func (p *Process) RuleSetSetMirror(ctx context.Context, prefix string) error {
+	client, err := p.ensureClient(ctx)
+	if err != nil {
+		return err
+	}
+	return client.RuleSetSetMirror(ctx, prefix)
 }

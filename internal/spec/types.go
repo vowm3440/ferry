@@ -16,6 +16,7 @@ const (
 	MaxCustomRuleSets   = 64
 	MaxDNSServers       = 32
 	MaxDNSRules         = 128
+	MaxDNSHosts         = 256
 	MaxDetourHops       = 4
 	MaxExtraInbounds    = 16
 )
@@ -43,18 +44,30 @@ type RuleSet struct {
 type Node struct {
 	ID       string          `json:"id"`
 	Tag      string          `json:"tag"`
+	Alias    string          `json:"alias,omitempty"`
 	Detour   string          `json:"detour,omitempty"`
 	Outbound json.RawMessage `json:"outbound"`
 }
 
+func (n Node) DisplayName() string {
+	if n.Alias != "" {
+		return n.Alias
+	}
+	return n.Tag
+}
+
 type Group struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Type      string   `json:"type"`
-	Members   []string `json:"members"`
-	TestURL   string   `json:"testUrl"`
-	Interval  string   `json:"interval"`
-	Tolerance uint16   `json:"tolerance,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Type           string   `json:"type"`
+	Members        []string `json:"members"`
+	TestURL        string   `json:"testUrl"`
+	Interval       string   `json:"interval"`
+	Tolerance      uint16   `json:"tolerance,omitempty"`
+	InterruptExist bool     `json:"interruptExist,omitempty"`
+	MatchRegex     string   `json:"matchRegex,omitempty"`
+	ExcludeRegex   string   `json:"excludeRegex,omitempty"`
+	SourceSubIDs   []string `json:"sourceSubIds,omitempty"`
 }
 
 type Rule struct {
@@ -93,6 +106,11 @@ type DNSRule struct {
 	Server  string   `json:"server"`
 }
 
+type HostEntry struct {
+	Domain string   `json:"domain"`
+	IPs    []string `json:"ips"`
+}
+
 type DNS struct {
 	Mode     string      `json:"mode"`
 	Remote   string      `json:"remote"`
@@ -100,6 +118,7 @@ type DNS struct {
 	Strategy string      `json:"strategy"`
 	Servers  []DNSServer `json:"servers,omitempty"`
 	Rules    []DNSRule   `json:"rules,omitempty"`
+	Hosts    []HostEntry `json:"hosts,omitempty"`
 }
 
 type PortBinding struct {

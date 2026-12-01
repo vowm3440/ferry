@@ -86,6 +86,25 @@
     </select>
   </SettingRow>
 {/if}
+<SettingRow
+  title={tr('GitHub 加速镜像前缀', 'GitHub Acceleration Mirror')}
+  desc={tr('可选：为内置规则集与 GitHub Raw 订阅配置公网 HTTPS 镜像前缀（如 https://ghfast.top/），直连与代理均失败时自动回退', 'Optional public HTTPS mirror prefix for built-in rule-sets and GitHub raw subscriptions (e.g. https://ghfast.top/)')}
+  wide
+>
+  <label class="input ua">
+    <input
+      class="mono"
+      type="url"
+      autocomplete="off"
+      spellcheck="false"
+      placeholder="https://ghfast.top/"
+      aria-label={tr('GitHub 加速镜像前缀', 'GitHub Mirror Prefix')}
+      value={value.githubMirror ?? ''}
+      {disabled}
+      oninput={(event) => onChange({ ...value, githubMirror: event.currentTarget.value })}
+    />
+  </label>
+</SettingRow>
 
 <style>
   .ua {

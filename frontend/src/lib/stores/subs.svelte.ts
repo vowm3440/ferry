@@ -10,6 +10,7 @@ import {
   messageOfError,
   parseSubsProgress,
   type Backend,
+  type SubFilter,
   type Subscription,
   type Unsubscribe,
 } from '../api';
@@ -96,9 +97,14 @@ class SubsStore {
     return this.#import((backend) => backend.subsAddFromText(name, text));
   }
 
-  /** 按地址添加订阅。地址只交给后端，之后界面只能拿到打码后的 urlMasked。 */
-  importUrl(name: string, url: string, autoUpdate: boolean): Promise<ImportOutcome> {
-    return this.#import((backend) => backend.subsAddFromURL(name, url, autoUpdate));
+  /** 按地址添加订阅（支持首次拉取即使用自定义 User-Agent）。地址只交给后端，之后界面只能拿到打码后的 urlMasked。 */
+  importUrl(name: string, url: string, autoUpdate: boolean, customUA = ''): Promise<ImportOutcome> {
+    const trimmedUA = customUA.trim();
+    return this.#import((backend) =>
+      trimmedUA !== ''
+        ? backend.subsAddFromURLWithUA(name, url, autoUpdate, trimmedUA)
+        : backend.subsAddFromURL(name, url, autoUpdate),
+    );
   }
 
   /** 导入本机文件：path 来自系统文件选择框，由后端读取。 */
@@ -134,6 +140,12 @@ class SubsStore {
 
   setUserAgent(id: string, ua: string): Promise<ActionResult> {
     return this.#save(id, (backend) => backend.subsSetUserAgent(id, ua));
+  }
+
+  async setFilter(id: string, filter: SubFilter): Promise<ActionResult> {
+    const res = await this.#save(id, (backend) => backend.subsSetFilter(id, filter));
+    if (res.ok) await nodes.refresh();
+    return res;
   }
 
   /** 立即更新一个订阅。内核运行中也可以，后端会在应用后重启内核。 */

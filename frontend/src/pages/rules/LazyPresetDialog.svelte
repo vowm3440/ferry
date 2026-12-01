@@ -108,7 +108,7 @@
   }
 </script>
 
-<Dialog open title={tr('一键懒人分流预设', 'One-Click Lazy Split-Routing Preset')} busy={applying} width={580} backdropClose={false} onclose={close}>
+<Dialog open title={tr('分流预设方案', 'Split-Routing Presets')} busy={applying} width={580} backdropClose={false} onclose={close}>
   <form id={`${uid}-form`} class="form" novalidate onsubmit={(event) => void submit(event)}>
     <div class="inline-note">
       <Icon name="zap" />

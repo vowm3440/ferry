@@ -35,10 +35,11 @@ type UpdateState struct {
 }
 
 type UpdateSource struct {
-	ManifestURL string
-	PublicKey   ed25519.PublicKey
-	Client      *http.Client
-	StageDir    string
+	ManifestURL     string
+	BetaManifestURL string
+	PublicKey       ed25519.PublicKey
+	Client          *http.Client
+	StageDir        string
 }
 
 // UpdateInstallerFunc launches a verified staged artifact and reports whether
@@ -95,9 +96,10 @@ func (s *Session) resolveUpdateSource() (UpdateSource, error) {
 		return UpdateSource{}, err
 	}
 	return UpdateSource{
-		ManifestURL: feed.ManifestURL,
-		PublicKey:   feed.PublicKey,
-		StageDir:    filepath.Join(s.configDir, "updates"),
+		ManifestURL:     feed.ManifestURL,
+		BetaManifestURL: feed.BetaManifestURL,
+		PublicKey:       feed.PublicKey,
+		StageDir:        filepath.Join(s.configDir, "updates"),
 	}, nil
 }
 
@@ -120,7 +122,7 @@ func (s *System) CheckUpdate(ctx context.Context, channel string) (UpdateInfo, e
 	}
 	manifest, err := update.VerifyManifest(raw, sig, src.PublicKey, release.Version, channel)
 	if err != nil {
-		if strings.Contains(err.Error(), "newer") {
+		if errors.Is(err, update.ErrVersionNotNewer) {
 			s.session.setUpdateState(UpdateState{Phase: "idle", Version: release.Version})
 			return UpdateInfo{Available: false, Version: release.Version, Channel: channel, Configured: true}, nil
 		}
@@ -253,10 +255,7 @@ func fetchSignedManifest(ctx context.Context, src UpdateSource, channel string) 
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
-	manifestURL := src.ManifestURL + "?channel=" + channel
-	if strings.Contains(src.ManifestURL, "{channel}") {
-		manifestURL = strings.ReplaceAll(src.ManifestURL, "{channel}", channel)
-	}
+	manifestURL := resolveManifestURL(src, channel)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
 	if err != nil {
 		return nil, nil, errors.New("无法创建更新请求")
@@ -285,6 +284,19 @@ func fetchSignedManifest(ctx context.Context, src UpdateSource, channel string) 
 		return nil, nil, errors.New("更新清单缺少有效的 ed25519 签名")
 	}
 	return raw, sig, nil
+}
+
+func resolveManifestURL(src UpdateSource, channel string) string {
+	if channel == "beta" && src.BetaManifestURL != "" {
+		return src.BetaManifestURL
+	}
+	if strings.Contains(src.ManifestURL, "{channel}") {
+		return strings.ReplaceAll(src.ManifestURL, "{channel}", channel)
+	}
+	if strings.HasSuffix(src.ManifestURL, ".json") {
+		return src.ManifestURL
+	}
+	return src.ManifestURL + "?channel=" + channel
 }
 
 func fetchCompanionSignature(ctx context.Context, client *http.Client, manifestURL string) (string, error) {

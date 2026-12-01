@@ -42,17 +42,17 @@ func SanitizeOutbound(data json.RawMessage) (json.RawMessage, error) {
 func validOutbound(o map[string]any) bool {
 	kind, _ := o["type"].(string)
 	fields, ok := protocolFields[kind]
-	if !ok || !allowed(o, "type server server_port detour "+fields) {
+	if !ok || !allowed(o, "type server server_port detour tcp_fast_open tcp_multi_path domain_strategy "+fields) {
 		return false
 	}
 	server, ok := o["server"].(string)
-	if !ok || !Host(server) || !integer(o["server_port"], 1, 65535) {
+	if !ok || !Host(server) || !validPortSpec(kind, o) {
 		return false
 	}
-	if !validDetourField(o) {
+	if !validDetourField(o) || !validDialerFlags(o) {
 		return false
 	}
-	if !optionalStrings(o, "username password method version uuid flow network security congestion_control udp_relay_mode", 8192) {
+	if !optionalStrings(o, "username password method version uuid flow network security congestion_control udp_relay_mode packet_encoding plugin plugin_opts", 8192) {
 		return false
 	}
 	if network, ok := o["network"]; ok && network != "tcp" && network != "udp" {
@@ -64,7 +64,28 @@ func validOutbound(o map[string]any) bool {
 	if transport, ok := o["transport"]; ok && !validTransport(transport) {
 		return false
 	}
+	if mux, ok := o["multiplex"]; ok && !validMultiplex(mux) {
+		return false
+	}
 	return validProtocol(kind, o)
+}
+
+func validPortSpec(kind string, o map[string]any) bool {
+	if _, hasPort := o["server_port"]; hasPort {
+		return integer(o["server_port"], 1, 65535)
+	}
+	return kind == "hysteria2" && o["server_ports"] != nil
+}
+
+func validDialerFlags(o map[string]any) bool {
+	for _, key := range []string{"tcp_fast_open", "tcp_multi_path"} {
+		if v, exists := o[key]; exists {
+			if _, ok := v.(bool); !ok {
+				return false
+			}
+		}
+	}
+	return optionalChoice(o, "domain_strategy", "", "prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only")
 }
 
 func validDetourField(o map[string]any) bool {
@@ -86,14 +107,20 @@ func validDetourField(o map[string]any) bool {
 var protocolFields = map[string]string{
 	"socks":       "version username password network",
 	"http":        "username password tls",
-	"shadowsocks": "method password network",
-	"trojan":      "password tls transport network",
-	"vless":       "uuid flow tls transport network",
-	"vmess":       "uuid security alter_id tls transport network",
-	"hysteria2":   "password tls obfs up_mbps down_mbps network",
-	"tuic":        "uuid password tls congestion_control udp_relay_mode zero_rtt_handshake network",
+	"shadowsocks": "method password network udp_over_tcp plugin plugin_opts multiplex",
+	"trojan":      "password tls transport network multiplex",
+	"vless":       "uuid flow packet_encoding tls transport network multiplex",
+	"vmess":       "uuid security alter_id packet_encoding tls transport network multiplex",
+	"hysteria2":   "password tls obfs up_mbps down_mbps server_ports hop_interval network",
+	"tuic":        "uuid password tls congestion_control udp_relay_mode zero_rtt_handshake heartbeat network",
 	"anytls":      "password tls",
-	"wireguard":   "local_address private_key peer_public_key pre_shared_key reserved mtu network",
+	"wireguard":   "local_address private_key peer_public_key pre_shared_key reserved mtu persistent_keepalive_interval workers peers network",
+}
+
+var allowedShadowsocksMethods = []string{
+	"aes-128-gcm", "aes-192-gcm", "aes-256-gcm",
+	"chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+	"2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305",
 }
 
 func validProtocol(kind string, o map[string]any) bool {
@@ -102,14 +129,14 @@ func validProtocol(kind string, o map[string]any) bool {
 		v, exists := o["version"]
 		return !exists || v == "4" || v == "4a" || v == "5"
 	case "shadowsocks":
-		return requiredString(o, "password") && contains([]string{"aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305"}, o["method"])
+		return validShadowsocks(o)
 	case "trojan":
 		tls, _ := o["tls"].(map[string]any)
 		return requiredString(o, "password") && tls["enabled"] == true
 	case "vless":
 		uuid, _ := o["uuid"].(string)
 		flow, _ := o["flow"].(string)
-		return uuidPattern.MatchString(uuid) && (flow == "" || flow == "xtls-rprx-vision")
+		return uuidPattern.MatchString(uuid) && (flow == "" || flow == "xtls-rprx-vision") && optionalChoice(o, "packet_encoding", "", "packetaddr", "xudp")
 	case "vmess", "hysteria2", "tuic", "anytls":
 		return validModernProtocol(kind, o)
 	case "wireguard":
@@ -117,6 +144,23 @@ func validProtocol(kind string, o map[string]any) bool {
 	default:
 		return true
 	}
+}
+
+func validShadowsocks(o map[string]any) bool {
+	if !requiredString(o, "password") || !contains(allowedShadowsocksMethods, o["method"]) {
+		return false
+	}
+	if uot, exists := o["udp_over_tcp"]; exists && !validUoT(uot) {
+		return false
+	}
+	if plugin, exists := o["plugin"]; exists {
+		if !contains([]string{"obfs-local", "v2ray-plugin"}, plugin) {
+			return false
+		}
+	} else if _, hasOpts := o["plugin_opts"]; hasOpts {
+		return false
+	}
+	return true
 }
 
 // Host accepts only a literal IP or DNS host, with no path, port or scope ID.

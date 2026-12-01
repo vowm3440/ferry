@@ -61,7 +61,6 @@ export function fakeSubs({ s, Rejected }) {
   const findSub = (id) => s.subs.find((sub) => sub.view.id === id);
 
   function addSub(fields, fresh, warnings = []) {
-    if (s.status === 'running') throw new Rejected(MSG.running);
     const kept = s.subs.length === 0 ? [] : s.nodes;
     const nodes = fresh.filter((node) => !kept.some((item) => item.id === node.id));
     if (nodes.length === 0) throw new Rejected('没有找到可导入的节点链接');
@@ -169,6 +168,25 @@ export function fakeSubs({ s, Rejected }) {
       };
       return addSub(fields, fresh, url.protocol === 'http:' ? [MSG.http] : []);
     },
+    'Subs.AddFromURLWithUA': (name, raw, autoUpdate, customUA) => {
+      const url = parseUrl(String(raw));
+      if (url === null) throw new Rejected(MSG.url);
+      if (!nameOk(name)) throw new Rejected(MSG.name);
+      if (url.hostname.startsWith('down')) throw new Rejected(MSG.fetch);
+      const prefix = `u${s.subSeq + 1}`;
+      const fresh = [1, 2, 3].map((n) => ({ id: `${prefix}-${n}`, tag: `合成节点 ${n}`, outbound: { type: 'socks', server: `${prefix}-${n}.example.invalid`, server_port: 1080 + n, version: '5' } }));
+      const fields = {
+        name: name.trim() || url.hostname,
+        urlMasked: `${url.protocol}//${url.host}/****`,
+        autoUpdate: autoUpdate === true,
+        intervalHours: autoUpdate === true ? 24 : 0,
+        userAgent: String(customUA ?? '').trim(),
+        usedBytes: 12 * 1024 ** 3,
+        totalBytes: 100 * 1024 ** 3,
+        expiresAt: Date.now() + 20 * 86_400_000,
+      };
+      return addSub(fields, fresh, url.protocol === 'http:' ? [MSG.http] : []);
+    },
     'Subs.AddFromFile': (path) => {
       const text = s.files.get(path);
       if (text === undefined) throw new Rejected('无法读取节点文件');
@@ -231,6 +249,13 @@ export function fakeSubs({ s, Rejected }) {
       s.lanShare = { url: 'http://192.0.2.10:18080/share/smoke-synthetic-token', expiresAt: Date.now() + LAN_TTL_MS, active: true };
       return s.lanShare;
     },
+    'Subs.LanShareStartOn': (bindIP) => {
+      if (s.nodes.length === 0) throw new Rejected('没有可导出的节点');
+      const host = String(bindIP || '192.0.2.10');
+      s.lanShare = { url: `http://${host}:18080/share/smoke-synthetic-token`, expiresAt: Date.now() + LAN_TTL_MS, active: true };
+      return s.lanShare;
+    },
+    'Subs.LanShareInterfaces': () => [{ name: 'Ethernet', ip: '192.0.2.10', primary: true }],
     'Subs.LanShareStop': () => {
       s.lanShare = INACTIVE;
     },

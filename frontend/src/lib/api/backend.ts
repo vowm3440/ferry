@@ -6,13 +6,15 @@
  * 服务安装、TUN 与在线更新没有对应的条目，界面无法调用它们。
  */
 
-import type { BackendEvent, CoreState, Group, NodeList, SettingsValue, Subscription, Traffic } from './types';
+import type { BackendEvent, CoreState, Group, Node, NodeDetail, NodeInput, NodeList, PruneResult, SettingsValue, SubFilter, Subscription, Traffic } from './types';
 import type {
   BackupInfo,
   Connection,
   DeepLink,
   DeepLinkPreview,
   ExcludePreset,
+  ExitInfo,
+  LanInterface,
   LanShare,
   LogEntry,
   NetworkFingerprint,
@@ -24,7 +26,7 @@ import type {
   UpdateState,
   VirtualAdapter,
 } from './types-inspect';
-import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
+import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackImportResult, PackPreview, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
 
 export type BackendKind = 'wails' | 'demo';
 
@@ -43,14 +45,23 @@ export interface CoreApi {
   coreConfigure(specJson: string): Promise<void>;
   /** 测速（需要内核运行）。过程中通过 nodes:latency 事件逐批上报；返回 节点 id → 毫秒，-1 为超时。 */
   coreLatencyTest(ids: string[]): Promise<Record<string, number>>;
+  /** 双模测速：mode 为 'http'（经内核 204）或 'tcp'（直连握手 RTT，停核可用）。 */
+  coreLatencyTestWithMode(ids: string[], mode: string): Promise<Record<string, number>>;
 }
 
 export interface NodesApi {
   nodesList(): Promise<NodeList>;
+  nodesGet(id: string): Promise<NodeDetail>;
+  nodesSaveNode(input: NodeInput): Promise<Node>;
+  nodesCloneNode(id: string, newTag: string, detour: string): Promise<Node>;
+  nodesRemoveNode(id: string): Promise<void>;
+  nodesSetAlias(id: string, alias: string): Promise<void>;
   nodesSetFavorite(id: string, on: boolean): Promise<void>;
   nodesSetDetour(nodeId: string, detourId: string): Promise<void>;
   nodesSaveGroup(group: Group): Promise<Group>;
   nodesRemoveGroup(id: string): Promise<void>;
+  nodesPruneTimedOut(): Promise<PruneResult>;
+  nodesInspectExit(nodeId: string): Promise<ExitInfo>;
 }
 
 export interface SubsApi {
@@ -59,6 +70,8 @@ export interface SubsApi {
   subsAddFromText(name: string, text: string): Promise<Subscription>;
   /** 从订阅地址导入。地址可能含令牌：只交给后端，之后界面只看得到打码后的 urlMasked。 */
   subsAddFromURL(name: string, url: string, autoUpdate: boolean): Promise<Subscription>;
+  /** 按地址并附带首导自定义 User-Agent 添加订阅。 */
+  subsAddFromURLWithUA(name: string, url: string, autoUpdate: boolean, customUA: string): Promise<Subscription>;
   /** 从本机文件导入；path 来自系统的文件选择框。 */
   subsAddFromFile(path: string): Promise<Subscription>;
   /** 从二维码图片导入；encoded 是 Base64 或 data: URL。 */
@@ -68,6 +81,7 @@ export interface SubsApi {
   subsRename(id: string, name: string): Promise<void>;
   subsSetAutoUpdate(id: string, on: boolean, hours: number): Promise<void>;
   subsSetUserAgent(id: string, ua: string): Promise<void>;
+  subsSetFilter(id: string, filter: SubFilter): Promise<void>;
   /** 更新单个订阅；进度通过 subs:progress 事件上报。内核运行中会重建内核。 */
   subsUpdate(id: string): Promise<void>;
   subsUpdateAll(): Promise<void>;
@@ -85,6 +99,8 @@ export interface ShareApi {
   subsShareDeepLink(payload: string): Promise<DeepLink[]>;
   /** 开启一次性局域网分享。只能由用户显式触发。 */
   lanShareStart(): Promise<LanShare>;
+  lanShareStartOn(bindIP: string): Promise<LanShare>;
+  lanShareInterfaces(): Promise<LanInterface[]>;
   lanShareStop(): Promise<void>;
   lanShareStatus(): Promise<LanShare>;
 }
@@ -127,6 +143,9 @@ export interface RulesApi {
   rulesTest(application: string, host: string, port: number, network: string): Promise<RuleTestResult>;
   rulesDefaultLazyPreset(): Promise<LazyPresetOptions>;
   rulesApplyLazyPreset(opts: LazyPresetOptions): Promise<ApplyPresetResult>;
+  rulesExportPack(name: string, description: string): Promise<string>;
+  rulesPreviewPack(content: string): Promise<PackPreview>;
+  rulesImportPack(content: string, mode: string): Promise<PackImportResult>;
 
   appGroupsList(): Promise<AppGroup[]>;
   /** id 为空串时新建。 */
@@ -146,6 +165,7 @@ export interface RulesApi {
 export interface SettingsApi {
   settingsGet(): Promise<SettingsValue>;
   settingsSet(value: SettingsValue): Promise<void>;
+  settingsSetLanguage(lang: string): Promise<void>;
 }
 
 export interface SystemApi {

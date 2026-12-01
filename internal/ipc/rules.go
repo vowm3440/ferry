@@ -23,7 +23,7 @@ func registerRules(mux *http.ServeMux, backend Backend) {
 		}
 		value, err := tester.TestRule(r.Context(), input)
 		if err != nil {
-			failure(w)
+			failureErr(w, err)
 			return
 		}
 		writeJSON(w, 200, value)

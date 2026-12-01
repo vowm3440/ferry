@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"errors"
 	"ferry/internal/core/compile"
 	"ferry/internal/spec"
 	"time"
@@ -20,23 +19,23 @@ func (h *Host) start(ctx context.Context, s spec.RunSpec) error {
 	h.state.Status, h.state.Error = "starting", ""
 	h.mu.Unlock()
 	if s.Inbound.Tun.Enabled && !h.serviceMode {
-		return h.fail(errors.New("用户态内核不支持 TUN，请安装并启用系统服务"))
+		return h.fail(userError("用户态内核不支持 TUN，请安装并启用系统服务"))
 	}
 	effective := h.effectiveSpec(s)
 	options, err := compile.Compile(effective)
 	if err != nil {
-		return h.fail(err)
+		return h.fail(userError(err.Error()))
 	}
 	if err := h.loadRuleSets(effective, &options); err != nil {
 		return h.fail(err)
 	}
 	if !hasClashAPI {
-		return h.fail(errors.New("当前内核构建未启用 Clash API"))
+		return h.fail(userError("当前内核构建未启用 Clash API"))
 	}
-	running, err := newInstance(options, effective, h.logs)
+	running, err := newInstance(options, effective, h.logs, h.cachePath)
 	if err != nil {
 		if s.Inbound.Tun.Enabled {
-			return h.fail(errors.New("TUN 启动失败，请检查网络适配器冲突或系统服务权限，可退回系统代理模式"))
+			return h.fail(userError("TUN 启动失败，请检查网络适配器冲突或系统服务权限，可退回系统代理模式"))
 		}
 		return h.fail(err)
 	}
@@ -46,14 +45,27 @@ func (h *Host) start(ctx context.Context, s spec.RunSpec) error {
 		}
 		return h.fail(errCanceled)
 	}
+	h.attachRunning(running, s)
+	return nil
+}
+
+func (h *Host) attachRunning(running *instance, s spec.RunSpec) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.current, h.sampledAt = running, running.started
 	h.rateUpload, h.rateDownload = 0, 0
 	h.totalUpload, h.totalDownload = 0, 0
 	h.traffic = zeroTraffic()
+	h.connCache = nil
+	h.connCacheAt = time.Time{}
+	h.startCount++
+	if h.startCount > 1 {
+		h.state.RestartCount = h.startCount - 1
+	}
 	h.state.Status, h.state.Mode, h.state.Error = "running", s.Mode, ""
-	h.mu.Unlock()
-	return nil
+	if h.ruleSets != nil {
+		h.ruleSets.SetLocalProxyPort(s.Inbound.MixedPort)
+	}
 }
 
 func (h *Host) stop() error {
@@ -82,6 +94,11 @@ func (h *Host) detach() {
 	h.totalUpload, h.totalDownload = 0, 0
 	h.state.UptimeMs, h.state.MemoryBytes = 0, 0
 	h.traffic = zeroTraffic()
+	h.connCache = nil
+	h.connCacheAt = time.Time{}
+	if h.ruleSets != nil {
+		h.ruleSets.SetLocalProxyPort(0)
+	}
 }
 
 func (h *Host) fail(err error) error {

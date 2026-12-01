@@ -115,6 +115,9 @@ func importProcessSession(t *testing.T) (*Session, *ipc.Process, int) {
 	if executable == "" {
 		t.Skip("run scripts/test.ps1 to exercise the core subprocess")
 	}
+	if os.Getenv("FERRY_CONFIG_DIR") == "" {
+		t.Setenv("FERRY_CONFIG_DIR", t.TempDir())
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

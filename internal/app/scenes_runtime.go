@@ -48,11 +48,18 @@ func (s *Session) ensureSceneRuntimeLocked() *sceneRuntime {
 	return s.sceneRT
 }
 
-func (s *Session) markSceneManualOverrideLocked() {
+func (s *Session) markSceneManualOverrideLocked() (SceneStatus, bool) {
 	rt := s.ensureSceneRuntimeLocked()
 	if rt.lastFingerprint.Hash != "" {
 		rt.manualOverrideHash = rt.lastFingerprint.Hash
-		s.emit("scene:status", s.buildSceneStatusLocked())
+		return s.buildSceneStatusLocked(), true
+	}
+	return SceneStatus{}, false
+}
+
+func (s *Session) emitSceneStatus(status SceneStatus, ok bool) {
+	if ok {
+		s.emit("scene:status", status)
 	}
 }
 
@@ -166,38 +173,71 @@ func (s *Session) applySceneActions(ctx context.Context, sc NetworkScene) (bool,
 	defer s.mu.Unlock()
 	next := s.snapshot()
 	needReconfigure := applySceneConfigToggles(&next, sc)
-	targetCoreMode := ""
-	switch sc.ProxyMode {
-	case "direct":
-		targetCoreMode = "direct"
-	case "system":
-		targetCoreMode = "rule"
-		if next.Config.Inbound.Tun.Enabled {
-			next.Config.Inbound.Tun.Enabled = false
-			needReconfigure = true
-		}
-	case "tun":
-		targetCoreMode = "rule"
-		if !next.Config.Inbound.Tun.Enabled && s.canEnableTunForScene() {
-			next.Config.Inbound.Tun.Enabled = true
-			needReconfigure = true
-		}
+	targetCoreMode, tunChanged := applySceneProxyMode(&next, sc, s.canEnableTunForScene)
+	if tunChanged {
+		needReconfigure = true
 	}
-	if targetCoreMode != "" && next.Config.Mode != targetCoreMode {
+	if targetCoreMode != "" && targetCoreMode != next.Config.Mode {
 		next.Config.Mode = targetCoreMode
-		if !needReconfigure && s.state(ctx).Status == "running" {
-			_ = s.remote.SetMode(ctx, targetCoreMode)
-		}
 	}
+	selectedGroup, selectedChanged := applyScenePrimaryOutbound(&next, sc.PrimaryOutbound)
+	running := s.state(ctx).Status == "running"
 	if needReconfigure {
 		if err := s.reconfigure(ctx, next); err != nil {
 			return false, err
 		}
-	} else if targetCoreMode != "" {
-		_ = s.commit(next)
+	} else {
+		if targetCoreMode != "" && running {
+			_ = s.remote.SetMode(ctx, targetCoreMode)
+		}
+		if targetCoreMode != "" || selectedChanged {
+			_ = s.commit(next)
+		}
+		if selectedGroup != "" && running {
+			_ = s.remote.SelectNode(ctx, selectedGroup, sc.PrimaryOutbound)
+		}
 	}
-	s.applySceneLiveControlsLocked(ctx, sc)
+	s.applySceneProxySwitchLocked(ctx, sc)
 	return needReconfigure, nil
+}
+
+func applySceneProxyMode(next *savedSession, sc NetworkScene, canEnableTun func() bool) (string, bool) {
+	switch sc.ProxyMode {
+	case "direct":
+		return "direct", false
+	case "system":
+		if next.Config.Inbound.Tun.Enabled {
+			next.Config.Inbound.Tun.Enabled = false
+			return "rule", true
+		}
+		return "rule", false
+	case "tun":
+		if !next.Config.Inbound.Tun.Enabled && canEnableTun() {
+			next.Config.Inbound.Tun.Enabled = true
+			return "rule", true
+		}
+		return "rule", false
+	default:
+		return "", false
+	}
+}
+
+func applyScenePrimaryOutbound(next *savedSession, target string) (string, bool) {
+	if target == "" {
+		return "", false
+	}
+	groupID, ok := findSelectGroupInSpec(next.Config, target)
+	if !ok {
+		return "", false
+	}
+	if next.Selected == nil {
+		next.Selected = map[string]string{}
+	}
+	if next.Selected[groupID] == target {
+		return groupID, false
+	}
+	next.Selected[groupID] = target
+	return groupID, true
 }
 
 var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
@@ -304,34 +344,28 @@ func (s *Session) canEnableTunForScene() bool {
 	return err == nil && st.Installed && st.Running && !st.NeedsRepair
 }
 
-func (s *Session) applySceneLiveControlsLocked(ctx context.Context, sc NetworkScene) {
+func (s *Session) applySceneProxySwitchLocked(ctx context.Context, sc NetworkScene) {
 	running := s.state(ctx).Status == "running"
-	if s.proxy != nil {
-		if sc.ProxyMode == "system" && running {
-			_ = s.proxy.Enable(int(s.config.Inbound.MixedPort))
-		} else if sc.ProxyMode == "direct" || sc.ProxyMode == "tun" {
-			_ = s.proxy.Disable()
-		}
+	if s.proxy == nil {
+		return
 	}
-	if sc.PrimaryOutbound != "" && running {
-		if groupID, ok := s.findSelectGroupForOutboundLocked(sc.PrimaryOutbound); ok {
-			if s.remote.SelectNode(ctx, groupID, sc.PrimaryOutbound) == nil {
-				s.selected[groupID] = sc.PrimaryOutbound
-			}
-		}
+	if sc.ProxyMode == "system" && running {
+		_ = s.proxy.Enable(int(s.config.Inbound.MixedPort))
+	} else if sc.ProxyMode == "direct" || sc.ProxyMode == "tun" {
+		_ = s.proxy.Disable()
 	}
 }
 
-func (s *Session) findSelectGroupForOutboundLocked(target string) (string, bool) {
-	if len(s.config.Groups) == 0 {
-		for _, n := range s.config.Nodes {
+func findSelectGroupInSpec(cfg spec.RunSpec, target string) (string, bool) {
+	if len(cfg.Groups) == 0 {
+		for _, n := range cfg.Nodes {
 			if n.ID == target {
 				return "proxy", true
 			}
 		}
 		return "", false
 	}
-	for _, g := range s.config.Groups {
+	for _, g := range cfg.Groups {
 		if g.Type == "select" && slices.Contains(g.Members, target) {
 			return g.ID, true
 		}
@@ -399,7 +433,8 @@ func (s *Session) handleNetworkEventBatch(ctx context.Context, reason, prevHash 
 	_, reconfigured, _ := s.evaluateSceneWithOutcome(evalCtx, fp, false)
 	cancel()
 	fpChanged := prevHash != "" && fp.Hash != "" && fp.Hash != prevHash
-	if !reconfigured && (reason == netmon.ReasonPowerResume || fpChanged || !s.isTunAdapterHealthy()) {
+	needsHeal := reason == netmon.ReasonPowerResume || fpChanged || !s.isTunAdapterHealthy() || !s.isCoreResponsive(ctx)
+	if !reconfigured && needsHeal {
 		healCtx, healCancel := context.WithTimeout(ctx, 15*time.Second)
 		_ = s.HealTunOnNetworkEvent(healCtx, reason)
 		healCancel()

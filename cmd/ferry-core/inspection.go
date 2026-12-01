@@ -21,6 +21,9 @@ func (a *adapter) Logs(ctx context.Context, after int64, limit int) ([]telemetry
 func (a *adapter) SetLogLevel(ctx context.Context, level string) error {
 	return a.core.SetLogLevel(ctx, level)
 }
+func (a *adapter) InspectExit(ctx context.Context, nodeID string) (telemetry.ExitInfo, error) {
+	return a.core.InspectExit(ctx, nodeID)
+}
 
 func (a *adapter) TestRule(ctx context.Context, input telemetry.RuleTestRequest) (telemetry.RuleTestResult, error) {
 	return a.core.TestRule(ctx, input)
@@ -37,4 +40,7 @@ func (a *adapter) RuleSetSync(ctx context.Context, sets []spec.RuleSet) error {
 }
 func (a *adapter) RuleSetDelete(ctx context.Context, id string) error {
 	return a.core.RuleSetDelete(ctx, id)
+}
+func (a *adapter) RuleSetSetMirror(ctx context.Context, prefix string) error {
+	return a.core.RuleSetSetMirror(ctx, prefix)
 }

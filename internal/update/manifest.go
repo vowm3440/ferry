@@ -20,6 +20,9 @@ const MaxDownloadBytes int64 = 512 * 1024 * 1024
 
 var channelPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
+// ErrVersionNotNewer indicates the manifest version is not newer than the running version.
+var ErrVersionNotNewer = errors.New("update version must be valid and newer than the current version")
+
 // Manifest is immutable update metadata returned only by VerifyManifest.
 // Its zero value is invalid and cannot authorize a download.
 type Manifest struct {
@@ -61,7 +64,7 @@ func validateManifest(m Manifest, currentVersion, channel string) error {
 		return errors.New("update manifest channel mismatch")
 	}
 	if !newerVersion(m.version, currentVersion) {
-		return errors.New("update version must be valid and newer than the current version")
+		return ErrVersionNotNewer
 	}
 	if _, err := artifactURL(m.url); err != nil {
 		return err

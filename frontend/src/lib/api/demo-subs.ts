@@ -93,10 +93,9 @@ export function createDemoSubs(world: DemoWorld): SubsApi & ShareApi {
   }
 
   function addFromText(name: string, text: string): Subscription {
-    if (new Blob([text]).size > MAX_IMPORT_BYTES) throw rejected('内容过大：不能超过 1 MiB');
+    if (new Blob([text]).size > MAX_IMPORT_BYTES) throw rejected('内容过大：不能超过 10 MiB');
     const parsed = parseDemoLinks(text);
     if (parsed.links.length === 0 && parsed.skipped.length === 0) throw rejected('没有找到可导入的节点链接');
-    if (world.running) throw rejected('请先停止内核，再导入节点');
     // 与真实后端一致：第一次导入会替换已有的（演示/开发配置）节点。
     const kept = subs.length === 0 ? [] : world.nodes;
     const known = new Set(kept.map(linkKey));
@@ -146,10 +145,11 @@ export function createDemoSubs(world: DemoWorld): SubsApi & ShareApi {
   }
 
   /** 不访问网络：生成几个 *.example.invalid 的示例节点，并在 warnings 里说明。 */
-  function addFromUrl(name: string, raw: string, autoUpdate: boolean): Subscription {
+  function addFromUrl(name: string, raw: string, autoUpdate: boolean, customUA = ''): Subscription {
     const url = checkedUrl(raw);
     const title = cleanName(name, url.hostname);
-    if (world.running) throw rejected('请先停止内核，再导入节点');
+    const trimmedUA = customUA.trim();
+    if (new TextEncoder().encode(trimmedUA).length > 256) throw rejected('订阅 User-Agent 无效');
     const kept = subs.length === 0 ? [] : world.nodes;
     const id = nextId('demo-sub');
     const added = SAMPLE_TYPES.map((type, index) =>
@@ -169,7 +169,7 @@ export function createDemoSubs(world: DemoWorld): SubsApi & ShareApi {
       lastUpdatedAt: Date.now(),
       intervalHours: settings.subscriptionUpdateHours,
       autoUpdate,
-      userAgent: settings.subscriptionUA,
+      userAgent: trimmedUA !== '' ? trimmedUA : settings.subscriptionUA,
       status: 'ok',
       skipped: [],
       warnings: url.protocol === 'http:' ? [DEMO_URL_NOTE, HTTP_WARNING] : [DEMO_URL_NOTE],
@@ -208,6 +208,10 @@ export function createDemoSubs(world: DemoWorld): SubsApi & ShareApi {
       return addFromUrl(name, url, autoUpdate);
     },
 
+    async subsAddFromURLWithUA(name, url, autoUpdate, customUA) {
+      return addFromUrl(name, url, autoUpdate, customUA);
+    },
+
     async subsAddFromFile() {
       throw unsupported();
     },
@@ -238,6 +242,11 @@ export function createDemoSubs(world: DemoWorld): SubsApi & ShareApi {
       patch(id, { userAgent: trimmed !== '' ? trimmed : world.settings.subscriptionUA });
     },
 
+    async subsSetFilter(id, filter) {
+      find(id);
+      patch(id, { filter: { ...filter } });
+    },
+
     async subsUpdate(id) {
       await update(id);
     },
@@ -248,7 +257,6 @@ export function createDemoSubs(world: DemoWorld): SubsApi & ShareApi {
 
     async subsRemove(id) {
       const target = find(id);
-      if (world.running) throw rejected('请先停止内核，再删除订阅');
       world.setNodes(world.nodes.filter((node) => !target.nodeIds.includes(node.id)));
       subs = subs.filter((sub) => sub !== target);
     },
@@ -278,6 +286,14 @@ export function createDemoSubs(world: DemoWorld): SubsApi & ShareApi {
 
     async lanShareStart() {
       throw unsupported();
+    },
+
+    async lanShareStartOn() {
+      throw unsupported();
+    },
+
+    async lanShareInterfaces() {
+      return [];
     },
 
     async lanShareStop() {

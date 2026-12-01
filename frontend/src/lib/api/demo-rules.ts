@@ -270,6 +270,66 @@ export function createDemoRules(world: DemoWorld): RulesApi {
       return { ruleCount: rules.length, ruleSetCount: customSets.length, appGroupCount: groups.length, dnsRuleCount: opts.enableSplitDns ? 2 : 0, missingRuleSets: [] };
     },
 
+    async rulesExportPack(name, description) {
+      return JSON.stringify(
+        {
+          format: 'ferry-pack-v1',
+          name: name.trim() || 'Ferry 分流配置包',
+          description: description.trim(),
+          ruleSets: customSets,
+          appGroups: groups,
+          preRules: rules.filter((r) => !isBuiltin(r.id)),
+          hosts: world.settings.dns.hosts ?? [],
+        },
+        null,
+        2,
+      );
+    },
+
+    async rulesPreviewPack(content) {
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(content) as Record<string, unknown>;
+      } catch {
+        throw rejected('配置包 JSON 无效');
+      }
+      if (parsed.format !== 'ferry-pack-v1') throw rejected('配置包格式无效，仅支持 ferry-pack-v1');
+      return {
+        name: String(parsed.name ?? 'Ferry 配置包'),
+        description: String(parsed.description ?? ''),
+        ruleSetCount: Array.isArray(parsed.ruleSets) ? parsed.ruleSets.length : 0,
+        appGroupCount: Array.isArray(parsed.appGroups) ? parsed.appGroups.length : 0,
+        preRuleCount: Array.isArray(parsed.preRules) ? parsed.preRules.length : 0,
+        postRuleCount: Array.isArray(parsed.postRules) ? parsed.postRules.length : 0,
+        groupCount: Array.isArray(parsed.groups) ? parsed.groups.length : 0,
+        hostCount: Array.isArray(parsed.hosts) ? parsed.hosts.length : 0,
+        dnsServerCount: Array.isArray(parsed.dnsServers) ? parsed.dnsServers.length : 0,
+        dnsRuleCount: Array.isArray(parsed.dnsRules) ? parsed.dnsRules.length : 0,
+        warnings: [],
+      };
+    },
+
+    async rulesImportPack(content, mode) {
+      const preview = await this.rulesPreviewPack(content);
+      const parsed = JSON.parse(content) as { preRules?: Rule[]; postRules?: Rule[] };
+      const incoming = [...(parsed.preRules ?? []), ...(parsed.postRules ?? [])].map((r) =>
+        cloneRule({ ...r, id: randomId('r-'), pinned: false }),
+      );
+      const [lan, def] = builtinRules();
+      const existing = mode === 'replace' ? [] : rules.filter((r) => !isBuiltin(r.id));
+      const next = mode === 'append' ? [lan!, ...existing, ...incoming, def!] : [lan!, ...incoming, ...existing, def!];
+      await commit(next, groups);
+      return {
+        addedRules: incoming.length,
+        addedRuleSets: preview.ruleSetCount,
+        addedAppGroups: preview.appGroupCount,
+        addedGroups: preview.groupCount,
+        addedHosts: preview.hostCount,
+        addedDnsServers: preview.dnsServerCount,
+        addedDnsRules: preview.dnsRuleCount,
+      };
+    },
+
     async appGroupsList() {
       return groups.map(cloneGroup);
     },

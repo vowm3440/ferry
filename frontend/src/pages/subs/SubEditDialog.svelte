@@ -26,6 +26,11 @@
   let autoUpdate = $state(false);
   let hours = $state('');
   let customUa = $state('');
+  let excludeRegex = $state('');
+  let includeRegex = $state('');
+  let renamePrefix = $state('');
+  let renameFind = $state('');
+  let renameReplace = $state('');
   let error = $state('');
   let editingId = '';
 
@@ -44,8 +49,17 @@
     autoUpdate = target.autoUpdate;
     hours = String(target.intervalHours > 0 ? target.intervalHours : DEFAULT_HOURS);
     customUa = target.userAgent !== '' && target.userAgent !== globalUa ? target.userAgent : '';
+    excludeRegex = target.filter?.excludeRegex ?? '';
+    includeRegex = target.filter?.includeRegex ?? '';
+    renamePrefix = target.filter?.renamePrefix ?? '';
+    renameFind = target.filter?.renameFind ?? '';
+    renameReplace = target.filter?.renameReplace ?? '';
     error = '';
   });
+
+  function applyInfoFilterPreset(): void {
+    excludeRegex = '剩余流量|到期|官网|套餐|重置|倍率.*[3-9]x';
+  }
 
   function close(): void {
     if (!busy) onclose();
@@ -90,6 +104,27 @@
           error = uaSaved.message;
           return;
         }
+      }
+    }
+    const prevFilter = target.filter ?? {};
+    const nextFilter = {
+      excludeRegex: excludeRegex.trim(),
+      includeRegex: includeRegex.trim(),
+      renamePrefix,
+      renameFind: renameFind.trim(),
+      renameReplace,
+    };
+    const filterChanged =
+      (prevFilter.excludeRegex ?? '') !== nextFilter.excludeRegex ||
+      (prevFilter.includeRegex ?? '') !== nextFilter.includeRegex ||
+      (prevFilter.renamePrefix ?? '') !== nextFilter.renamePrefix ||
+      (prevFilter.renameFind ?? '') !== nextFilter.renameFind ||
+      (prevFilter.renameReplace ?? '') !== nextFilter.renameReplace;
+    if (filterChanged) {
+      const filterSaved = await subs.setFilter(target.id, nextFilter);
+      if (!filterSaved.ok) {
+        error = filterSaved.message;
+        return;
       }
     }
     toasts.ok(tr(`已保存「${nextName}」`, `Saved "${nextName}"`));
@@ -141,6 +176,41 @@
       <div class="inline-note"><Icon name="info" /><span>{tr('手动导入的节点没有订阅地址，不能自动更新。', 'Manually imported nodes have no URL and cannot auto-update.')}</span></div>
     {/if}
 
+    <details class="filter-box">
+      <summary class="filter-sum">
+        <Icon name="filter" size={14} />
+        <span>{tr('节点清洗流水线（正则过滤与重命名）', 'Node Cleaning Pipeline (Regex Filter & Rename)')}</span>
+      </summary>
+      <div class="filter-body">
+        <div class="filter-head">
+          <span class="muted">{tr('每次更新订阅自动生效，无需手动维护', 'Automatically applied on every subscription update')}</span>
+          <button type="button" class="link-btn" onclick={applyInfoFilterPreset}>{tr('一键排除流量/到期提示', 'Exclude info nodes')}</button>
+        </div>
+        <label class="field">
+          <span class="label">{tr('排除正则（命中则剔除）', 'Exclude Regex')}</span>
+          <input class="control mono" type="text" maxlength="256" placeholder="剩余流量|到期|官网" bind:value={excludeRegex} />
+        </label>
+        <label class="field">
+          <span class="label">{tr('保留正则（留空表示全部保留）', 'Include Regex (blank = all)')}</span>
+          <input class="control mono" type="text" maxlength="256" placeholder="(?i)HK|JP|SG|US" bind:value={includeRegex} />
+        </label>
+        <label class="field">
+          <span class="label">{tr('节点名称前缀', 'Name Prefix')}</span>
+          <input class="control" type="text" maxlength="64" placeholder="[主力] " bind:value={renamePrefix} />
+        </label>
+        <div class="row2">
+          <label class="field">
+            <span class="label">{tr('正则查找', 'Regex Find')}</span>
+            <input class="control mono" type="text" maxlength="256" placeholder="\\s+IPLC" bind:value={renameFind} />
+          </label>
+          <label class="field">
+            <span class="label">{tr('替换为', 'Replace With')}</span>
+            <input class="control" type="text" maxlength="64" placeholder=" 专线" bind:value={renameReplace} />
+          </label>
+        </div>
+      </div>
+    </details>
+
     {#if error !== ''}
       <div class="inline-error" role="alert"><Icon name="alert" /><span>{error}</span></div>
     {/if}
@@ -166,5 +236,51 @@
 
   .toggle b {
     font-weight: 500;
+  }
+
+  .filter-box {
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    padding: 8px 10px;
+    background: var(--surface-2);
+  }
+
+  .filter-sum {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .filter-body {
+    display: grid;
+    gap: 10px;
+    margin-top: 10px;
+  }
+
+  .filter-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11.5px;
+    gap: 8px;
+  }
+
+  .link-btn {
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font-size: 11.5px;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .row2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
   }
 </style>

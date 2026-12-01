@@ -1,19 +1,23 @@
 package convert
 
 import (
+	"strconv"
 	"strings"
 	"unicode"
 )
 
 func clashDraft(raw map[string]any) (draft, string) {
 	kind := clashKind(raw["type"])
-	known := strings.Fields("name type server port uuid username password flow cipher alterId tls skip-cert-verify servername sni client-fingerprint reality-opts network ws-opts grpc-opts udp obfs obfs-password up down congestion-controller udp-relay-mode ip ipv6 private-key public-key pre-shared-key reserved mtu dialer-proxy")
+	known := strings.Fields("name type server port ports hop-interval uuid username password flow packet-encoding cipher alterId tls skip-cert-verify servername sni alpn client-fingerprint reality-opts ech-opts tls-fragment network ws-opts ws-path ws-headers grpc-opts h2-opts http-opts httpupgrade-opts udp udp-over-tcp udp-over-tcp-version plugin plugin-opts smux tfo mptcp ip-version obfs obfs-password up down congestion-controller udp-relay-mode zero-rtt-handshake reduce-rtt disable-sni heartbeat heartbeat-interval ip ipv6 private-key public-key pre-shared-key reserved mtu persistent-keepalive workers peers dialer-proxy")
 	for key := range raw {
 		if !containsKey(known, key) {
 			return draft{}, "节点含当前不支持的 Clash 字段"
 		}
 	}
-	o := map[string]any{"type": kind, "server": raw["server"], "server_port": raw["port"]}
+	o := map[string]any{"type": kind, "server": raw["server"]}
+	if port, exists := raw["port"]; exists {
+		o["server_port"] = port
+	}
 	for _, key := range []string{"uuid", "username", "password"} {
 		if value, exists := raw[key]; exists {
 			o[key] = value
@@ -32,17 +36,17 @@ func clashDraft(raw map[string]any) (draft, string) {
 	if value, exists := raw["alterId"]; exists {
 		o["alter_id"] = value
 	}
-	if reason := clashUDP(o, raw); reason != "" {
-		return draft{}, reason
-	}
-	if reason := clashTLS(o, raw, kind); reason != "" {
-		return draft{}, reason
-	}
-	if reason := clashTransport(o, raw); reason != "" {
-		return draft{}, reason
-	}
-	if reason := clashExtras(o, raw, kind); reason != "" {
-		return draft{}, reason
+	for _, fn := range []func() string{
+		func() string { return clashUDP(o, raw) },
+		func() string { return clashDialerOptions(o, raw) },
+		func() string { return clashTLS(o, raw, kind) },
+		func() string { return clashTransport(o, raw) },
+		func() string { return clashSmux(o, raw) },
+		func() string { return clashExtras(o, raw, kind) },
+	} {
+		if reason := fn(); reason != "" {
+			return draft{}, reason
+		}
 	}
 	detour, reason := parseDetourField(raw["dialer-proxy"])
 	if reason != "" {
@@ -81,13 +85,18 @@ func clashKind(value any) string {
 func clashExtras(o, raw map[string]any, kind string) string {
 	for key, required := range map[string]string{
 		"flow": "vless",
-		"obfs": "hysteria2", "obfs-password": "hysteria2", "up": "hysteria2", "down": "hysteria2",
-		"congestion-controller": "tuic", "udp-relay-mode": "tuic",
+		"obfs": "hysteria2", "obfs-password": "hysteria2", "up": "hysteria2", "down": "hysteria2", "ports": "hysteria2", "hop-interval": "hysteria2",
+		"congestion-controller": "tuic", "udp-relay-mode": "tuic", "zero-rtt-handshake": "tuic", "reduce-rtt": "tuic", "heartbeat": "tuic", "heartbeat-interval": "tuic",
 		"ip": "wireguard", "ipv6": "wireguard", "private-key": "wireguard", "public-key": "wireguard",
-		"pre-shared-key": "wireguard", "reserved": "wireguard", "mtu": "wireguard",
+		"pre-shared-key": "wireguard", "reserved": "wireguard", "mtu": "wireguard", "persistent-keepalive": "wireguard", "workers": "wireguard", "peers": "wireguard",
 	} {
 		if _, exists := raw[key]; exists && kind != required {
 			return "节点含不适用于此协议的参数"
+		}
+	}
+	if kind == "vless" || kind == "vmess" {
+		if pe, ok := raw["packet-encoding"]; ok {
+			o["packet_encoding"] = pe
 		}
 	}
 	if kind == "vless" {
@@ -95,27 +104,52 @@ func clashExtras(o, raw map[string]any, kind string) string {
 			o["flow"] = flow
 		}
 	}
-	if kind == "wireguard" {
+	switch kind {
+	case "shadowsocks":
+		return clashShadowsocksExtras(o, raw)
+	case "wireguard":
 		return clashWireGuard(o, raw)
+	case "hysteria2":
+		return clashHysteriaExtras(o, raw)
+	case "tuic":
+		return clashTUICExtras(o, raw)
 	}
-	if kind == "hysteria2" {
-		if obfs, ok := raw["obfs"]; ok {
-			o["obfs"] = map[string]any{"type": obfs, "password": raw["obfs-password"]}
-		}
-		for key, field := range map[string]string{"up": "up_mbps", "down": "down_mbps"} {
-			if value, ok := raw[key]; ok {
-				o[field] = value
-			}
+	return ""
+}
+
+func clashTUICExtras(o, raw map[string]any) string {
+	for key, field := range map[string]string{
+		"congestion-controller": "congestion_control",
+		"udp-relay-mode":        "udp_relay_mode",
+		"zero-rtt-handshake":    "zero_rtt_handshake",
+		"reduce-rtt":            "zero_rtt_handshake",
+		"heartbeat":             "heartbeat",
+	} {
+		if value, ok := raw[key]; ok {
+			o[field] = value
 		}
 	}
-	if kind == "tuic" {
-		for key, field := range map[string]string{"congestion-controller": "congestion_control", "udp-relay-mode": "udp_relay_mode"} {
-			if value, ok := raw[key]; ok {
-				o[field] = value
-			}
+	if value, ok := raw["heartbeat-interval"]; ok {
+		if ms, ok := asPositiveInt(value); ok {
+			sec := max(1, (ms+999)/1000)
+			o["heartbeat"] = strconv.Itoa(sec) + "s"
+		} else {
+			return "Clash TUIC 心跳间隔无效"
 		}
 	}
 	return ""
+}
+
+func asPositiveInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, n > 0
+	case int64:
+		return int(n), n > 0
+	case float64:
+		return int(n), n > 0 && float64(int(n)) == n
+	}
+	return 0, false
 }
 
 func clashTLS(o, raw map[string]any, kind string) string {
@@ -127,7 +161,13 @@ func clashTLS(o, raw map[string]any, kind string) string {
 		}
 		enabled = flag
 	}
-	tls := map[string]any{"enabled": enabled}
+	if !enabled {
+		if raw["reality-opts"] != nil {
+			return "TLS 未启用但提供了 Reality 参数"
+		}
+		return ""
+	}
+	tls := map[string]any{"enabled": true}
 	if reason := clashTLSFields(tls, raw); reason != "" {
 		return reason
 	}
@@ -139,12 +179,7 @@ func clashTLS(o, raw map[string]any, kind string) string {
 			return reason
 		}
 	}
-	if !enabled && len(tls) > 1 {
-		return "TLS 未启用但提供了 TLS 参数"
-	}
-	if enabled {
-		o["tls"] = tls
-	}
+	o["tls"] = tls
 	return ""
 }
 
@@ -183,14 +218,14 @@ func clashReality(tls map[string]any, raw any) string {
 }
 
 func clashTLSFields(tls, raw map[string]any) string {
-	for key, field := range map[string]string{"servername": "server_name", "sni": "server_name", "skip-cert-verify": "insecure"} {
+	for key, field := range map[string]string{"servername": "server_name", "sni": "server_name", "skip-cert-verify": "insecure", "disable-sni": "disable_sni", "tls-fragment": "fragment"} {
 		value, exists := raw[key]
 		if !exists {
 			continue
 		}
-		if field == "insecure" {
+		if field == "insecure" || field == "disable_sni" || field == "fragment" {
 			if _, ok := value.(bool); !ok {
-				return "Clash 证书校验参数无效"
+				return "Clash TLS 布尔参数无效"
 			}
 		} else {
 			if _, ok := value.(string); !ok {
@@ -201,6 +236,34 @@ func clashTLSFields(tls, raw map[string]any) string {
 			return "Clash TLS 参数冲突"
 		}
 		tls[field] = value
+	}
+	if alpn, exists := raw["alpn"]; exists {
+		switch v := alpn.(type) {
+		case []any:
+			tls["alpn"] = v
+		case string:
+			if v != "" {
+				tls["alpn"] = strings.Split(v, ",")
+			}
+		default:
+			return "Clash ALPN 参数无效"
+		}
+	}
+	if echRaw, exists := raw["ech-opts"]; exists {
+		if ech, ok := echRaw.(map[string]any); ok {
+			mapped := map[string]any{}
+			if en, ok := ech["enable"].(bool); ok {
+				mapped["enabled"] = en
+			}
+			if cfg, ok := ech["config"].(string); ok && cfg != "" {
+				mapped["config"] = []string{cfg}
+			} else if cfgList, ok := ech["config"].([]any); ok {
+				mapped["config"] = cfgList
+			}
+			if len(mapped) > 0 {
+				tls["ech"] = mapped
+			}
+		}
 	}
 	return ""
 }
@@ -221,37 +284,48 @@ func clashTransport(o, raw map[string]any) string {
 			return "传输类型与参数不匹配"
 		}
 	case "ws":
-		transport := map[string]any{"type": "ws", "path": "/"}
-		if value, exists := raw["ws-opts"]; exists {
-			options, ok := value.(map[string]any)
-			if !ok {
-				return "WebSocket 参数无效"
-			}
-			for key, value := range options {
-				if key != "path" && key != "headers" {
-					return "WebSocket 含不支持的字段"
-				}
-				transport[key] = value
-			}
+		transport, reason := clashWSTransport(raw)
+		if reason != "" {
+			return reason
 		}
 		o["transport"] = transport
+	case "httpupgrade", "h2", "http":
+		transport, reason := clashHTTPTransport(network, raw)
+		if reason != "" {
+			return reason
+		}
+		o["transport"] = transport
+	case "quic":
+		o["transport"] = map[string]any{"type": "quic"}
 	case "grpc":
-		transport := map[string]any{"type": "grpc"}
-		if value, exists := raw["grpc-opts"]; exists {
-			options, ok := value.(map[string]any)
-			if !ok {
-				return "gRPC 参数无效"
-			}
-			for key, value := range options {
-				if key != "grpc-service-name" {
-					return "gRPC 含不支持的字段"
-				}
-				transport["service_name"] = value
-			}
+		transport, reason := clashGRPCTransport(raw)
+		if reason != "" {
+			return reason
 		}
 		o["transport"] = transport
+	case "xhttp", "splithttp":
+		return "暂不支持 XHTTP/SplitHTTP 传输（当前 sing-box 1.14 内核未内置）"
 	default:
 		return "当前不支持此 Clash 传输类型"
 	}
 	return ""
+}
+
+func clashGRPCTransport(raw map[string]any) (map[string]any, string) {
+	transport := map[string]any{"type": "grpc"}
+	value, exists := raw["grpc-opts"]
+	if !exists {
+		return transport, ""
+	}
+	options, ok := value.(map[string]any)
+	if !ok {
+		return nil, "gRPC 参数无效"
+	}
+	for key, val := range options {
+		if key != "grpc-service-name" {
+			return nil, "gRPC 含不支持的字段"
+		}
+		transport["service_name"] = val
+	}
+	return transport, ""
 }

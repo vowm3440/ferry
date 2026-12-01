@@ -102,10 +102,18 @@ func (s *System) InstallService(ctx context.Context) error {
 	return s.runServiceSetup(ctx, ctrl.Install)
 }
 
+type ServiceMaintenanceController interface {
+	SetMaintenance(bool)
+}
+
 func (s *System) UninstallService(ctx context.Context) error {
 	ctrl, err := s.requireServiceController()
 	if err != nil {
 		return err
+	}
+	if m, ok := s.session.remote.(ServiceMaintenanceController); ok {
+		m.SetMaintenance(true)
+		defer m.SetMaintenance(false)
 	}
 	_ = s.applyTun(ctx, false)
 	return ctrl.Uninstall()
@@ -123,6 +131,10 @@ func (s *System) runServiceSetup(ctx context.Context, op func() error) error {
 	hasNodes, wasRunning, proxyWasOn, restarter, err := s.session.prepareServiceSetup(ctx)
 	if err != nil {
 		return err
+	}
+	if m, ok := s.session.remote.(ServiceMaintenanceController); ok {
+		m.SetMaintenance(true)
+		defer m.SetMaintenance(false)
 	}
 	if err := op(); err != nil {
 		return err
@@ -193,12 +205,14 @@ func (s *System) requireServiceController() (ServiceController, error) {
 
 func (s *System) applyTun(ctx context.Context, on bool) error {
 	s.session.mu.Lock()
-	defer s.session.mu.Unlock()
 	next := s.session.snapshot()
 	next.Config.Inbound.Tun.Enabled = on
 	if err := s.session.reconfigure(ctx, next); err != nil {
+		s.session.mu.Unlock()
 		return err
 	}
-	s.session.markSceneManualOverrideLocked()
+	sceneStatus, emitScene := s.session.markSceneManualOverrideLocked()
+	s.session.mu.Unlock()
+	s.session.emitSceneStatus(sceneStatus, emitScene)
 	return nil
 }

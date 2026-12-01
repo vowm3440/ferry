@@ -9,50 +9,56 @@ import (
 )
 
 func (p *Process) LatencyTest(ctx context.Context, ids []string) (map[string]int, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.client == nil {
+	client := p.currentClient()
+	if client == nil {
 		return nil, errors.New("内核尚未启动")
 	}
-	return p.client.LatencyTest(ctx, ids)
+	return client.LatencyTest(ctx, ids)
 }
 func (p *Process) Connections(ctx context.Context) ([]telemetry.Connection, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.client == nil {
+	client := p.currentClient()
+	if client == nil {
 		return []telemetry.Connection{}, nil
 	}
-	return p.client.Connections(ctx)
+	return client.Connections(ctx)
 }
 func (p *Process) CloseConnection(ctx context.Context, id string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.client == nil {
+	client := p.currentClient()
+	if client == nil {
 		return errors.New("内核尚未启动")
 	}
-	return p.client.CloseConnection(ctx, id)
+	return client.CloseConnection(ctx, id)
 }
 func (p *Process) Logs(ctx context.Context, after int64, limit int) ([]telemetry.LogEntry, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.client == nil {
+	client, base := p.client, p.logBase
+	p.mu.Unlock()
+	if client == nil {
 		return []telemetry.LogEntry{}, nil
 	}
-	entries, err := p.client.Logs(ctx, max(0, after-p.logBase), limit)
+	entries, err := client.Logs(ctx, max(0, after-base), limit)
 	if err != nil {
 		return nil, err
 	}
+	p.mu.Lock()
 	for i := range entries {
-		entries[i].Seq += p.logBase
+		entries[i].Seq += base
 		p.logHigh = max(p.logHigh, entries[i].Seq)
 	}
+	p.mu.Unlock()
 	return entries, nil
 }
 func (p *Process) SetLogLevel(ctx context.Context, level string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.client == nil {
+	client := p.currentClient()
+	if client == nil {
 		return errors.New("内核尚未启动")
 	}
-	return p.client.SetLogLevel(ctx, level)
+	return client.SetLogLevel(ctx, level)
+}
+func (p *Process) InspectExit(ctx context.Context, nodeID string) (telemetry.ExitInfo, error) {
+	client := p.currentClient()
+	if client == nil {
+		return telemetry.ExitInfo{}, errors.New("内核尚未启动")
+	}
+	return client.InspectExit(ctx, nodeID)
 }

@@ -143,7 +143,7 @@ func TestSkipsWithReasonsAndNoSecrets(t *testing.T) {
 		"trojan://@a.example.com:443":                                                                              "密码",
 		"trojan://pw@a.example.com:443?security=none":                                                              "传输安全",
 		"ss://" + base64.RawURLEncoding.EncodeToString([]byte("rc4-md5:pw")) + "@a.b.com:1":                        "支持的范围",
-		"ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:pw")) + "@a.b.com:1/?plugin=obfs-local": "插件",
+		"ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:pw")) + "@a.b.com:1/?plugin=kcptun": "插件",
 		"ss://%%%":                 "无法解析",
 		"vmess://eyJhZGQiOiJhIn0=": "vmess",
 		"hysteria2://pw@a.example.com:443?obfs=invalid": "混淆",

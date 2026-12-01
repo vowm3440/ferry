@@ -13,6 +13,7 @@ import (
 type Node struct {
 	ID            string `json:"id"`
 	Tag           string `json:"tag"`
+	Alias         string `json:"alias,omitempty"`
 	Name          string `json:"name"`
 	GroupID       string `json:"groupId"`
 	Type          string `json:"type"`
@@ -26,13 +27,18 @@ type Node struct {
 	Favorite      bool   `json:"favorite"`
 }
 type Group struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Type        string   `json:"type"`
-	Members     []string `json:"members"`
-	Selected    string   `json:"selected,omitempty"`
-	TestURL     string   `json:"testUrl"`
-	IntervalMin int      `json:"intervalMin"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Type           string   `json:"type"`
+	Members        []string `json:"members"`
+	Selected       string   `json:"selected,omitempty"`
+	TestURL        string   `json:"testUrl"`
+	IntervalMin    int      `json:"intervalMin"`
+	Tolerance      uint16   `json:"tolerance,omitempty"`
+	InterruptExist bool     `json:"interruptExist,omitempty"`
+	MatchRegex     string   `json:"matchRegex,omitempty"`
+	ExcludeRegex   string   `json:"excludeRegex,omitempty"`
+	SourceSubIDs   []string `json:"sourceSubIds,omitempty"`
 }
 type NodeList struct {
 	Groups []Group `json:"groups"`
@@ -50,7 +56,12 @@ func (n *Nodes) List(context.Context) (NodeList, error) {
 			selected = g.Members[0]
 		}
 		interval, _ := time.ParseDuration(g.Interval) // already validated by RunSpec.
-		list.Groups = append(list.Groups, Group{ID: g.ID, Name: g.Name, Type: g.Type, Members: slices.Clone(g.Members), Selected: selected, TestURL: g.TestURL, IntervalMin: int(interval.Minutes())})
+		list.Groups = append(list.Groups, Group{
+			ID: g.ID, Name: g.Name, Type: g.Type, Members: slices.Clone(g.Members), Selected: selected,
+			TestURL: g.TestURL, IntervalMin: int(interval.Minutes()), Tolerance: g.Tolerance,
+			InterruptExist: g.InterruptExist, MatchRegex: g.MatchRegex, ExcludeRegex: g.ExcludeRegex,
+			SourceSubIDs: slices.Clone(g.SourceSubIDs),
+		})
 	}
 	if len(list.Groups) == 0 && len(n.session.config.Nodes) > 0 {
 		list.Groups = n.defaultGroup()
@@ -69,7 +80,7 @@ func (n *Nodes) List(context.Context) (NodeList, error) {
 func (n *Nodes) detourLabelMap() map[string]string {
 	labels := make(map[string]string, len(n.session.config.Nodes)+len(n.session.config.Groups))
 	for _, node := range n.session.config.Nodes {
-		labels[node.ID] = node.Tag
+		labels[node.ID] = node.DisplayName()
 	}
 	for _, g := range n.session.config.Groups {
 		labels[g.ID] = g.Name
@@ -88,7 +99,7 @@ func (n *Nodes) buildNodeView(node spec.Node, groups []Group, targetNames map[st
 	}
 	detour, _ := node.EffectiveDetour()
 	v := Node{
-		ID: node.ID, Tag: node.Tag, Name: node.Tag, Type: display.Type,
+		ID: node.ID, Tag: node.Tag, Alias: node.Alias, Name: node.DisplayName(), Type: display.Type,
 		Server: display.Server, Port: display.Port, Detour: detour, DetourName: targetNames[detour],
 		LatencyMs: -1, LatencyStatus: "idle", Favorite: n.session.favorites[node.ID],
 	}

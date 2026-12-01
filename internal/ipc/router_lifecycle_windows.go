@@ -28,7 +28,7 @@ func (r *Router) Close() error {
 }
 
 func (r *Router) Exited() bool {
-	svc := r.serviceClient()
+	svc := r.serviceClient(false)
 	if r.consumeServiceReplaced() {
 		return true
 	}
@@ -47,8 +47,9 @@ func (r *Router) consumeServiceReplaced() bool {
 }
 
 func (r *Router) Start(ctx context.Context, config json.RawMessage) error {
-	if svc := r.serviceClient(); svc != nil {
+	if svc := r.serviceClient(true); svc != nil {
 		if err := svc.Start(ctx, config); err != nil {
+			r.invalidateServiceCheck()
 			return err
 		}
 		r.mu.Lock()
@@ -69,40 +70,41 @@ func (r *Router) Stop(ctx context.Context) error {
 	r.svcActive = false
 	r.svcReplaced = false
 	r.mu.Unlock()
-	if svc := r.serviceClient(); svc != nil {
+	if svc := r.serviceClient(false); svc != nil {
 		return svc.Stop(ctx)
 	}
 	return r.process.Stop(ctx)
 }
 
 func (r *Router) SetMode(ctx context.Context, mode string) error {
-	if svc := r.serviceClient(); svc != nil {
+	if svc := r.serviceClient(false); svc != nil {
 		return svc.SetMode(ctx, mode)
 	}
 	return r.process.SetMode(ctx, mode)
 }
 
 func (r *Router) SelectNode(ctx context.Context, group, node string) error {
-	if svc := r.serviceClient(); svc != nil {
+	if svc := r.serviceClient(false); svc != nil {
 		return svc.SelectNode(ctx, group, node)
 	}
 	return r.process.SelectNode(ctx, group, node)
 }
 
 func (r *Router) LatencyTest(ctx context.Context, ids []string) (map[string]int, error) {
-	if svc := r.serviceClient(); svc != nil {
+	if svc := r.serviceClient(false); svc != nil {
 		return svc.LatencyTest(ctx, ids)
 	}
 	return r.process.LatencyTest(ctx, ids)
 }
 
 func (r *Router) Logs(ctx context.Context, after int64, limit int) ([]telemetry.LogEntry, error) {
-	if svc := r.serviceClient(); svc != nil {
+	if svc := r.serviceClient(false); svc != nil {
 		r.mu.Lock()
 		base := r.svcLogBase
 		r.mu.Unlock()
 		entries, err := svc.Logs(ctx, max(0, after-base), limit)
 		if err != nil {
+			r.invalidateServiceCheck()
 			return nil, err
 		}
 		return r.shiftAndTrackLogs(entries, base), nil

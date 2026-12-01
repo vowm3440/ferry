@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { CAP_QR, CAP_QR_SCREEN, CAP_SUBS_URL, hasFileDialogs, messageOfError, pickOpenFile, type Subscription } from '../lib/api';
   import ConfirmDialog from '../lib/components/ConfirmDialog.svelte';
+  import Dialog from '../lib/components/Dialog.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import { pickLocalFile, readFileBase64 } from '../lib/file-pick';
@@ -25,6 +26,7 @@
 
   let now = $state(Date.now());
   let urlOpen = $state(false);
+  let pasteOpen = $state(false);
   let screenQrConfirm = $state(false);
   let editId = $state('');
   let pending = $state<Subscription | null>(null);
@@ -36,7 +38,7 @@
   let listEl = $state<HTMLUListElement | null>(null);
   let refreshEl = $state<HTMLButtonElement | null>(null);
 
-  const locked = $derived(core.running || core.transitioning);
+  const locked = $derived(core.transitioning);
   const unavailable = $derived(locked || core.state === null);
   const canUrl = $derived(caps.has(CAP_SUBS_URL));
   const kinds = $derived<ImportKind[]>([
@@ -74,7 +76,14 @@
   }
 
   async function pick(kind: ImportKind): Promise<void> {
-    if (kind === 'paste') return paste?.focus();
+    if (kind === 'paste') {
+      if (kinds.length > 1) {
+        pasteOpen = true;
+      } else {
+        paste?.focus();
+      }
+      return;
+    }
     if (busyKind !== null) return;
     error = '';
     outcome = null;
@@ -195,7 +204,9 @@
     </div>
   {/if}
 
-  <PasteImport bind:this={paste} {locked} {unavailable} />
+  {#if kinds.length <= 1}
+    <PasteImport bind:this={paste} {locked} {unavailable} />
+  {/if}
 
   {#if subs.error !== ''}
     <div class="inline-error outcome" role="alert">
@@ -227,6 +238,9 @@
 </section>
 
 <UrlImportDialog open={urlOpen} onclose={() => (urlOpen = false)} ondone={onUrlDone} />
+<Dialog open={pasteOpen} title={tr('粘贴节点链接或配置', 'Paste Node URIs or Config')} width={540} busy={subs.importing} backdropClose={false} onclose={() => (pasteOpen = false)}>
+  <PasteImport {locked} {unavailable} embedded ondone={(sub) => { pasteOpen = false; outcome = sub; }} />
+</Dialog>
 <SubEditDialog target={editTarget} onclose={() => (editId = '')} />
 <ConfirmDialog
   open={screenQrConfirm}

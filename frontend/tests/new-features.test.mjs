@@ -32,10 +32,14 @@ test('custom rule-set reference & URL validation', () => {
 });
 
 test('split DNS server & domain rule validation', () => {
+  assert.equal(isValidDnsServerUrl('local'), true);
   assert.equal(isValidDnsServerUrl('udp://10.0.0.53'), true);
   assert.equal(isValidDnsServerUrl('https://223.5.5.5/dns-query'), true);
   assert.equal(isValidDnsServerUrl('tls://1.1.1.1:853'), true);
-  assert.equal(isValidDnsServerUrl('https://dns.example.com/dns-query'), false);
+  assert.equal(isValidDnsServerUrl('https://dns.example.com/dns-query'), true);
+  assert.equal(isValidDnsServerUrl('quic://dns.adguard-dns.com'), true);
+  assert.equal(isValidDnsServerUrl('h3://dns.google/dns-query'), true);
+  assert.equal(isValidDnsServerUrl('udp://dns.example.com'), false);
   assert.equal(isValidDnsServerUrl('udp://10.0.0.53/extra'), false);
 
   const custom = new Set(['apple-cn']);

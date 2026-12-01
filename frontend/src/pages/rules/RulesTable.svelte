@@ -1,6 +1,7 @@
 <!--
   路由规则表格：自上而下匹配。固定的首尾两条规则带锁，不能编辑、停用、移动或删除。
-  排序用「上移 / 下移」按钮，键盘可用；按钮在不能移动或有改动进行中时只是不响应，不会丢焦点。
+  支持搜索过滤、拖拽排序以及键盘友好的上移 / 下移按钮（连续调整自动防抖合并提交）；
+  规则数量超过 80 条时启用虚拟滚动。
 -->
 <script lang="ts">
   import { tick } from 'svelte';
@@ -12,6 +13,7 @@
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { rules } from '../../lib/stores/rules.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
+  import { virtualRange } from '../../lib/virtual';
   import RuleChips from './RuleChips.svelte';
 
   interface Props {
@@ -22,7 +24,15 @@
 
   let { highlightedId = '', onedit, onremove }: Props = $props();
 
+  const ROW_PX = 42;
+
   let host = $state<HTMLElement | null>(null);
+  let wrapEl = $state<HTMLDivElement | null>(null);
+  let query = $state('');
+  let dragId = $state('');
+  let dropId = $state('');
+  let scrollTop = $state(0);
+  let viewHeight = $state(520);
 
   /** 分组与节点的 id → 名称。 */
   const targetNames = $derived(
@@ -31,6 +41,35 @@
       ...nodes.list.groups.map((group): [string, string] => [group.id, group.name]),
     ]),
   );
+
+  const filtering = $derived(query.trim() !== '');
+  const indexedRules = $derived.by(() => {
+    const all = rules.list.map((rule, index) => ({ rule, index }));
+    const needle = query.trim().toLowerCase();
+    if (needle === '') return all;
+    return all.filter(({ rule }) => {
+      const hay = [rule.name, rule.action, ...rule.apps, ...rule.hosts, ...rule.ports].join('\n').toLowerCase();
+      return hay.includes(needle);
+    });
+  });
+
+  const range = $derived(virtualRange(indexedRules.length, scrollTop, viewHeight, ROW_PX, 12, 80));
+  const visibleRows = $derived(indexedRules.slice(range.start, range.end));
+
+  function updateScroll(): void {
+    if (wrapEl === null) return;
+    scrollTop = wrapEl.scrollTop;
+    viewHeight = wrapEl.clientHeight || 520;
+  }
+
+  $effect(() => {
+    const el = wrapEl;
+    if (el === null) return;
+    updateScroll();
+    const ro = new ResizeObserver(updateScroll);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
 
   function actionText(rule: Rule): string {
     void i18n.locale;
@@ -45,16 +84,51 @@
 
   async function move(rule: Rule, delta: -1 | 1): Promise<void> {
     if (rules.busy || !canMove(rules.list, rule.id, delta)) return;
-    const result = await rules.move(rule.id, delta);
-    if (!result.ok) {
-      toasts.error(result.message);
-      return;
-    }
-    // 行在表格里换了位置，浏览器会让正在用的按钮失去焦点：列表更新后放回这条规则同方向的按钮上，方便连续移动。
+    const promise = rules.move(rule.id, delta);
+    // 乐观更新后立刻保持键盘焦点在同方向的移动按钮上，方便连续按回车调整。
     await tick();
     if (document.activeElement === null || document.activeElement === document.body) {
       host?.querySelector<HTMLElement>(`[data-rule-id="${CSS.escape(rule.id)}"] [data-move="${delta}"]`)?.focus();
     }
+    const result = await promise;
+    if (!result.ok) toasts.error(result.message);
+  }
+
+  function onDragStart(event: DragEvent, rule: Rule): void {
+    if (rule.pinned === true || filtering || rules.busy) {
+      event.preventDefault();
+      return;
+    }
+    dragId = rule.id;
+    event.dataTransfer?.setData('text/plain', rule.id);
+    if (event.dataTransfer !== null) event.dataTransfer.effectAllowed = 'move';
+  }
+
+  function onDragOver(event: DragEvent, target: Rule): void {
+    if (dragId === '' || dragId === target.id || target.pinned === true) return;
+    event.preventDefault();
+    dropId = target.id;
+  }
+
+  async function onDrop(event: DragEvent, target: Rule): Promise<void> {
+    event.preventDefault();
+    const fromId = dragId;
+    dragId = '';
+    dropId = '';
+    if (fromId === '' || fromId === target.id || target.pinned === true || rules.busy) return;
+    const ids = rules.list.map((r) => r.id);
+    const fromIdx = ids.indexOf(fromId);
+    const toIdx = ids.indexOf(target.id);
+    if (fromIdx < 0 || toIdx < 0) return;
+    ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, fromId);
+    const result = await rules.reorder(ids, fromId);
+    if (!result.ok) toasts.error(result.message);
+  }
+
+  function onDragEnd(): void {
+    dragId = '';
+    dropId = '';
   }
 
   async function setEnabled(rule: Rule, on: boolean): Promise<void> {
@@ -69,7 +143,25 @@
 </script>
 
 <div class="card table-card" bind:this={host}>
-  <div class="tbl-wrap">
+  {#if rules.list.length > 5}
+    <div class="filter-bar">
+      <label class="input filter-in">
+        <Icon name="search" />
+        <input
+          type="search"
+          aria-label={tr('搜索路由规则', 'Filter routing rules')}
+          placeholder={tr('搜索规则名称、应用、域名、IP 或端口…', 'Filter by name, app, host, IP, or port…')}
+          bind:value={query}
+        />
+      </label>
+      {#if filtering}
+        <span class="muted num">{tr(`匹配 ${indexedRules.length} / ${rules.list.length} 条`, `${indexedRules.length} / ${rules.list.length} matched`)}</span>
+        <button type="button" class="btn sm ghost" onclick={() => (query = '')}>{tr('清除', 'Clear')}</button>
+      {/if}
+    </div>
+  {/if}
+
+  <div class="tbl-wrap" class:virtualized={indexedRules.length > 80} bind:this={wrapEl} onscroll={updateScroll}>
     <table class="tbl" aria-label={tr('路由规则', 'Routing rules')} aria-busy={rules.busy}>
       <thead>
         <tr>
@@ -85,14 +177,32 @@
         </tr>
       </thead>
       <tbody>
-        {#each rules.list as rule, index (rule.id)}
+        {#if range.topPx > 0}
+          <tr class="spacer" aria-hidden="true"><td colspan="9" style:height={`${range.topPx}px`}></td></tr>
+        {/if}
+        {#each visibleRows as { rule, index } (rule.id)}
           {@const pinned = rule.pinned === true}
-          <tr class:pinned class:off={!rule.enabled} class:highlighted={highlightedId !== '' && highlightedId === rule.id} data-rule-id={rule.id}>
+          <tr
+            class:pinned
+            class:off={!rule.enabled}
+            class:highlighted={highlightedId !== '' && highlightedId === rule.id}
+            class:dragging={dragId === rule.id}
+            class:drop-target={dropId === rule.id}
+            data-rule-id={rule.id}
+            draggable={!pinned && !filtering}
+            ondragstart={(event) => onDragStart(event, rule)}
+            ondragover={(event) => onDragOver(event, rule)}
+            ondrop={(event) => void onDrop(event, rule)}
+            ondragend={onDragEnd}
+          >
             <td class="order keep">
               {#if pinned}
                 <span class="lock" title={tr('固定规则：不能编辑、停用或移动', 'Pinned rule: cannot edit, disable, or move')}><Icon name="lock" /><span class="sr-only">{tr('固定规则', 'Pinned rule')}</span></span>
               {:else}
                 <span class="moves">
+                  {#if !filtering}
+                    <span class="grip" title={tr('拖拽调整顺序', 'Drag to reorder')} aria-hidden="true"><Icon name="grip" size={14} /></span>
+                  {/if}
                   <button
                     type="button"
                     class="icon-btn"
@@ -167,17 +277,52 @@
             </td>
           </tr>
         {/each}
+        {#if range.bottomPx > 0}
+          <tr class="spacer" aria-hidden="true"><td colspan="9" style:height={`${range.bottomPx}px`}></td></tr>
+        {/if}
       </tbody>
     </table>
   </div>
 </div>
 
 <style>
+  .filter-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px 6px;
+    font-size: 12px;
+  }
+
+  .filter-in {
+    flex: 1 1 220px;
+    max-width: 340px;
+  }
+
   /* 表头里只给读屏用的文字是绝对定位的：让它跟着滚动容器走，否则表格横向滚动时会把整页撑宽。 */
   .tbl-wrap {
     position: relative;
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
+  }
+
+  .tbl-wrap.virtualized {
+    max-height: 540px;
+    overflow-y: auto;
+  }
+
+  .tbl-wrap.virtualized thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--surface);
+  }
+
+  tr.spacer td {
+    padding: 0;
+    border: 0;
+    background: transparent !important;
   }
 
   .table-card {
@@ -194,12 +339,20 @@
     transition: background 0.3s ease;
   }
 
+  .tbl tr.dragging {
+    opacity: 0.4;
+  }
+
+  .tbl tr.drop-target td {
+    box-shadow: inset 0 2px 0 var(--accent);
+  }
+
   .tbl tr.off td:not(.keep) {
     opacity: 0.45;
   }
 
   .order {
-    width: 60px;
+    width: 78px;
     padding-right: 0;
   }
 
@@ -210,6 +363,14 @@
     color: var(--text-3);
   }
 
+  .grip {
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    color: var(--text-3);
+    cursor: grab;
+  }
+
   .moves,
   .ops {
     white-space: nowrap;
@@ -217,6 +378,7 @@
 
   .moves {
     display: inline-flex;
+    align-items: center;
     gap: 2px;
   }
 

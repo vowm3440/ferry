@@ -14,7 +14,7 @@ type RuleMeta struct {
 
 func compileRoute(s spec.RunSpec) (map[string]any, error) {
 	rules := []any{
-		map[string]any{"action": "sniff"},
+		map[string]any{"action": "sniff", "timeout": "100ms"},
 		map[string]any{"protocol": []string{"dns"}, "action": "hijack-dns"},
 	}
 	rules = append(rules, compileExtraInboundRules(s)...)

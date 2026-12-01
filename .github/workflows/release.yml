@@ -108,3 +108,15 @@ jobs:
             dist/Ferry-${{ steps.meta.outputs.version }}-SHA256SUMS.txt
             dist/manifest-${{ steps.meta.outputs.channel }}.json
             dist/manifest-${{ steps.meta.outputs.channel }}.json.sig
+
+      - name: Update rolling beta manifest release
+        if: steps.sign.outputs.signed == 'true' && steps.meta.outputs.channel == 'beta'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: manifest-beta
+          name: Beta Channel Manifest
+          prerelease: true
+          make_latest: false
+          files: |
+            dist/manifest-beta.json
+            dist/manifest-beta.json.sig

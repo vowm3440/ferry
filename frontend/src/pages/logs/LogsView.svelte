@@ -7,7 +7,7 @@
   import EmptyState from '../../lib/components/EmptyState.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import { i18n, tr } from '../../lib/i18n/index.svelte';
-  import { filterLogs, tailRows, type LevelFilter } from '../../lib/logs-view';
+  import { filterLogs, type LevelFilter } from '../../lib/logs-view';
   import { logLevelOptions, optionsWith } from '../../lib/settings-view';
   import { core } from '../../lib/stores/core.svelte';
   import { logs } from '../../lib/stores/logs.svelte';
@@ -32,7 +32,6 @@
   const levelOptions = $derived((void i18n.locale, optionsWith(logLevelOptions(), shownLevel)));
   const filtering = $derived(query.trim() !== '' || minLevel !== 'debug');
   const matched = $derived(filterLogs(logs.entries, minLevel, query));
-  const tail = $derived(tailRows(matched));
 
   onMount(() => {
     logs.activate();
@@ -124,7 +123,7 @@
       </EmptyState>
     </div>
   {:else}
-    <LogList rows={tail.rows} hidden={tail.hidden} />
+    <LogList rows={matched} hidden={0} />
   {/if}
 {/if}
 

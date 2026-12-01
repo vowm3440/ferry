@@ -40,6 +40,7 @@
   let restorePath = $state<string | null>(null);
   let restoreFormat = $state<'dpapi' | 'portable'>('dpapi');
   let restorePass = $state('');
+  let restoreModalError = $state('');
   let portableExportOpen = $state(false);
   let exportPass = $state('');
   let exportPassConfirm = $state('');
@@ -138,6 +139,7 @@
     const selected = await pick('restore', () => pickOpenFile({ title: tr('选择备份文件', 'Select Backup File'), kinds: [...backupKinds()] }));
     if (selected === null) return;
     restorePass = '';
+    restoreModalError = '';
     restoreFormat = 'dpapi';
     const backend = connection.backend;
     if (backend !== null && portableCapable) {
@@ -156,20 +158,32 @@
     const path = restorePath;
     if (path === null || system.task !== '') return;
     if (restoreFormat === 'portable' && restorePass === '') {
-      setError('restore', tr('请输入解密口令', 'Enter backup passphrase'));
+      restoreModalError = tr('请输入解密口令', 'Enter backup passphrase');
       return;
     }
+    restoreModalError = '';
     const pass = restorePass;
     restorePass = '';
     const result =
       restoreFormat === 'portable'
         ? await system.restorePortableBackup(path, pass)
         : await system.restoreBackup(path);
+    if (!result.ok) {
+      setError('restore', result.message);
+      if (restoreFormat === 'portable') {
+        // 跨机口令备份失败时保留所选文件与弹窗，内联提示错误，用户可直接重输口令。
+        restoreModalError = result.message;
+      } else {
+        restorePath = null;
+        restoreModalError = '';
+        await reloadAll();
+      }
+      return;
+    }
     restorePath = null;
-    // 失败时后端也可能已经改动了一部分状态，一律重新读取，界面以后端为准。
+    restoreModalError = '';
     await reloadAll();
-    if (result.ok) toasts.ok(tr('已从备份恢复', 'Restored from backup'));
-    else setError('restore', result.message);
+    toasts.ok(tr('已从备份恢复', 'Restored from backup'));
   }
 
   async function exportDiagnostics(): Promise<void> {
@@ -285,6 +299,7 @@
   oncancel={() => {
     restorePath = null;
     restorePass = '';
+    restoreModalError = '';
   }}
 >
   <p class="lead">{tr('恢复会用备份里的内容替换当前的：', 'Restoring will overwrite your current:')}</p>
@@ -295,15 +310,19 @@
   </ul>
   {#if restoreFormat === 'portable'}
     <div class="pass-wrap">
-      <label class="input">
+      <label class="input" class:invalid={restoreModalError !== ''}>
         <input
           type="password"
           autocomplete="off"
           placeholder={tr('输入此跨机备份的解密口令', 'Enter backup passphrase')}
           bind:value={restorePass}
+          oninput={() => (restoreModalError = '')}
         />
       </label>
     </div>
+  {/if}
+  {#if restoreModalError !== ''}
+    <p class="err-text" role="alert">{restoreModalError}</p>
   {/if}
   <p class="lead">
     {core.running

@@ -24,6 +24,7 @@ func TestCoreProcessEndToEnd(t *testing.T) {
 	if executable == "" {
 		t.Skip("run scripts/test.ps1 to build and exercise the core subprocess")
 	}
+	t.Setenv("FERRY_CONFIG_DIR", t.TempDir())
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "ferry-proxy-ok") }))
 	defer target.Close()
 	upstream, hits := testSOCKS(t)

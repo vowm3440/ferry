@@ -105,6 +105,7 @@ func runDesktop(session *app.Session, router *ipc.Router, lock *instance.Lock, e
 		OnShutdown: shutdownAll,
 	})
 	session.SetEmitter(func(name string, value any) { desktop.Event.Emit(name, value) })
+	go watchEndSession(ctx, shutdownAll)
 	go session.RunBackground(ctx)
 	go session.RunNetworkAutomation(ctx)
 	cfg, _ := settings.Get(ctx)
@@ -194,7 +195,7 @@ func emitSnapshots(ctx context.Context, desktop *application.App, core *app.Core
 		if state.Status != previous.Status || state.Mode != previous.Mode || state.Error != previous.Error || state.ServiceMode != previous.ServiceMode {
 			desktop.Event.Emit("core:state", state)
 		}
-		if !isHidden || winCtrl == nil || !winCtrl.IsLightweight() {
+		if !isHidden {
 			emitTelemetryStep(ctx, desktop, core, session, state.Status, previous.Status)
 		}
 		previous = state

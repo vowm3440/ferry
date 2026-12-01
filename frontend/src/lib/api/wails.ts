@@ -10,7 +10,7 @@
 
 import type { Backend, EventHandler, Unsubscribe } from './backend';
 import { toBackendError } from './errors';
-import { parseCoreState, parseGroup, parseNodeList, parseSettings, parseSubscription, parseSubscriptions, parseTraffic } from './parse';
+import { parseCoreState, parseGroup, parseNode, parseNodeDetail, parseNodeList, parseSettings, parseSubscription, parseSubscriptions, parseTraffic } from './parse';
 import {
   parseBackupInfo,
   parseCapabilities,
@@ -38,13 +38,15 @@ import {
   parseRules,
 } from './parse-rules';
 import { loadRuntime, type WailsRuntime } from './runtime';
-import { EVENT_LOGS, type BackendEvent, type CoreState, type Group, type NodeList, type SettingsValue, type Subscription, type Traffic } from './types';
+import { EVENT_LOGS, type BackendEvent, type CoreState, type Group, type Node, type NodeDetail, type NodeInput, type NodeList, type PruneResult, type SettingsValue, type SubFilter, type Subscription, type Traffic } from './types';
 import type {
   BackupInfo,
   Connection,
   DeepLink,
   DeepLinkPreview,
   ExcludePreset,
+  ExitInfo,
+  LanInterface,
   LanShare,
   LogEntry,
   NetworkFingerprint,
@@ -56,7 +58,7 @@ import type {
   UpdateState,
   VirtualAdapter,
 } from './types-inspect';
-import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
+import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackImportResult, PackPreview, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
 
 /** Go 服务所在的包路径（ferry/internal/app）。 */
 const SERVICE_PACKAGE = 'ferry/internal/app';
@@ -73,20 +75,30 @@ export const METHODS = {
   coreSnapshot: method('Core.Snapshot'),
   coreConfigure: method('Core.Configure'),
   coreLatencyTest: method('Core.LatencyTest'),
+  coreLatencyTestWithMode: method('Core.LatencyTestWithMode'),
   nodesList: method('Nodes.List'),
+  nodesGet: method('Nodes.Get'),
+  nodesSaveNode: method('Nodes.SaveNode'),
+  nodesCloneNode: method('Nodes.CloneNode'),
+  nodesRemoveNode: method('Nodes.RemoveNode'),
+  nodesSetAlias: method('Nodes.SetAlias'),
   nodesSetFavorite: method('Nodes.SetFavorite'),
   nodesSetDetour: method('Nodes.SetDetour'),
   nodesSaveGroup: method('Nodes.SaveGroup'),
   nodesRemoveGroup: method('Nodes.RemoveGroup'),
+  nodesPruneTimedOut: method('Nodes.PruneTimedOut'),
+  nodesInspectExit: method('Nodes.InspectExit'),
   subsList: method('Subs.List'),
   subsAddFromText: method('Subs.AddFromText'),
   subsAddFromURL: method('Subs.AddFromURL'),
+  subsAddFromURLWithUA: method('Subs.AddFromURLWithUA'),
   subsAddFromFile: method('Subs.AddFromFile'),
   subsImportFromQR: method('Subs.ImportFromQR'),
   subsCaptureScreenQR: method('Subs.CaptureScreenQR'),
   subsRename: method('Subs.Rename'),
   subsSetAutoUpdate: method('Subs.SetAutoUpdate'),
   subsSetUserAgent: method('Subs.SetUserAgent'),
+  subsSetFilter: method('Subs.SetFilter'),
   subsUpdate: method('Subs.Update'),
   subsUpdateAll: method('Subs.UpdateAll'),
   subsRemove: method('Subs.Remove'),
@@ -95,6 +107,8 @@ export const METHODS = {
   subsQrSvg: method('Subs.QRSvg'),
   subsShareDeepLink: method('Subs.ShareDeepLink'),
   lanShareStart: method('Subs.LanShareStart'),
+  lanShareStartOn: method('Subs.LanShareStartOn'),
+  lanShareInterfaces: method('Subs.LanShareInterfaces'),
   lanShareStop: method('Subs.LanShareStop'),
   lanShareStatus: method('Subs.LanShareStatus'),
   connsSnapshot: method('Connections.Snapshot'),
@@ -117,6 +131,9 @@ export const METHODS = {
   rulesTest: method('Rules.Test'),
   rulesDefaultLazyPreset: method('Rules.DefaultLazyPreset'),
   rulesApplyLazyPreset: method('Rules.ApplyLazyPreset'),
+  rulesExportPack: method('Rules.ExportPack'),
+  rulesPreviewPack: method('Rules.PreviewPack'),
+  rulesImportPack: method('Rules.ImportPack'),
   appGroupsList: method('AppGroups.List'),
   appGroupsSave: method('AppGroups.Save'),
   appGroupsAddApp: method('AppGroups.AddApp'),
@@ -128,6 +145,7 @@ export const METHODS = {
   ruleSetsRemove: method('RuleSets.Remove'),
   settingsGet: method('Settings.Get'),
   settingsSet: method('Settings.Set'),
+  settingsSetLanguage: method('Settings.SetLanguage'),
   capabilities: method('System.Capabilities'),
   sysProxyStatus: method('System.SysProxyStatus'),
   setSysProxy: method('System.SetSysProxy'),
@@ -236,10 +254,34 @@ class WailsBackend implements Backend {
     return parseLatencyResult(await this.#invoke(METHODS.coreLatencyTest, ids));
   }
 
+  async coreLatencyTestWithMode(ids: string[], mode: string): Promise<Record<string, number>> {
+    return parseLatencyResult(await this.#invoke(METHODS.coreLatencyTestWithMode, ids, mode));
+  }
+
   // ---- Nodes ----
 
   async nodesList(): Promise<NodeList> {
     return parseNodeList(await this.#invoke(METHODS.nodesList));
+  }
+
+  async nodesGet(id: string): Promise<NodeDetail> {
+    return parseNodeDetail(await this.#invoke(METHODS.nodesGet, id));
+  }
+
+  async nodesSaveNode(input: NodeInput): Promise<Node> {
+    return parseNode(await this.#invoke(METHODS.nodesSaveNode, input));
+  }
+
+  async nodesCloneNode(id: string, newTag: string, detour: string): Promise<Node> {
+    return parseNode(await this.#invoke(METHODS.nodesCloneNode, id, newTag, detour));
+  }
+
+  nodesRemoveNode(id: string): Promise<void> {
+    return this.#run(METHODS.nodesRemoveNode, id);
+  }
+
+  nodesSetAlias(id: string, alias: string): Promise<void> {
+    return this.#run(METHODS.nodesSetAlias, id, alias);
   }
 
   nodesSetFavorite(id: string, on: boolean): Promise<void> {
@@ -258,6 +300,14 @@ class WailsBackend implements Backend {
     return this.#run(METHODS.nodesRemoveGroup, id);
   }
 
+  async nodesPruneTimedOut(): Promise<PruneResult> {
+    return (await this.#invoke(METHODS.nodesPruneTimedOut)) as PruneResult;
+  }
+
+  async nodesInspectExit(nodeId: string): Promise<ExitInfo> {
+    return (await this.#invoke(METHODS.nodesInspectExit, nodeId)) as ExitInfo;
+  }
+
   // ---- Subs ----
 
   async subsList(): Promise<Subscription[]> {
@@ -270,6 +320,10 @@ class WailsBackend implements Backend {
 
   async subsAddFromURL(name: string, url: string, autoUpdate: boolean): Promise<Subscription> {
     return parseSubscription(await this.#invoke(METHODS.subsAddFromURL, name, url, autoUpdate));
+  }
+
+  async subsAddFromURLWithUA(name: string, url: string, autoUpdate: boolean, customUA: string): Promise<Subscription> {
+    return parseSubscription(await this.#invoke(METHODS.subsAddFromURLWithUA, name, url, autoUpdate, customUA));
   }
 
   async subsAddFromFile(path: string): Promise<Subscription> {
@@ -294,6 +348,10 @@ class WailsBackend implements Backend {
 
   subsSetUserAgent(id: string, ua: string): Promise<void> {
     return this.#run(METHODS.subsSetUserAgent, id, ua);
+  }
+
+  subsSetFilter(id: string, filter: SubFilter): Promise<void> {
+    return this.#run(METHODS.subsSetFilter, id, filter);
   }
 
   subsUpdate(id: string): Promise<void> {
@@ -329,6 +387,15 @@ class WailsBackend implements Backend {
 
   async lanShareStart(): Promise<LanShare> {
     return parseLanShare(await this.#invoke(METHODS.lanShareStart));
+  }
+
+  async lanShareStartOn(bindIP: string): Promise<LanShare> {
+    return parseLanShare(await this.#invoke(METHODS.lanShareStartOn, bindIP));
+  }
+
+  async lanShareInterfaces(): Promise<LanInterface[]> {
+    const raw = await this.#invoke(METHODS.lanShareInterfaces);
+    return Array.isArray(raw) ? (raw as LanInterface[]) : [];
   }
 
   lanShareStop(): Promise<void> {
@@ -425,6 +492,18 @@ class WailsBackend implements Backend {
     return parseApplyPresetResult(await this.#invoke(METHODS.rulesApplyLazyPreset, opts));
   }
 
+  async rulesExportPack(name: string, description: string): Promise<string> {
+    return asText(await this.#invoke(METHODS.rulesExportPack, name, description));
+  }
+
+  async rulesPreviewPack(content: string): Promise<PackPreview> {
+    return (await this.#invoke(METHODS.rulesPreviewPack, content)) as PackPreview;
+  }
+
+  async rulesImportPack(content: string, mode: string): Promise<PackImportResult> {
+    return (await this.#invoke(METHODS.rulesImportPack, content, mode)) as PackImportResult;
+  }
+
   async appGroupsList(): Promise<AppGroup[]> {
     return parseAppGroups(await this.#invoke(METHODS.appGroupsList));
   }
@@ -469,6 +548,10 @@ class WailsBackend implements Backend {
 
   settingsSet(value: SettingsValue): Promise<void> {
     return this.#run(METHODS.settingsSet, value);
+  }
+
+  settingsSetLanguage(lang: string): Promise<void> {
+    return this.#run(METHODS.settingsSetLanguage, lang);
   }
 
   // ---- System ----

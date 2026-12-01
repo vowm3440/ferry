@@ -73,6 +73,23 @@ export function mergeEntries(
   floor: number,
   max: number = LOG_RING_MAX,
 ): readonly LogEntry[] {
+  if (incoming.length === 0) return ring;
+  const tailSeq = lastSeq(ring);
+  // 绝大多数实时日志推送都是严格递增追加的：O(k) 快路径，避免重建 2000 元素的 Set 和全量排序。
+  let prevSeq = Math.max(tailSeq, floor);
+  let strictlyAppend = true;
+  for (const item of incoming) {
+    if (item.seq <= prevSeq) {
+      strictlyAppend = false;
+      break;
+    }
+    prevSeq = item.seq;
+  }
+  if (strictlyAppend) {
+    const merged = [...ring, ...incoming];
+    return merged.length > max ? merged.slice(merged.length - max) : merged;
+  }
+
   const known = new Set(ring.map((item) => item.seq));
   const fresh = new Map<number, LogEntry>();
   for (const item of incoming) {

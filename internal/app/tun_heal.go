@@ -23,6 +23,7 @@ type tunHealer struct {
 	lastHealAt  time.Time
 	failures    []time.Time
 	pausedUntil time.Time
+	healCount   int
 	now         func() time.Time
 	tunHealthy  func() bool
 }
@@ -113,10 +114,40 @@ func (h *tunHealer) allowAttempt(now time.Time) bool {
 	return true
 }
 
+func (s *Session) isCoreResponsive(ctx context.Context) bool {
+	s.mu.Lock()
+	tunOn := s.config.Inbound.Tun.Enabled
+	desired := s.recovery.desired
+	remote := s.remote
+	s.mu.Unlock()
+	if !tunOn || remote == nil {
+		return true
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	st, err := remote.Status(probeCtx)
+	if err != nil {
+		return false
+	}
+	if st.Status != "running" {
+		return !desired
+	}
+	_, err = remote.Snapshot(probeCtx)
+	return err == nil
+}
+
+func (s *Session) TunHealCount() int {
+	h := s.ensureTunHealer()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.healCount
+}
+
 func (h *tunHealer) recordSuccess(now time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.lastHealAt = now
+	h.healCount++
 	h.failures = nil
 	h.pausedUntil = time.Time{}
 }

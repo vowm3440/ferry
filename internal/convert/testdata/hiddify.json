@@ -1,0 +1,49 @@
+{
+  "inbounds": [
+    { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 12334 }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "select",
+      "outbounds": ["auto", "DE-Hiddify-VLESS", "NL-Hiddify-Hy2", "direct"]
+    },
+    {
+      "type": "urltest",
+      "tag": "auto",
+      "outbounds": ["DE-Hiddify-VLESS", "NL-Hiddify-Hy2"],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "5m",
+      "tolerance": 100
+    },
+    {
+      "type": "vless",
+      "tag": "DE-Hiddify-VLESS",
+      "server": "de.hiddify.example.com",
+      "server_port": 443,
+      "uuid": "77777777-7777-7777-7777-777777777777",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "de.hiddify.example.com",
+        "utls": { "enabled": true, "fingerprint": "chrome" },
+        "fragment": true
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "NL-Hiddify-Hy2",
+      "server": "nl.hiddify.example.com",
+      "server_port": 443,
+      "password": "hiddify-hy2-password",
+      "tls": {
+        "enabled": true,
+        "server_name": "nl.hiddify.example.com",
+        "alpn": ["h3"]
+      }
+    },
+    { "type": "direct", "tag": "direct" },
+    { "type": "block", "tag": "block" }
+  ],
+  "route": { "final": "select" }
+}

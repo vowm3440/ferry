@@ -29,7 +29,8 @@ func (s *Subs) Update(ctx context.Context, id string) (err error) {
 	}()
 	s.progress(id, "fetch", "")
 	ua := effectiveSubUA(state.Subs[i].CustomUA, state.Settings.SubscriptionUA)
-	body, headers, err := fetchSubscription(ctx, state.Subs[i].URL, ua)
+	proxyURL := s.session.runningProxyURL(ctx)
+	body, headers, err := fetchSubscriptionWithOptions(ctx, state.Subs[i].URL, ua, proxyURL, state.Settings.GitHubMirror)
 	if err != nil {
 		return err
 	}
@@ -58,31 +59,36 @@ func (s *Subs) applyUpdate(ctx context.Context, id string, revision uint64, rawB
 		return errors.New("订阅已删除")
 	}
 	sub := next.Subs[i]
+	filteredNodes, filterSkipped, err := applySubFilter(parsed.Nodes, sub.Filter)
+	if err != nil {
+		return err
+	}
+	parsed.Nodes = filteredNodes
+	parsed.Skipped = append(slices.Clone(parsed.Skipped), filterSkipped...)
+	oldNodes := slices.Clone(next.Config.Nodes)
 	other := slices.DeleteFunc(slices.Clone(next.Config.Nodes), func(node spec.Node) bool { return slices.Contains(sub.NodeIDs, node.ID) })
 	fresh, skipped := withoutExisting(parsed, other)
 	if len(fresh) == 0 {
 		return noNodesError(skipped)
 	}
+	idMap, carried := buildNodeMigrationMap(oldNodes, sub.NodeIDs, fresh)
 	next.Config.Nodes = append(other, fresh...)
 	next.Config.Groups = slices.DeleteFunc(slices.Clone(next.Config.Groups), func(group spec.Group) bool { return slices.Contains(sub.GroupIDs, group.ID) })
 	groupIDs := mergeImportedGroups(&next.Config, parsed.Groups)
-	if err := validateImportedConfig(next.Config); err != nil {
-		return err
-	}
+	migrateSubscriptionRefs(&next, sub.NodeIDs, fresh, idMap, carried)
 	ua := effectiveSubUA(sub.CustomUA, next.Settings.SubscriptionUA)
 	view := subscriptionMetadata(headers, sub.URL, ua, sub.View.AutoUpdate, sub.View.IntervalHours)
 	applyDetectedUsage(&view, rawBody, parsed.Nodes)
 	view.ID, view.Name, view.NodeCount, view.GroupCount = id, sub.View.Name, len(fresh), len(groupIDs)
 	view.Warnings = mergeSubWarnings(view.Warnings, parsed.Warnings)
 	view.Skipped = skipped
+	view.Filter = sub.Filter
 	view.LastUpdatedAt, view.Status = time.Now().UnixMilli(), "ok"
-	next.Subs[i] = savedSubscription{View: view, NodeIDs: nodeIDs(fresh), GroupIDs: groupIDs, URL: sub.URL, CustomUA: sub.CustomUA}
-	for _, removed := range sub.NodeIDs {
-		if !slices.Contains(next.Subs[i].NodeIDs, removed) {
-			delete(next.Favorites, removed)
-		}
+	next.Subs[i] = savedSubscription{View: view, NodeIDs: nodeIDs(fresh), GroupIDs: groupIDs, URL: sub.URL, CustomUA: sub.CustomUA, Filter: sub.Filter}
+	syncDynamicGroups(&next)
+	if err := validateImportedConfig(next.Config); err != nil {
+		return err
 	}
-	next.Selected = map[string]string{}
 	return s.session.reconfigure(ctx, next)
 }
 
@@ -118,22 +124,30 @@ func (s *Subs) UpdateAll(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
+const initialRuleSetSyncDelay = 45 * time.Second
+
 func (s *Session) RunBackground(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	initialRuleSetTimer := time.NewTimer(initialRuleSetSyncDelay)
+	defer initialRuleSetTimer.Stop()
+	s.Subs().updateDue(ctx, time.Now())
 	for {
-		now := time.Now()
-		s.Subs().updateDue(ctx, now)
-		s.syncRuleSetsIfDue(ctx, now)
 		select {
 		case <-ctx.Done():
 			return
+		case <-initialRuleSetTimer.C:
+			s.syncRuleSetsIfDue(ctx, time.Now())
 		case <-ticker.C:
+			now := time.Now()
+			s.Subs().updateDue(ctx, now)
+			s.syncRuleSetsIfDue(ctx, now)
 		}
 	}
 }
 
 func (s *Session) syncRuleSetsIfDue(ctx context.Context, now time.Time) {
+	s.seedRuleSetSyncFromDisk(ctx)
 	dueIDs, prevBuiltin, prevCustom := s.collectDueRuleSets(now)
 	if len(dueIDs) == 0 {
 		return
@@ -144,6 +158,50 @@ func (s *Session) syncRuleSetsIfDue(ctx context.Context, now time.Time) {
 		s.customSetSync = prevCustom
 		s.mu.Unlock()
 	}
+}
+
+func (s *Session) seedRuleSetSyncFromDisk(ctx context.Context) {
+	s.mu.Lock()
+	needsSeed := s.lastRuleSetSync == 0 || len(s.customSetSync) == 0
+	manager, ok := s.remote.(ipc.RuleSetManager)
+	s.mu.Unlock()
+	if !needsSeed || !ok {
+		return
+	}
+	items, err := manager.RuleSetList(ctx)
+	if err != nil {
+		return
+	}
+	var oldestBuiltin int64
+	builtinReady := 0
+	builtinTotal := len(spec.RuleSetCatalogIDs())
+	customUpdated := map[string]int64{}
+	for _, it := range items {
+		if it.Status != "ready" || it.UpdatedAt <= 0 {
+			continue
+		}
+		if it.Custom {
+			customUpdated[it.ID] = it.UpdatedAt
+			continue
+		}
+		builtinReady++
+		if oldestBuiltin == 0 || it.UpdatedAt < oldestBuiltin {
+			oldestBuiltin = it.UpdatedAt
+		}
+	}
+	s.mu.Lock()
+	if s.lastRuleSetSync == 0 && builtinReady == builtinTotal && oldestBuiltin > 0 {
+		s.lastRuleSetSync = oldestBuiltin
+	}
+	if s.customSetSync == nil {
+		s.customSetSync = map[string]int64{}
+	}
+	for id, ts := range customUpdated {
+		if s.customSetSync[id] == 0 {
+			s.customSetSync[id] = ts
+		}
+	}
+	s.mu.Unlock()
 }
 
 func (s *Session) collectDueRuleSets(now time.Time) ([]string, int64, map[string]int64) {

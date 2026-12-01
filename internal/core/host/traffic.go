@@ -2,18 +2,48 @@ package host
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"time"
 )
 
+const connectionsCacheTTL = 450 * time.Millisecond
+
+type rawConnectionsPayload struct {
+	UploadTotal   int64           `json:"uploadTotal"`
+	DownloadTotal int64           `json:"downloadTotal"`
+	Memory        int64           `json:"memory"`
+	Connections   []rawConnection `json:"connections"`
+}
+
 type connectionSnapshot struct {
-	UploadTotal        int64             `json:"uploadTotal"`
-	DownloadTotal      int64             `json:"downloadTotal"`
-	ProxyDownloadTotal int64             `json:"-"`
-	HasProxyDown       bool              `json:"-"`
-	Memory             int64             `json:"memory"`
-	Connections        []json.RawMessage `json:"connections"`
+	UploadTotal        int64
+	DownloadTotal      int64
+	ProxyUploadTotal   int64
+	ProxyDownloadTotal int64
+	HasProxyTotals     bool
+	Memory             int64
+	ActiveConns        int64
+}
+
+func (h *Host) fetchRawConnections(ctx context.Context, running *instance) (*rawConnectionsPayload, error) {
+	h.mu.RLock()
+	if h.current == running && h.connCache != nil && time.Since(h.connCacheAt) < connectionsCacheTTL {
+		cached := h.connCache
+		h.mu.RUnlock()
+		return cached, nil
+	}
+	h.mu.RUnlock()
+	var payload rawConnectionsPayload
+	if err := running.request(ctx, http.MethodGet, "/connections", nil, &payload); err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	if h.current == running {
+		h.connCache = &payload
+		h.connCacheAt = time.Now()
+	}
+	h.mu.Unlock()
+	return &payload, nil
 }
 
 func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
@@ -24,8 +54,8 @@ func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
 	if running == nil {
 		return zeroTraffic(), nil
 	}
-	var snapshot connectionSnapshot
-	if err := running.request(ctx, http.MethodGet, "/connections", nil, &snapshot); err != nil {
+	payload, err := h.fetchRawConnections(ctx, running)
+	if err != nil {
 		return zeroTraffic(), err
 	}
 	h.mu.Lock()
@@ -33,9 +63,16 @@ func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
 	if h.current != running {
 		return zeroTraffic(), nil
 	}
+	snapshot := connectionSnapshot{
+		UploadTotal:   payload.UploadTotal,
+		DownloadTotal: payload.DownloadTotal,
+		Memory:        payload.Memory,
+		ActiveConns:   int64(len(payload.Connections)),
+	}
 	if running.proxyTraffic != nil {
+		snapshot.ProxyUploadTotal = running.proxyTraffic.Upload()
 		snapshot.ProxyDownloadTotal = running.proxyTraffic.Download()
-		snapshot.HasProxyDown = true
+		snapshot.HasProxyTotals = true
 	}
 	h.updateTraffic(snapshot)
 	result := h.traffic
@@ -48,7 +85,7 @@ func (h *Host) updateTraffic(snapshot connectionSnapshot) {
 	if snapshot.UploadTotal < h.totalUpload || snapshot.DownloadTotal < h.totalDownload {
 		return
 	}
-	if snapshot.HasProxyDown && snapshot.ProxyDownloadTotal < h.traffic.TotalDown {
+	if snapshot.HasProxyTotals && (snapshot.ProxyDownloadTotal < h.traffic.TotalDown || snapshot.ProxyUploadTotal < h.traffic.TotalUp) {
 		return
 	}
 	now := time.Now()
@@ -62,12 +99,12 @@ func (h *Host) updateTraffic(snapshot connectionSnapshot) {
 		h.rateUpload, h.rateDownload = snapshot.UploadTotal, snapshot.DownloadTotal
 	}
 	h.totalUpload, h.totalDownload = snapshot.UploadTotal, snapshot.DownloadTotal
-	totalDown := snapshot.DownloadTotal
-	if snapshot.HasProxyDown {
-		totalDown = snapshot.ProxyDownloadTotal
+	totalUp, totalDown := snapshot.UploadTotal, snapshot.DownloadTotal
+	if snapshot.HasProxyTotals {
+		totalUp, totalDown = snapshot.ProxyUploadTotal, snapshot.ProxyDownloadTotal
 	}
-	h.traffic.TotalUp, h.traffic.TotalDown = snapshot.UploadTotal, totalDown
-	h.traffic.ActiveConns, h.traffic.MemoryBytes = int64(len(snapshot.Connections)), snapshot.Memory
+	h.traffic.TotalUp, h.traffic.TotalDown = totalUp, totalDown
+	h.traffic.ActiveConns, h.traffic.MemoryBytes = snapshot.ActiveConns, snapshot.Memory
 	h.state.MemoryBytes = snapshot.Memory
 }
 

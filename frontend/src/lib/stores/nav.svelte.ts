@@ -30,17 +30,23 @@ export function pageTitle(page: PageMeta): string {
 
 class NavStore {
   current = $state<PageId>('overview');
+  /** 键盘快捷键（Ctrl+1…7）切换时跳过入场淡入动画。 */
+  viaKeyboard = $state(false);
 
   meta = $derived<PageMeta>(PAGES.find((page) => page.id === this.current) ?? FALLBACK_PAGE);
 
   go(id: PageId): void {
+    this.viaKeyboard = false;
     this.current = id;
   }
 
   /** 供 Ctrl+1…7 使用：按侧栏顺序跳转，越界时忽略。 */
   goIndex(index: number): void {
     const page = PAGES[index];
-    if (page !== undefined) this.current = page.id;
+    if (page !== undefined) {
+      this.viaKeyboard = true;
+      this.current = page.id;
+    }
   }
 }
 

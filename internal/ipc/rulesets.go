@@ -17,6 +17,10 @@ type CustomRuleSetManager interface {
 	RuleSetDelete(context.Context, string) error
 }
 
+type RuleSetMirrorManager interface {
+	RuleSetSetMirror(context.Context, string) error
+}
+
 func registerRuleSets(mux *http.ServeMux, b Backend) {
 	manager, ok := b.(RuleSetManager)
 	if !ok {
@@ -25,7 +29,7 @@ func registerRuleSets(mux *http.ServeMux, b Backend) {
 	mux.HandleFunc("GET /v1/rulesets", func(w http.ResponseWriter, r *http.Request) {
 		values, err := manager.RuleSetList(r.Context())
 		if err != nil {
-			failure(w)
+			failureErr(w, err)
 			return
 		}
 		writeJSON(w, 200, values)
@@ -65,6 +69,17 @@ func registerCustomRuleSets(mux *http.ServeMux, b Backend) {
 		}
 		complete(w, custom.RuleSetDelete(r.Context(), value.ID))
 	})
+	if mirror, ok := b.(RuleSetMirrorManager); ok {
+		mux.HandleFunc("POST /v1/rulesets/mirror", func(w http.ResponseWriter, r *http.Request) {
+			var value struct {
+				Prefix string `json:"prefix"`
+			}
+			if !readJSON(w, r, &value) {
+				return
+			}
+			complete(w, mirror.RuleSetSetMirror(r.Context(), value.Prefix))
+		})
+	}
 }
 
 func (c *Client) RuleSetList(ctx context.Context) ([]telemetry.RuleSetInfo, error) {
@@ -89,4 +104,9 @@ func (c *Client) RuleSetDelete(ctx context.Context, id string) error {
 	return c.call(ctx, "POST", "/v1/rulesets/delete", struct {
 		ID string `json:"id"`
 	}{id}, nil)
+}
+func (c *Client) RuleSetSetMirror(ctx context.Context, prefix string) error {
+	return c.call(ctx, "POST", "/v1/rulesets/mirror", struct {
+		Prefix string `json:"prefix"`
+	}{prefix}, nil)
 }

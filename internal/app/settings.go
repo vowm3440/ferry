@@ -1,10 +1,15 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/url"
 	"slices"
+	"strings"
 
+	"ferry/internal/ipc"
 	"ferry/internal/spec"
 )
 
@@ -37,6 +42,21 @@ func cloneDNSRules(rules []spec.DNSRule) []spec.DNSRule {
 	return out
 }
 
+func cloneDNSHosts(hosts []spec.HostEntry) []spec.HostEntry {
+	if len(hosts) == 0 {
+		return []spec.HostEntry{}
+	}
+	out := make([]spec.HostEntry, len(hosts))
+	for i, h := range hosts {
+		h.IPs = slices.Clone(h.IPs)
+		if h.IPs == nil {
+			h.IPs = []string{}
+		}
+		out[i] = h
+	}
+	return out
+}
+
 func cloneExtraInbounds(items []spec.PortBinding) []spec.PortBinding {
 	if len(items) == 0 {
 		return []spec.PortBinding{}
@@ -54,7 +74,7 @@ func fromSpec(v SettingsValue, s spec.RunSpec) SettingsValue {
 	}
 	v.DNS = DNSSettings{
 		Remote: s.DNS.Remote, Direct: s.DNS.Direct, Strategy: s.DNS.Strategy,
-		Servers: cloneDNSServers(s.DNS.Servers), Rules: cloneDNSRules(s.DNS.Rules),
+		Servers: cloneDNSServers(s.DNS.Servers), Rules: cloneDNSRules(s.DNS.Rules), Hosts: cloneDNSHosts(s.DNS.Hosts),
 	}
 	if v.RuleSetUpdateHours == 0 {
 		v.RuleSetUpdateHours = 24
@@ -72,10 +92,35 @@ func (s *Settings) Get(context.Context) (SettingsValue, error) {
 	v.Tun.Excludes = slices.Clone(v.Tun.Excludes)
 	v.DNS.Servers = cloneDNSServers(v.DNS.Servers)
 	v.DNS.Rules = cloneDNSRules(v.DNS.Rules)
+	v.DNS.Hosts = cloneDNSHosts(v.DNS.Hosts)
 	if v.RuleSetUpdateHours == 0 {
 		v.RuleSetUpdateHours = 24
 	}
 	return v, nil
+}
+
+// SetLanguage persists the UI language immediately without stopping or reloading the core.
+func (s *Settings) SetLanguage(_ context.Context, lang string) error {
+	if lang != "zh-CN" && lang != "en-US" {
+		return errors.New("语言设置无效")
+	}
+	s.session.mu.Lock()
+	if s.session.settings.Language == lang {
+		s.session.mu.Unlock()
+		return nil
+	}
+	next := s.session.snapshot()
+	next.Settings.Language = lang
+	langHook := s.session.languageHook
+	err := s.session.commit(next)
+	s.session.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if langHook != nil {
+		langHook(lang)
+	}
+	return nil
 }
 
 func (s *Settings) Set(ctx context.Context, v SettingsValue) error {
@@ -84,20 +129,20 @@ func (s *Settings) Set(ctx context.Context, v SettingsValue) error {
 	}
 	v = normalizeSettingsInput(v)
 	s.session.mu.Lock()
-	defer s.session.mu.Unlock()
-	if err := s.session.requireStopped(ctx, "请先停止内核，再修改设置"); err != nil {
-		return err
-	}
 	config := applySettingsToConfig(s.session.config, v)
 	if err := config.Validate(); err != nil {
+		s.session.mu.Unlock()
 		return err
 	}
 	next := s.session.snapshot()
 	next.Config, next.Settings = config, v
 	syncInheritedSubUA(&next)
+	prevPort := s.session.config.Inbound.MixedPort
 	lightweightChanged, langChanged := v.Lightweight != s.session.settings.Lightweight, v.Language != s.session.settings.Language
 	hook, langHook := s.session.lightweightHook, s.session.languageHook
-	if err := s.commitSettingsWithAutoStart(next, v.AutoStart); err != nil {
+	err := s.applySettingsLocked(ctx, next, v.AutoStart, prevPort)
+	s.session.mu.Unlock()
+	if err != nil {
 		return err
 	}
 	if lightweightChanged && hook != nil {
@@ -105,6 +150,39 @@ func (s *Settings) Set(ctx context.Context, v SettingsValue) error {
 	}
 	if langChanged && langHook != nil {
 		langHook(v.Language)
+	}
+	if mirror, ok := s.session.remote.(ipc.RuleSetMirrorManager); ok {
+		_ = mirror.RuleSetSetMirror(ctx, v.GitHubMirror)
+	}
+	return nil
+}
+
+func (s *Settings) applySettingsLocked(ctx context.Context, next savedSession, autoStart bool, prevPort uint16) error {
+	oldBytes, _ := json.Marshal(s.session.config)
+	newBytes, _ := json.Marshal(next.Config)
+	if bytes.Equal(oldBytes, newBytes) {
+		return s.commitSettingsWithAutoStart(next, autoStart)
+	}
+	if err := s.applyAutoStartChange(autoStart); err != nil {
+		return err
+	}
+	if err := s.session.reconfigure(ctx, next); err != nil {
+		if s.session.autoStart != nil && autoStart != s.session.settings.AutoStart {
+			_ = s.session.autoStart.Set(s.session.settings.AutoStart)
+		}
+		return err
+	}
+	if prevPort != next.Config.Inbound.MixedPort && s.session.proxy != nil {
+		if on, _, err := s.session.proxy.Status(); err == nil && on {
+			_ = s.session.proxy.Enable(int(next.Config.Inbound.MixedPort))
+		}
+	}
+	return nil
+}
+
+func (s *Settings) applyAutoStartChange(autoStart bool) error {
+	if s.session.autoStart != nil && autoStart != s.session.settings.AutoStart {
+		return s.session.autoStart.Set(autoStart)
 	}
 	return nil
 }
@@ -118,9 +196,11 @@ func normalizeSettingsInput(v SettingsValue) SettingsValue {
 	}
 	v.DNS.Servers = cloneDNSServers(v.DNS.Servers)
 	v.DNS.Rules = cloneDNSRules(v.DNS.Rules)
+	v.DNS.Hosts = cloneDNSHosts(v.DNS.Hosts)
 	if v.RuleSetUpdateHours == 0 {
 		v.RuleSetUpdateHours = 24
 	}
+	v.GitHubMirror = normalizeGitHubMirror(v.GitHubMirror)
 	return v
 }
 
@@ -136,7 +216,7 @@ func applySettingsToConfig(config spec.RunSpec, v SettingsValue) spec.RunSpec {
 	config.Inbound.Tun = tun
 	config.DNS = spec.DNS{
 		Mode: "redirhost", Remote: v.DNS.Remote, Direct: v.DNS.Direct, Strategy: v.DNS.Strategy,
-		Servers: cloneDNSServers(v.DNS.Servers), Rules: cloneDNSRules(v.DNS.Rules),
+		Servers: cloneDNSServers(v.DNS.Servers), Rules: cloneDNSRules(v.DNS.Rules), Hosts: cloneDNSHosts(v.DNS.Hosts),
 	}
 	if v.Tun.FakeIP {
 		config.DNS.Mode = "fakeip"
@@ -189,5 +269,34 @@ func validateSettings(v SettingsValue) error {
 	if v.UpdateChannel != "stable" && v.UpdateChannel != "beta" {
 		return errors.New("更新通道无效")
 	}
+	if err := validateGitHubMirror(v.GitHubMirror); err != nil {
+		return err
+	}
 	return validateScenes(v.Scenes)
+}
+
+func normalizeGitHubMirror(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.HasSuffix(trimmed, "/") {
+		trimmed += "/"
+	}
+	return trimmed
+}
+
+func validateGitHubMirror(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || len(trimmed) > 256 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("GitHub 加速镜像须为有效的公网 HTTPS 前缀（如 https://ghfast.top/）")
+	}
+	if !isPublicSubscriptionHost(u.Hostname()) {
+		return errors.New("GitHub 加速镜像不能指向本机或内网地址")
+	}
+	return nil
 }

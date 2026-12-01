@@ -158,7 +158,7 @@ func normalizeGroupKind(rawKind string) (string, bool, string) {
 	case "urltest", "url-test":
 		return "urltest", false, ""
 	case "fallback":
-		return "urltest", true, ""
+		return "fallback", true, ""
 	default:
 		if plainWord(rawKind) {
 			return "", false, "暂不支持 " + rawKind + " 类型分组，已跳过"

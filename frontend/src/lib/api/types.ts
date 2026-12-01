@@ -15,6 +15,7 @@ export interface CoreState {
   version: string;
   coreVersion: string;
   serviceMode: boolean;
+  restartCount?: number;
   error?: string;
 }
 
@@ -34,6 +35,7 @@ export interface Traffic {
 export interface Node {
   id: string;
   tag: string;
+  alias?: string;
   name: string;
   groupId: string;
   type: string;
@@ -48,6 +50,25 @@ export interface Node {
   favorite: boolean;
 }
 
+export interface NodeInput {
+  id: string;
+  tag: string;
+  alias?: string;
+  detour?: string;
+  outboundJson: string;
+  groupId?: string;
+}
+
+export interface NodeDetail {
+  node: Node;
+  outboundJson: string;
+}
+
+export interface PruneResult {
+  removed: number;
+  skipped: number;
+}
+
 /** Nodes.List() 里的分组（internal/app.Group）。 */
 export interface Group {
   id: string;
@@ -57,6 +78,11 @@ export interface Group {
   selected?: string;
   testUrl: string;
   intervalMin: number;
+  tolerance?: number;
+  interruptExist?: boolean;
+  matchRegex?: string;
+  excludeRegex?: string;
+  sourceSubIds?: string[];
 }
 
 /** Nodes.List() 的返回值。未配置节点时两个数组为空，不会是 null。 */
@@ -69,6 +95,14 @@ export interface NodeList {
 export interface SkippedLine {
   line: number;
   reason: string;
+}
+
+export interface SubFilter {
+  excludeRegex?: string;
+  includeRegex?: string;
+  renamePrefix?: string;
+  renameFind?: string;
+  renameReplace?: string;
 }
 
 /** Subs.List() 与各导入方法返回的订阅（internal/app.Subscription）。 */
@@ -97,6 +131,8 @@ export interface Subscription {
   skipped: SkippedLine[];
   /** 例如「此订阅使用未加密的 HTTP」。 */
   warnings: string[];
+  /** 节点清洗与重命名规则。 */
+  filter?: SubFilter;
 }
 
 export const SUB_STATUS_UPDATING = 'updating';
@@ -129,12 +165,18 @@ export interface DnsRule {
   server: string;
 }
 
+export interface HostEntry {
+  domain: string;
+  ips: string[];
+}
+
 export interface DnsSettings {
   remote: string;
   direct: string;
   strategy: string;
   servers: DnsServer[];
   rules: DnsRule[];
+  hosts?: HostEntry[];
 }
 
 export interface PortBinding {
@@ -177,6 +219,7 @@ export interface SettingsValue {
   scenes: NetworkScene[];
   ruleSetAutoUpdate: boolean;
   ruleSetUpdateHours: number;
+  githubMirror?: string;
   subscriptionUA: string;
   subscriptionUpdateHours: number;
   logLevel: string;

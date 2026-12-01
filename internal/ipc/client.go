@@ -28,6 +28,7 @@ func NewClientWithDialer(token string, dial func(context.Context) (net.Conn, err
 		DialContext:           func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) },
 		MaxConnsPerHost:       4,
 		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       5 * time.Minute,
 		ResponseHeaderTimeout: 15 * time.Second,
 	}
 	return &Client{http: &http.Client{Transport: transport, Timeout: 20 * time.Second}, transport: transport, token: token}
@@ -82,6 +83,12 @@ func (c *Client) call(ctx context.Context, method, path string, input, output an
 		return errors.New("内核响应无效")
 	}
 	if resp.StatusCode != 200 {
+		var apiErr responseError
+		if json.Unmarshal(data, &apiErr) == nil {
+			if msg := sanitizeUserMessage(apiErr.Error); msg != "" {
+				return errors.New(msg)
+			}
+		}
 		return errors.New("内核操作失败，请检查配置或端口占用")
 	}
 	if output != nil && json.Unmarshal(data, output) != nil {

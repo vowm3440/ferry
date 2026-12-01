@@ -104,24 +104,26 @@ func TestUpdateTrafficUsesProxyDownloadTotalWhenProvided(t *testing.T) {
 	h.updateTraffic(connectionSnapshot{
 		UploadTotal:        500,
 		DownloadTotal:      10_000,
+		ProxyUploadTotal:   200,
 		ProxyDownloadTotal: 1_200,
-		HasProxyDown:       true,
+		HasProxyTotals:     true,
 	})
-	if h.traffic.TotalDown != 1_200 {
-		t.Fatalf("TotalDown should reflect proxy-only download, got %d", h.traffic.TotalDown)
+	if h.traffic.TotalDown != 1_200 || h.traffic.TotalUp != 200 {
+		t.Fatalf("TotalUp/TotalDown should reflect proxy-only totals, got up=%d down=%d", h.traffic.TotalUp, h.traffic.TotalDown)
 	}
-	if h.traffic.TotalUp != 500 || h.traffic.Down == 0 {
-		t.Fatalf("unexpected upload/rate values: %+v", h.traffic)
+	if h.traffic.Down == 0 {
+		t.Fatalf("unexpected rate values: %+v", h.traffic)
 	}
-	// Direct download spikes while proxy download stays flat.
+	// Direct upload & download spike while proxy totals stay flat.
 	h.sampledAt = time.Now().Add(-2 * time.Second)
 	h.updateTraffic(connectionSnapshot{
-		UploadTotal:        700,
+		UploadTotal:        8_000,
 		DownloadTotal:      50_000,
+		ProxyUploadTotal:   200,
 		ProxyDownloadTotal: 1_200,
-		HasProxyDown:       true,
+		HasProxyTotals:     true,
 	})
-	if h.traffic.TotalDown != 1_200 {
-		t.Fatalf("direct download should not inflate TotalDown, got %d", h.traffic.TotalDown)
+	if h.traffic.TotalDown != 1_200 || h.traffic.TotalUp != 200 {
+		t.Fatalf("direct traffic should not inflate proxy totals, got up=%d down=%d", h.traffic.TotalUp, h.traffic.TotalDown)
 	}
 }

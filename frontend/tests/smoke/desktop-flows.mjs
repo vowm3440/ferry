@@ -25,6 +25,7 @@ const IMPLEMENTED = [
   'Nodes.SetFavorite',
   'Settings.Get',
   'Settings.Set',
+  'Settings.SetLanguage',
   'Subs.List',
   'Subs.AddFromText',
   'Subs.Remove',
@@ -133,38 +134,42 @@ async function nodesSection(page, tick) {
 }
 
 async function settingsSection(page, tick) {
-  console.log('\n== C8 设置在内核运行中锁定 ==');
+  console.log('\n== C8 设置在内核运行中热重载保存 ==');
   await goPage(page, 7);
   await page.waitFor(`document.querySelector('button[role="switch"][aria-label="允许局域网连接"]') !== null`);
   await page.click('button[role="switch"][aria-label="允许局域网连接"]');
-  const lockedBar = await page.text('.savebar');
-  check('C8 修改设置时说明要先停止内核', lockedBar.includes('内核运行中：需要先停止内核，才能修改设置。'), lockedBar);
-  check('C8 运行中保存被禁用', (await page.eval(SAVE_DISABLED)) === true);
-  check('C8 运行中没有提交设置', countCalls('Settings.Set') === 0);
+  const saveBarText = await page.text('.savebar');
+  check('C8 运行中修改设置支持热重载，不再强制要求先停止内核', saveBarText.includes('有未保存的修改'), saveBarText);
+  check('C8 运行中保存按钮可用', (await page.eval(SAVE_DISABLED)) === false);
   await openDev(page);
-  check('C8 导入区说明锁定原因', (await page.text('details.dev')).includes('内核运行中：请先停止内核，再导入配置。'));
+  check('C8 开发配置导入区说明锁定原因', (await page.text('details.dev')).includes('内核运行中：请先停止内核，再导入配置。'));
   await page.shot('c-settings-locked');
 
-  await page.clickText('停止内核', '.savebar button');
-  check('C8 保存栏可直接停止内核', await page.waitFor(`(document.querySelector('.savebar')?.innerText ?? '').includes('有未保存的修改。')`));
-  check('C8 停止走 Core.Stop', countCalls('Core.Stop') === 1);
-  check('C8 停止后可以保存', (await page.eval(SAVE_DISABLED)) === false);
+  await page.clickText('保存', '.savebar button');
+  check('C8 运行中可以直接保存设置并热重载', (await toastHas(page, '设置已保存')) && lastCall('Settings.Set')?.args?.[0]?.allowLan === true);
+  await page.waitFor(`document.querySelector('.savebar') === null`);
+  // 还原 allowLan 以便 C9 断言默认状态。
+  await page.click('button[role="switch"][aria-label="允许局域网连接"]');
+  await page.clickText('保存', '.savebar button');
+  await page.waitFor(`document.querySelector('.savebar') === null`);
+  fake.s.status = 'stopped';
   await tick();
 
   console.log('\n== C9 设置的校验、拒绝与保存 ==');
+  const setCallsBeforeInvalid = countCalls('Settings.Set');
   await typeInto(page, 'input[aria-label="混合端口"]', '70000');
   const invalidRow = await page.text('#set-network');
   check('C9 端口非法时就地提示', invalidRow.includes('请输入 1 到 65535 之间的整数'), invalidRow.slice(0, 160));
   check('C9 端口非法时不能保存', (await page.text('.savebar')).includes('端口无效，修正后才能保存。') && (await page.eval(SAVE_DISABLED)) === true);
-  check('C9 端口非法时没有提交', countCalls('Settings.Set') === 0);
+  check('C9 端口非法时没有提交', countCalls('Settings.Set') === setCallsBeforeInvalid);
 
   await typeInto(page, 'input[aria-label="混合端口"]', '7891');
-  await typeInto(page, 'input[aria-label="远程 DNS 服务器"]', 'https://dns.google/dns-query');
+  await typeInto(page, 'input[aria-label="远程 DNS 服务器"]', 'http://bad.dns/query');
   await page.clickText('保存', '.savebar button');
   check('C9 被拒绝时出现保存栏错误', await page.waitFor(`document.querySelector('.savebar [role="alert"]') !== null`));
   const rejected = await page.text('.savebar [role="alert"]');
   check('C9 后端拒绝文案原样展示', rejected === '设置无效，请检查 DNS、端口和入站设置', rejected);
-  check('C9 被拒绝后保留用户的修改', (await page.eval(`document.querySelector('input[aria-label="远程 DNS 服务器"]').value`)) === 'https://dns.google/dns-query');
+  check('C9 被拒绝后保留用户的修改', (await page.eval(`document.querySelector('input[aria-label="远程 DNS 服务器"]').value`)) === 'http://bad.dns/query');
   const overlap = await page.eval(TOAST_OVERLAP);
   check('C9 通知不遮挡保存栏里的按钮', /^[1-9]\d*:0$/.test(overlap), `通知数:重叠数 = ${overlap}`);
   await page.shot('c-settings-rejected');
@@ -343,7 +348,7 @@ async function focusSection(page, tick) {
   await power('内核未启动');
   await goPage(page, 7);
   await page.waitFor(`document.querySelector('input[aria-label="远程 DNS 服务器"]') !== null`);
-  await typeInto(page, 'input[aria-label="远程 DNS 服务器"]', 'https://dns.google/dns-query');
+  await typeInto(page, 'input[aria-label="远程 DNS 服务器"]', 'http://bad.dns/query');
   await focusSavebar(page, '保存');
   await pressEnter(page);
   check(
@@ -358,17 +363,6 @@ async function focusSection(page, tick) {
   await focusSavebar(page, '保存');
   await pressEnter(page);
   check('C17 保存成功后焦点回到所在分区标题', await page.waitFor(`document.querySelector('.savebar') === null && document.activeElement?.tagName === 'H2'`), await page.eval(ACTIVE));
-
-  // 运行中修改设置：在保存栏里停止内核后，下一步就是保存。
-  await power('内核运行中');
-  await goPage(page, 7);
-  await page.waitFor(`document.querySelector('button[role="switch"][aria-label="允许局域网连接"]') !== null`);
-  await page.click('button[role="switch"][aria-label="允许局域网连接"]');
-  await focusSavebar(page, '停止内核');
-  await pressEnter(page);
-  check('C17 停止内核后焦点交给保存按钮', await page.waitFor(`${ACTIVE} === 'BUTTON:保存'`), await page.eval(ACTIVE));
-  await tick();
-  await page.clickText('还原', '.savebar button');
 }
 
 async function keyboardSection(page) {

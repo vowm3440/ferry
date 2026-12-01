@@ -99,16 +99,14 @@ func (h *Host) Connections(ctx context.Context) ([]telemetry.Connection, error) 
 	if i == nil {
 		return result, nil
 	}
-	var response struct {
-		Connections []rawConnection `json:"connections"`
-	}
-	if err := i.request(ctx, http.MethodGet, "/connections", nil, &response); err != nil {
+	payload, err := h.fetchRawConnections(ctx, i)
+	if err != nil {
 		return nil, err
 	}
-	if len(response.Connections) > 10000 {
-		return nil, errors.New("连接数量超过显示限制")
+	if len(payload.Connections) > 10000 {
+		return nil, userError("连接数量超过显示限制")
 	}
-	for _, c := range response.Connections {
+	for _, c := range payload.Connections {
 		item, err := mapRawConnection(c, i.ruleLookup)
 		if err != nil {
 			return nil, err
@@ -168,5 +166,12 @@ func (h *Host) CloseConnection(ctx context.Context, id string) error {
 		}
 		path += "/" + id
 	}
-	return i.request(ctx, http.MethodDelete, path, nil, nil)
+	err := i.request(ctx, http.MethodDelete, path, nil, nil)
+	if err == nil {
+		h.mu.Lock()
+		h.connCache = nil
+		h.connCacheAt = time.Time{}
+		h.mu.Unlock()
+	}
+	return err
 }

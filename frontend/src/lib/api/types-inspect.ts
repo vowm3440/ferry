@@ -49,6 +49,19 @@ export interface LatencyUpdate {
   status: string;
 }
 
+export interface ExitInfo {
+  nodeId: string;
+  ip: string;
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  city?: string;
+  asn?: string;
+  org?: string;
+  latencyMs: number;
+  source?: string;
+}
+
 /** nodes:latency 事件的负载：节点 id → 结果。 */
 export type LatencyMap = Record<string, LatencyUpdate>;
 
@@ -77,6 +90,12 @@ export interface LanShare {
   /** Unix 毫秒。 */
   expiresAt: number;
   active: boolean;
+}
+
+export interface LanInterface {
+  name: string;
+  ip: string;
+  primary: boolean;
 }
 
 /** Subs.Export() / Subs.ExportNode() 支持的格式。 */

@@ -12,7 +12,7 @@ import (
 
 func (h *Host) SetMode(ctx context.Context, mode string) error {
 	if mode != "rule" && mode != "global" && mode != "direct" {
-		return errors.New("代理模式无效")
+		return userError("代理模式无效")
 	}
 	return h.operate(ctx, func() error {
 		running := h.active()
@@ -36,7 +36,7 @@ func (h *Host) SelectNode(ctx context.Context, groupID, nodeID string) error {
 			return errStopped
 		}
 		if !running.groups[groupID][nodeID] {
-			return errors.New("节点不属于该手动选择分组")
+			return userError("节点不属于该手动选择分组")
 		}
 		return running.request(ctx, http.MethodPut, "/proxies/"+url.PathEscape(groupID), map[string]string{"name": nodeID}, nil)
 	})

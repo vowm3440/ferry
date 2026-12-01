@@ -45,7 +45,7 @@ ferry-core.exe（内嵌 sing-box）
 ```
 
 - 服务一次性安装（安装器或应用内按钮，一次 UAC），之后开关 TUN 不再弹窗。
-- 服务二进制固定在 `C:\Program Files\Ferry\`，数据在 `C:\ProgramData\Ferry\`（受保护 DACL）。
+- 服务二进制固定在 `C:\ProgramData\Ferry\service\`，数据与凭据在 `C:\ProgramData\Ferry\`（`SYSTEM`/`Administrators` 受保护 DACL）。
 - 服务已安装时内核始终跑在服务里，避免两套运行态。
 
 ### 2.1 服务安全边界（硬性要求）
@@ -131,7 +131,7 @@ action = direct | block | proxy(groupId|nodeId)
 - 防护：响应体大小上限、gzip 炸弹上限、YAML 别名上限、超时；`http://` 订阅给出警告。
 - 订阅 URL 用 DPAPI 加密落盘；日志与诊断包中脱敏。
 - 深链（`ferry://`、`clash://`、`sing-box://`）导入**必须经用户确认**，显示来源域名。
-- **二维码**：剪贴板图片、图片文件、屏幕截取（gozxing + kbinani/screenshot）；生成用 rsc.io/qr → SVG。
+- **二维码**：剪贴板图片、图片文件、屏幕截取（gozxing + 纯 Go Win32 GDI `BitBlt` 截屏）；生成用 rsc.io/qr → SVG。
 - **分享**：导出 Clash YAML / sing-box JSON / base64 / 单节点 URI；二维码；其他客户端深链。
   局域网分享服务默认关闭，开启时带一次性令牌、自动过期、限速。
 

@@ -2,6 +2,8 @@ package spec
 
 import (
 	"errors"
+	"ferry/internal/spec/policy"
+	"net/netip"
 	"strings"
 )
 
@@ -16,7 +18,37 @@ func (s RunSpec) validateDNSRouting() error {
 		}
 		servers[srv.ID] = true
 	}
+	if err := s.validateDNSHosts(); err != nil {
+		return err
+	}
 	return s.validateDNSRules(servers)
+}
+
+func (s RunSpec) validateDNSHosts() error {
+	if len(s.DNS.Hosts) > MaxDNSHosts {
+		return errors.New("静态 Hosts 条目数量超过限制")
+	}
+	seen := make(map[string]bool, len(s.DNS.Hosts))
+	for _, entry := range s.DNS.Hosts {
+		domain := strings.ToLower(strings.TrimSpace(entry.Domain))
+		if domain == "" || !policy.Host(domain) || seen[domain] {
+			return errors.New("静态 Hosts 域名无效或重复")
+		}
+		if _, err := netip.ParseAddr(domain); err == nil {
+			return errors.New("静态 Hosts 键必须是域名，不能是 IP 地址")
+		}
+		if len(entry.IPs) == 0 || len(entry.IPs) > 16 {
+			return errors.New("每条静态 Hosts 须包含 1 到 16 个有效 IP")
+		}
+		for _, rawIP := range entry.IPs {
+			addr, err := netip.ParseAddr(strings.TrimSpace(rawIP))
+			if err != nil || addr.Zone() != "" || addr.Is4In6() {
+				return errors.New("静态 Hosts 包含无效的 IP 地址")
+			}
+		}
+		seen[domain] = true
+	}
+	return nil
 }
 
 func validateDNSServer(srv DNSServer, seen map[string]bool) error {

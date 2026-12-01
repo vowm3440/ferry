@@ -15,6 +15,7 @@ export function cloneSettings(value: SettingsValue): SettingsValue {
       ...value.dns,
       servers: (value.dns.servers ?? []).map((srv) => ({ ...srv })),
       rules: (value.dns.rules ?? []).map((rule) => ({ ...rule, domains: [...rule.domains] })),
+      hosts: (value.dns.hosts ?? []).map((entry) => ({ ...entry, ips: [...entry.ips] })),
     },
     scenes: (value.scenes ?? []).map((sc) => ({
       ...sc,
@@ -41,7 +42,7 @@ export function createDefaultSettings(): SettingsValue {
       stack: 'mixed',
       strictRoute: true,
       excludes: [],
-      mtu: 9000,
+      mtu: 1500,
       fakeIp: true,
     },
     dns: {
@@ -50,11 +51,13 @@ export function createDefaultSettings(): SettingsValue {
       strategy: 'prefer_ipv4',
       servers: [],
       rules: [],
+      hosts: [],
     },
     autoSceneEnabled: false,
     scenes: [],
     ruleSetAutoUpdate: false,
     ruleSetUpdateHours: 24,
+    githubMirror: '',
     subscriptionUA: 'clash.meta',
     subscriptionUpdateHours: 24,
     logLevel: 'info',
@@ -64,4 +67,4 @@ export function createDefaultSettings(): SettingsValue {
 }
 
 /** 与 internal/convert.MaxBytes 一致：粘贴导入的大小上限。 */
-export const MAX_IMPORT_BYTES = 1 << 20;
+export const MAX_IMPORT_BYTES = 10 << 20;

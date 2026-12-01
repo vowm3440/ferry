@@ -133,3 +133,46 @@
   无（全部 6 项均按 TDD 先行编写失败用例，实现后一次通过验证）。
 - **预防措施（Prevention）**：
   已新增 `sec1_windows_test.go`、`ssrf_test.go`、`subs_ssrf_test.go`、`keybox_test.go`、`logs_test.go`、`instance_test.go`、`stb7_windows_test.go` 与 `quit_windows_test.go`，并纳入全量测试与打包流水线。
+
+
+## 2026-12-01 — 稳定性（STB-1~9）、性能（PERF-1~10）、协议与 DNS 兼容（1.5）、文档一致（1.6）及前端功能/视觉/微交互全面修复（2.1~2.3）
+
+- **症状（Symptom）**：
+  1. `[STB-1..6, STB-8, STB-9]` 读轮询或停机误唤醒已停 `FerryCore` 服务；持有互斥锁执行 IPC/UI 钩子与事件回调导致死锁或卡顿；Windows 关机/注销时未同步还原系统代理且 `Router.Status()` 未同步 `svcActive`；TUN 运行时 `netmon` 误取 `FerryTun` 路由导致指纹失效；局域网分享误绑 `FerryTun` 或虚拟网卡 IP；Beta 更新通道指向 `releases/latest` 永远拿不到预发布清单；窗口竞态隐藏、预设应用覆盖并发修改、停机态场景未持久化选中节点；IPC 误把受控业务错误全数吞为笼统报错。
+  2. `[PERF-1..10]` 缺少 `bbolt` `cache.db`（重启丢失 FakeIP/RDRC/选中状态）；SCM 频繁查询与高频管线重连重算 SHA-256；隐藏窗口状态判断反写导致后台仍高频拉取 `/connections`、且 `Snapshot`/`Connections` 重复请求与 `reflect.DeepEqual` 热点；全局模式 DNS 未放行、直连应用走 FakeIP、缺少 `independent_cache`；TUN 默认 MTU 9000 易分片断流；sniff 缺 100ms 超时且 selector 未中断旧连接；规则集列表每次重解压 `.srs` 且启动即后台同步；前端大列表（节点/连接/日志/规则）缺少虚拟滚动且连续点击排序无防抖；`TotalUp` 未对齐 `TotalDown` 仅计代理流量。
+  3. `[1.5 & 1.6]` 订阅大小上限 1 MiB 偏小、缺乏 SS2022/Obfs/WS early-data/HTTPUpgrade/HTTP/QUIC/gRPC multi/Hy2 端口跳跃与带宽单位/TUIC heartbeat/Multiplex/TFO/MPTCP/ECH/TLS Fragment/WireGuard 多 peers 与 Base64 reserved、不支持 DoQ/DoH3/`local` 与域名 DoH 自动 bootstrap、订阅更新按 ID 覆盖导致自定义分组/规则/场景引用断裂、运行中修改设置与订阅强制要求先停内核、以及无代理优先拉取订阅/规则集；文档存在 `pnpm 9+`、服务目录、GDI 截图及过期 P1 提示偏移。
+  4. `[2.1~2.3]` 运行中设置/订阅界面强制锁定、语言切换混入 `SaveBar` 且还原不回滚、首次拉取订阅未带自定义 UA、高危操作缺二次确认、跨机备份口令错误关闭弹窗清空文件选择、网络场景出口无法选分组、TUN 与 DNS 重复 FakeIP 开关、连接页缺多列排序与悬停冻结；深浅色主按钮与 `--text-3` 对比度低于 WCAG AA 4.5:1、`index.html` 启动闪黑、Win11 顶栏/侧栏 10px 错位与弹窗遮罩横切 Logo、核心页面信息密度与冗余控件过高、Sparkline 折线粗糙；减弱动效 `0.01ms` 导致旋转图标频闪、按钮缺按压反馈、`Ctrl+1..7` 多余位移、Segmented/Tabs 缺平滑滑块、Toasts 用 `bottom` 动画且悬停不暂停计时。
+- **根因（Root Cause）**：
+  1. 跨层生命周期状态机与锁粒度设计偏粗（持锁 RPC/回调、无维护模式护栏、单向状态同步与单一错误掩码）；Windows 路由/网卡筛选未过滤虚拟适配器；Beta 清单未独立发布滚动 Tag。
+  2. 缺少跨重启持久化缓存、请求合并/元数据缓存、前端窗口化虚拟渲染与操作防抖，以及默认网络参数（MTU 9000）与上游直连环境不匹配。
+  3. 协议解析白名单与 DNS 校验过于保守，且缺少订阅更新时的 Tag 引用迁移机制与本地代理优先直连回退拨号。
+  4. 前端旧版围绕“运行中锁定”假设构建，控件状态/校验未完全对齐后端新契约，色值未做 WCAG AA 对比度校验，动效未针对键鼠与 `prefers-reduced-motion` 分层处理。
+- **解决方案（Solution）**：
+  1. **稳定性（Go）**：拆分 `serviceClient(allowWake)` 并接入 `SetMaintenance` 护栏；移出 `Process.mu` / `session.mu` 锁内 RPC 与事件回调；新增 `cmd/ferry/endsession_windows.go` 监听 `WM_QUERYENDSESSION`/`WM_ENDSESSION` 同步还原系统代理并同步 `svcActive`；`netmon` 与 `share` 改用物理路由表选路与物理 LAN 网卡枚举（新增 `LanShareInterfaces`/`LanShareStartOn`）；新增 `update.ErrVersionNotNewer` 与滚动 `manifest-beta` 发布通道；新增 `ipc.UserError` 透传受控业务错误；修复窗口隐藏竞态、预设原子提交与停机场景持久化。
+  2. **性能优化（Go + Frontend）**：启用 `cache.db`（`StoreFakeIP` + `StoreRDRC`）；SCM 5s 缓存、管道 5m 空闲超时与文件句柄 SHA-256 缓存；450ms `/connections` 合并缓存、`connectionEqual` 替代 `reflect.DeepEqual`、修复隐藏窗口轮询反转条件并统一 `TotalUp`/`TotalDown` 代理统计；新增 `clash_mode: "global"` DNS 规则、直连应用绕过 FakeIP、`independent_cache: true`、默认 MTU `1500`、sniff `100ms` 超时、`interrupt_exist_connections: true`；`.srs` 元数据 `(size, modTime)` 缓存与启动 45s 延迟同步；新增 `frontend/src/lib/virtual.ts` 为节点大分组、连接表、日志区、规则表引入虚拟滚动，日志 `mergeEntries` 增加 $O(k)$ 增量快路径，规则排序改为 350ms 防抖合并并支持拖拽与搜索。
+  3. **协议/DNS/热重载与文档**：放开 10 MiB 订阅上限、全量补齐 1.5 节协议/传输层/多路复用/TLS/WireGuard/DoQ/DoH3/`local`/域名 DoH 自动 `__dns_bootstrap`；新增 `subs_migrate.go` 按 Tag 迁移订阅更新后的分组/规则/场景/收藏/前置代理引用；解除运行中修改设置/订阅锁定并支持热重载、`Settings.SetLanguage` 即时持久化、`Subs.AddFromURLWithUA` 首次拉取即带自定义 UA，以及代理优先直连回退下载；同步修正 `README.md`、`docs/plan/PLAN.md`、`docs/plan/api.md`。
+  4. **前端功能、视觉与微交互**：完成 2.1 节全部 7 项缺陷修复；校准 `--btn-primary-bg: #4263eb`、`--text-3`（暗 `#8b93a3` / 亮 `#666e7d`）全部达到 WCAG AA ≥ 4.5:1 并对齐 `index.html` 启动底色；统一 Win11 40px 顶栏/侧栏与不裁切遮罩、新增侧栏计数微章；升级 Sparkline 单调三次贝塞尔渐变曲线与虚线网格；重构 Overview（顶部场景胶囊 + Top 5 活跃应用）、Nodes（卡片/列表切换、地区码识别、整卡点击选定、默认收起次要分组）、Subs（弹窗粘贴导入、降噪删除按钮、区分图片/屏幕扫码图标）、Rules（动态单工具栏、改名「分流预设方案」、搜索与拖拽排序）、Settings（合并为 6 大分组并将 4 个重型子编辑器收入弹窗）；落地 2.3 节全部 9 项动效微交互（修复 `prefers-reduced-motion`、按钮/开关微弹性反馈、键盘切页免动画、Segmented/Tabs 平滑滑块、Dialog 进出场过渡、Toasts GPU `transform` 与悬停暂停计时、`@media (hover: hover) and (pointer: fine)` 隔离）。
+- **失败尝试（Failed Attempts）**：
+  1. 首次 `go test -count=1 ./...`（不带 `-tags with_quic`）在 `TestCompileDoQDoH3LocalAndDomainDNSWithBootstrap` 失败，因为无 `with_quic` 构建标签时 sing-box 不含 QUIC 传输；将 DoQ/DoH3 `box.New` 用例拆至 `//go:build with_quic` 文件 `compat_dns_quic_test.go`，普通构建保留 `local` 与域名 DoH 验证。
+  2. 对比度单测检出 `#4c6ef5` 在白字下实际对比度为 4.36:1（略低于 4.5:1），调整为 `#4263eb`（5.05:1）后通过数学断言。
+  3. 冒烟测试 `flows-system.mjs` 检出 `Segmented.svelte` 把滑块 `<span class="thumb">` 放在选项之前导致 `:nth-child(2)` 偏移一位；将 `<span class="thumb">` 移至 `{#each}` 之后并保持 `z-index` 层级，全部冒烟脚本恢复 100% 通过。
+- **预防措施（Prevention）**：
+  新增并维护 `stb_regression_windows_test.go`、`netmon/stb_test.go`、`share/lan_network_test.go`、`app/stb_regression_test.go`、`convert/compat_15_test.go`、`compile/compat_dns*_test.go`、`app/hotreload_subs_test.go` 与前端 `tests/audit-fixes.test.mjs`（含 WCAG AA 数学对比度、虚拟窗口、地区识别、多列排序、日志快路径回归用例），并严格以双标签 Go 测试 + `check-source.go` + `svelte-check` + 214 项前端单测 + 全套 7 个无头 Chromium 冒烟测试作为最终门禁。
+
+## 2026-12-01 — 路线图第三、四部分全量落地（自定义玩法工坊、多客户端 Golden 回归库、工程铁律与实机零重启门禁）
+
+- **交付内容（Summary）**：
+  1. **方向一～三补强**：在 `scenes_runtime.go` / `tun_heal.go` 增加 Clash API 健康探针（`isCoreResponsive`）与 `RestartCount` 统计；在 `TunRows.svelte` 引导至原生高性能栈并弱化 `gvisor` 栈提示；新增受控公网 HTTPS `GitHubMirror` 加速前缀（支持 `.srs` 规则集与 GitHub Raw 订阅自动回退并受 SSRF 保护）；在 `internal/convert/testdata/` 建立 6 大客户端（v2rayN、3x-ui、Sub-Store、Mihomo、Shadowrocket、Hiddify）脱敏样本与 `golden_compat_test.go`（同步补齐 Mihomo TUIC `heartbeat-interval` 与 `reduce-rtt` 兼容）。
+  2. **方向四六大自定义玩法工坊**：
+     - 订阅节点清洗流水线（`Subs.SetFilter`：排除/保留正则与重命名前缀/替换）+ 动态正则策略组（`MatchRegex`/`ExcludeRegex`/`SourceSubIDs`，订阅与节点变化自动同步）；
+     - 粘性故障转移组（`Group.Type == "fallback"`，默认 5000ms 容差 + 可调健康检查 URL/间隔/中断旧连接）；
+     - 单节点工坊（`Nodes.Get/SaveNode/CloneNode/RemoveNode/SetAlias`：向导表单 + 安全 JSON 双视图、一键克隆改链、订阅更新不覆盖别名）；
+     - 原生直连抗干扰黑科技（`Rule.Action == "direct_fragment"` 编译 `tls_fragment: true` + `DNS.Hosts` 编译前置 `type: "hosts"` 静态映射表，均通过真实 `sing-box` `box.New` 校验）；
+     - 无凭据 `.ferry-pack.json` 配置包工坊（`Rules.ExportPack/PreviewPack/ImportPack` 支持前置/后置/替换安全合并）；
+     - 节点深度体检箱（`Core.LatencyTestWithMode` TCP/HTTP 双模测速、`Nodes.PruneTimedOut` 清理超时节点、`Nodes.InspectExit` 直接复用目标出站 `DialContext` 探测真实落地 IP/国家/ASN）。
+  3. **第四部分工程防线**：沉淀 [docs/ENGINEERING_RULES.md](docs/ENGINEERING_RULES.md) 四大工程铁律；新增 `internal/app/roundtrip_property_test.go` 跨接口往返不变性与路由抖动零误重启属性测试；升级 `scripts/verify-machine.ps1` 增加 `[5/5]` TUN 零重启门禁（含 `-CheckTunIdle` 10 秒实机核验与 S0ix/S3 硬件核验指引）。
+- **失败尝试（Failed Attempts）**：
+  1. 首次运行 `golden_compat_test.go` 检出 `mihomo.yaml` 中 TUIC 常见字段 `heartbeat-interval` 与 `reduce-rtt` 未收录；在 `internal/convert/clash.go` 补齐映射后一次通过。
+  2. `check-source.go` 检出 `compileDNS`（55 行）与 `registerInspection`（51 行）超 50 行上限；分别抽取 `compileDNSServers` 与将 `registerExitInspection` 移入 `registerExtraRoutes` 后清零。
+- **预防措施（Prevention）**：
+  新增 `golden_compat_test.go`、`workshop_compile_test.go`、`exit_probe_test.go`、`workshop_features_test.go`、`roundtrip_property_test.go` 及前端 `audit-fixes.test.mjs` 回归用例，并将工程铁律固化至 `docs/ENGINEERING_RULES.md` 与 `scripts/verify-machine.ps1`。

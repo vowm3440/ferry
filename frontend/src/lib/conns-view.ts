@@ -11,6 +11,8 @@ import { t } from './i18n/locale';
 
 export type ActionFilter = 'all' | 'proxy' | 'direct' | 'block';
 export type ActionKind = 'proxy' | 'direct' | 'block' | 'other';
+export type ConnSortKey = 'time' | 'down' | 'up' | 'total' | 'process' | 'duration';
+export type SortDir = 'asc' | 'desc';
 
 export const ACTION_FILTERS: ReadonlyArray<{ readonly value: ActionFilter; readonly label: string }> = [
   { value: 'all', label: '全部' },
@@ -171,9 +173,39 @@ export function filterConnections(list: readonly Connection[], query: string, ac
   );
 }
 
-/** 新连接在前。 */
-export function sortConnections(list: readonly Connection[]): Connection[] {
-  return [...list].sort((a, b) => b.startAt - a.startAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+/** 按指定列排序活动连接；默认新连接在前。 */
+export function sortConnections(
+  list: readonly Connection[],
+  key: ConnSortKey = 'time',
+  dir: SortDir = 'desc',
+  rates?: RateMap,
+): Connection[] {
+  const sign = dir === 'asc' ? 1 : -1;
+  return [...list].sort((a, b) => {
+    let diff = 0;
+    if (key === 'time') {
+      diff = a.startAt - b.startAt;
+    } else if (key === 'duration') {
+      // 持续越久 startAt 越小
+      diff = b.startAt - a.startAt;
+    } else if (key === 'down') {
+      const ra = rates?.get(a.id)?.down ?? -1;
+      const rb = rates?.get(b.id)?.down ?? -1;
+      diff = ra - rb || a.down - b.down;
+    } else if (key === 'up') {
+      const ra = rates?.get(a.id)?.up ?? -1;
+      const rb = rates?.get(b.id)?.up ?? -1;
+      diff = ra - rb || a.up - b.up;
+    } else if (key === 'total') {
+      diff = a.up + a.down - (b.up + b.down);
+    } else if (key === 'process') {
+      const na = appName(a).toLowerCase();
+      const nb = appName(b).toLowerCase();
+      diff = na < nb ? -1 : na > nb ? 1 : 0;
+    }
+    if (diff !== 0) return diff * sign;
+    return b.startAt - a.startAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  });
 }
 
 export interface CappedRows {

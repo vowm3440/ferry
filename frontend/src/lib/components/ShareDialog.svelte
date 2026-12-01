@@ -117,6 +117,7 @@
             id="share-text"
             class="control mono"
             readonly
+            data-autofocus
             rows="7"
             spellcheck="false"
             aria-label={tr('导出内容', 'Exported content')}
@@ -125,7 +126,7 @@
           ></textarea>
           <div class="row">
             <span class="hint muted">{tr('内容里带有节点凭据，只发给你信任的人。', 'Contains node credentials; share only with people you trust.')}</span>
-            <button type="button" class="btn sm primary" data-autofocus disabled={text === ''} onclick={() => void copy()}>
+            <button type="button" class="btn sm primary" disabled={text === ''} onclick={() => void copy()}>
               <Icon name="copy" />{tr('复制', 'Copy')}
             </button>
           </div>

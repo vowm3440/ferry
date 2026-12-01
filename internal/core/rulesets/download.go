@@ -5,6 +5,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -52,7 +55,77 @@ func stripRedirectHeaders(request *http.Request) {
 	}
 }
 
+func normalizeMirrorPrefix(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || len(trimmed) > 256 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("GitHub 镜像地址必须是有效的公网 HTTPS 前缀")
+	}
+	if isUnsafeHostLiteral(u.Hostname()) {
+		return "", errors.New("GitHub 镜像地址不能指向本机或内网")
+	}
+	if !strings.HasSuffix(trimmed, "/") {
+		trimmed += "/"
+	}
+	return trimmed, nil
+}
+
+func (m *Manager) mirrorForFetch() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.mirrorPrefix
+}
+
 func (m *Manager) fetch(ctx context.Context, address string, custom bool) ([]byte, error) {
+	if port := m.proxyPortForFetch(); port > 0 {
+		proxyCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		data, err := m.fetchViaClient(proxyCtx, address, custom, proxyDownloadClient(port, custom))
+		cancel()
+		if err == nil {
+			return data, nil
+		}
+	}
+	if mirror := m.mirrorForFetch(); mirror != "" && strings.HasPrefix(address, "https://raw.githubusercontent.com/") {
+		mirrorCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		data, err := m.fetchViaClient(mirrorCtx, mirror+address, true, m.customClient)
+		cancel()
+		if err == nil {
+			return data, nil
+		}
+	}
+	client := m.client
+	if custom {
+		client = m.customClient
+	}
+	return m.fetchViaClient(ctx, address, custom, client)
+}
+
+func (m *Manager) proxyPortForFetch() uint16 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.customSupplied {
+		return 0
+	}
+	return m.localProxyPort
+}
+
+func proxyDownloadClient(port uint16, custom bool) *http.Client {
+	proxyURL, _ := url.Parse("http://127.0.0.1:" + strconv.Itoa(int(port)))
+	redirect := checkRedirect
+	if custom {
+		redirect = checkCustomRedirect
+	}
+	return &http.Client{
+		Timeout:       12 * time.Second,
+		Transport:     &http.Transport{Proxy: http.ProxyURL(proxyURL), TLSHandshakeTimeout: 8 * time.Second, ResponseHeaderTimeout: 10 * time.Second},
+		CheckRedirect: redirect,
+	}
+}
+
+func (m *Manager) fetchViaClient(ctx context.Context, address string, custom bool, client *http.Client) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, errors.New("cannot create rule-set download request")
@@ -61,10 +134,6 @@ func (m *Manager) fetch(ctx context.Context, address string, custom bool) ([]byt
 		return nil, errors.New("custom rule-set host must be a public address")
 	}
 	request.Header.Set("Accept-Encoding", "identity")
-	client := m.client
-	if custom {
-		client = m.customClient
-	}
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, fetchError(ctx, err)

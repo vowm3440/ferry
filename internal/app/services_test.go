@@ -188,8 +188,12 @@ func TestModeBeforeStartAndFavoriteUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, _ := settings.Get(ctx)
-	if err := settings.Set(ctx, v); err == nil {
-		t.Fatal("settings silently changed while running")
+	v.MixedPort = 7891
+	if err := settings.Set(ctx, v); err != nil {
+		t.Fatalf("settings hot reload while running failed: %v", err)
+	}
+	if updated, _ := settings.Get(ctx); updated.MixedPort != 7891 {
+		t.Fatalf("expected updated MixedPort 7891, got %d", updated.MixedPort)
 	}
 }
 

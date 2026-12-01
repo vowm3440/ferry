@@ -5,18 +5,18 @@
       {"type":"https","tag":"__dns_remote","server":"1.1.1.1","path":"/dns-query","detour":"proxy"},
       {"type":"https","tag":"__dns_direct","server":"223.5.5.5","path":"/dns-query"}
     ],
-    "rules":[{"clash_mode":"direct","server":"__dns_direct"}],
-    "final":"__dns_remote","strategy":"prefer_ipv4"
+    "rules":[{"clash_mode":"direct","server":"__dns_direct"},{"clash_mode":"global","server":"__dns_remote"}],
+    "final":"__dns_remote","strategy":"prefer_ipv4","independent_cache":true
   },
   "inbounds":[{"type":"mixed","tag":"__mixed","listen":"127.0.0.1","listen_port":7890}],
   "outbounds":[
     {"type":"socks","tag":"n1","server":"127.0.0.1","server_port":1080},
-    {"type":"selector","tag":"proxy","outbounds":["n1"],"default":"n1"},
+    {"type":"selector","tag":"proxy","outbounds":["n1"],"default":"n1","interrupt_exist_connections":true},
     {"type":"direct","tag":"__direct"}
   ],
   "route":{
     "rules":[
-      {"action":"sniff"},
+      {"action":"sniff","timeout":"100ms"},
       {"protocol":"dns","action":"hijack-dns"},
       {"clash_mode":"direct","outbound":"__direct"},
       {"clash_mode":"global","outbound":"proxy"},

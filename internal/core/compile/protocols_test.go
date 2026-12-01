@@ -35,7 +35,7 @@ func TestImportedProtocolsConstructWithRealCore(t *testing.T) {
 		}
 		instance, err := box.New(box.Options{Options: options, Context: include.Context(context.Background())})
 		if err != nil {
-			t.Fatal("converted protocol rejected by core constructor")
+			t.Fatalf("converted protocol rejected by core constructor: %v (link=%s)", err, link)
 		}
 		if err := instance.Close(); err != nil {
 			t.Fatal(err)

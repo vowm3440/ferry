@@ -42,6 +42,7 @@ type Subscription struct {
 	Error         string            `json:"error,omitempty"`
 	Skipped       []convert.Skipped `json:"skipped,omitempty"`
 	Warnings      []string          `json:"warnings,omitempty"`
+	Filter        SubFilter         `json:"filter,omitempty"`
 }
 
 // subscription is the session record: the public value plus the nodes it owns.
@@ -51,6 +52,7 @@ type subscription struct {
 	groupIDs []string
 	url      string
 	customUA string
+	filter   SubFilter
 }
 
 type Subs struct{ session *Session }
@@ -81,15 +83,12 @@ func (s *Subs) AddFromText(ctx context.Context, name, text string) (Subscription
 	}
 	var view Subscription
 	applyDetectedUsage(&view, text, parsed.Nodes)
-	return s.add(ctx, name, parsed, "", view)
+	return s.add(ctx, name, parsed, "", "", view)
 }
 
-func (s *Subs) add(ctx context.Context, name string, parsed convert.Result, source string, view Subscription) (Subscription, error) {
+func (s *Subs) add(ctx context.Context, name string, parsed convert.Result, source, customUA string, view Subscription) (Subscription, error) {
 	s.session.mu.Lock()
 	defer s.session.mu.Unlock()
-	if err := s.session.requireStopped(ctx, "请先停止内核，再导入节点"); err != nil {
-		return Subscription{}, err
-	}
 	config := s.session.config
 	if len(s.session.subs) == 0 {
 		// Nodes that came from a developer configuration are replaced, not merged.
@@ -118,13 +117,34 @@ func (s *Subs) add(ctx context.Context, name string, parsed convert.Result, sour
 	view.LastUpdatedAt, view.Status = time.Now().UnixMilli(), "ok"
 	next := s.session.snapshot()
 	next.Config = config
-	next.Subs = append(next.Subs, savedSubscription{View: view, NodeIDs: nodeIDs(fresh), GroupIDs: groupIDs, URL: source})
-	next.Selected = map[string]string{}
-	if err := s.session.commit(next); err != nil {
+	next.Subs = append(next.Subs, savedSubscription{View: view, NodeIDs: nodeIDs(fresh), GroupIDs: groupIDs, URL: source, CustomUA: customUA, Filter: view.Filter})
+	syncDynamicGroups(&next)
+	next.Selected = filterValidSelections(next.Config, next.Selected)
+	if err := s.session.reconfigure(ctx, next); err != nil {
 		return Subscription{}, err
 	}
 	view.Skipped = skipped
 	return view, nil
+}
+
+func filterValidSelections(cfg spec.RunSpec, sel map[string]string) map[string]string {
+	out := map[string]string{}
+	if len(cfg.Groups) == 0 {
+		if target := sel["proxy"]; target != "" {
+			if slices.ContainsFunc(cfg.Nodes, func(n spec.Node) bool { return n.ID == target }) {
+				out["proxy"] = target
+			}
+		}
+		return out
+	}
+	for _, g := range cfg.Groups {
+		if g.Type == "select" {
+			if target := sel[g.ID]; target != "" && slices.Contains(g.Members, target) {
+				out[g.ID] = target
+			}
+		}
+	}
+	return out
 }
 
 func mergeSubWarnings(existing, extra []string) []string {
@@ -162,23 +182,21 @@ func (s *Subs) Remove(ctx context.Context, id string) error {
 	if index < 0 {
 		return errors.New("订阅不存在")
 	}
-	if err := s.session.requireStopped(ctx, "请先停止内核，再删除订阅"); err != nil {
-		return err
-	}
 	owned := s.session.subs[index].nodeIDs
 	next := s.session.snapshot()
 	next.Config.Nodes = slices.DeleteFunc(slices.Clone(next.Config.Nodes), func(node spec.Node) bool { return slices.Contains(owned, node.ID) })
 	ownedGroups := s.session.subs[index].groupIDs
 	next.Config.Groups = slices.DeleteFunc(slices.Clone(next.Config.Groups), func(group spec.Group) bool { return slices.Contains(ownedGroups, group.ID) })
+	next.Subs = slices.Delete(next.Subs, index, index+1)
+	syncDynamicGroups(&next)
 	if err := next.Config.Validate(); err != nil {
 		return errors.New("其它分组、前置代理、额外入站或规则仍引用此订阅，请先移除对应引用")
 	}
 	for _, nodeID := range owned {
 		delete(next.Favorites, nodeID)
 	}
-	next.Subs = slices.Delete(next.Subs, index, index+1)
-	next.Selected = map[string]string{}
-	return s.session.commit(next)
+	next.Selected = filterValidSelections(next.Config, next.Selected)
+	return s.session.reconfigure(ctx, next)
 }
 
 func subName(name string) (string, error) {

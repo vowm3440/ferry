@@ -2,6 +2,7 @@ package spec
 
 import (
 	"errors"
+	"ferry/internal/spec/policy"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -30,7 +31,7 @@ func (s RunSpec) validateSettings() error {
 		return errors.New("DNS 模式或解析策略无效")
 	}
 	if !validDNS(s.DNS.Remote) || !validDNS(s.DNS.Direct) {
-		return errors.New("DNS 仅支持使用 IP 地址的 HTTPS、TLS、TCP 或 UDP 服务器")
+		return errors.New("DNS 仅支持 local 或合法的 HTTPS、H3、QUIC、TLS、TCP、UDP 服务器")
 	}
 	return nil
 }
@@ -54,17 +55,23 @@ func validateTun(t Tun) error {
 	return nil
 }
 
-// DNS bootstrap uses a literal IP, avoiding accidental system DNS lookups.
+// validDNS accepts "local" or a bounded encrypted/plain DNS URL (IP or domain).
 func validDNS(value string) bool {
+	if value == "local" {
+		return true
+	}
 	u, err := url.Parse(value)
 	if err != nil || len(value) > 2048 || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
 		return false
 	}
-	if !oneOf(u.Scheme, "https", "tls", "tcp", "udp") {
+	if !oneOf(u.Scheme, "https", "h3", "quic", "tls", "tcp", "udp") {
 		return false
 	}
-	if _, err := netip.ParseAddr(u.Hostname()); err != nil {
-		return false
+	host := u.Hostname()
+	if _, err := netip.ParseAddr(host); err != nil {
+		if !oneOf(u.Scheme, "https", "h3", "quic", "tls") || !policy.Host(host) {
+			return false
+		}
 	}
 	if u.Port() != "" {
 		port, err := strconv.Atoi(u.Port())
@@ -72,7 +79,7 @@ func validDNS(value string) bool {
 			return false
 		}
 	}
-	if u.Scheme != "https" && u.Path != "" {
+	if !oneOf(u.Scheme, "https", "h3") && u.Path != "" {
 		return false
 	}
 	return !strings.ContainsAny(u.Host, "\\%")
@@ -108,7 +115,7 @@ func (s RunSpec) validateGroups(ids map[string]bool) error {
 }
 
 func validateGroup(group Group) error {
-	if !oneOf(group.Type, "select", "urltest") || len(group.Members) == 0 || len(group.Members) > MaxNodes {
+	if !oneOf(group.Type, "select", "urltest", "fallback") || len(group.Members) == 0 || len(group.Members) > MaxNodes {
 		return errors.New("分组类型或成员数量无效")
 	}
 	if group.TestURL != "" {
@@ -125,6 +132,29 @@ func validateGroup(group Group) error {
 	}
 	if group.Tolerance > 60000 {
 		return errors.New("分组测速容差无效")
+	}
+	return validateGroupDynamic(group)
+}
+
+func validateGroupDynamic(group Group) error {
+	for _, pat := range []string{group.MatchRegex, group.ExcludeRegex} {
+		if pat == "" {
+			continue
+		}
+		if len(pat) > 256 || strings.ContainsFunc(pat, unicode.IsControl) {
+			return errors.New("分组匹配正则长度超限或含非法字符")
+		}
+		if _, err := regexp.Compile(pat); err != nil {
+			return errors.New("分组匹配正则表达式语法无效")
+		}
+	}
+	if len(group.SourceSubIDs) > 64 {
+		return errors.New("分组限定订阅数量超过限制")
+	}
+	for _, subID := range group.SourceSubIDs {
+		if !validID(subID) {
+			return errors.New("分组限定订阅标识无效")
+		}
 	}
 	return nil
 }

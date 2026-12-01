@@ -1,0 +1,270 @@
+package app
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"ferry/internal/netmon"
+	"ferry/internal/spec"
+)
+
+// TestRoundTripPropertyPartialViewsPreserveCoreState enforces Engineering Rule #1:
+// partial view mutations (Settings.Set, EvaluateScene, ImportPack) must never
+// silently zero out unexposed RunSpec fields (Tun.Enabled, non-intranet DNS rules,
+// static Hosts, node Aliases/Detours, dynamic regex groups, or pinned rules).
+func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
+	ctx := context.Background()
+	remote := &remoteFixture{}
+	session := NewSession(remote)
+	_, nodes, settings := session.Services()
+	rules := session.Rules()
+
+	// Seed rich state across every subsystem.
+	n1, err := nodes.SaveNode(ctx, NodeInput{
+		Tag:          "HK-Origin",
+		Alias:        "香港专线别名",
+		OutboundJSON: `{"type":"socks","server":"198.51.100.10","server_port":1080,"version":"5"}`,
+	})
+	if err != nil {
+		t.Fatalf("SaveNode n1: %v", err)
+	}
+	n2, err := nodes.SaveNode(ctx, NodeInput{
+		Tag:          "JP-Landing",
+		Alias:        "日本住宅落地",
+		Detour:       n1.ID,
+		OutboundJSON: `{"type":"socks","server":"198.51.100.11","server_port":1080,"version":"5"}`,
+	})
+	if err != nil {
+		t.Fatalf("SaveNode n2: %v", err)
+	}
+	grp, err := nodes.SaveGroup(ctx, Group{
+		Name:           "香港故障转移",
+		Type:           "fallback",
+		MatchRegex:     `(?i)HK|香港`,
+		IntervalMin:    3,
+		Tolerance:      5000,
+		InterruptExist: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveGroup: %v", err)
+	}
+
+	// Enable TUN directly on core config to simulate active System.SetTun(true).
+	session.mu.Lock()
+	session.config.Inbound.Tun.Enabled = true
+	session.mu.Unlock()
+
+	cfg, err := settings.Get(ctx)
+	if err != nil {
+		t.Fatalf("Settings.Get: %v", err)
+	}
+	cfg.DNS.Servers = []spec.DNSServer{
+		{ID: "corp-dns", Name: "公司内网", Address: "udp://10.0.0.53", Detour: "direct", IsIntranet: true},
+	}
+	cfg.DNS.Rules = []spec.DNSRule{
+		{ID: "dns-preset-cn", Name: "国内域名", Enabled: true, Domains: []string{"*.cn"}, Server: "direct"},
+		{ID: "dns-corp", Name: "公司内网", Enabled: true, Domains: []string{"*.corp"}, Server: "corp-dns"},
+	}
+	cfg.DNS.Hosts = []spec.HostEntry{
+		{Domain: "github.com", IPs: []string{"140.82.114.4"}},
+	}
+	cfg.GitHubMirror = "https://ghfast.top/"
+	disableIntranet := false
+	cfg.AutoSceneEnabled = true
+	cfg.Scenes = []NetworkScene{
+		{
+			ID:                "sc-home",
+			Name:              "回家",
+			Enabled:           true,
+			SSIDs:             []string{"Home-WiFi"},
+			EnableIntranetDNS: &disableIntranet,
+		},
+	}
+	if err := settings.Set(ctx, cfg); err != nil {
+		t.Fatalf("Settings.Set: %v", err)
+	}
+
+	// Property 1: Settings.Set preserved Tun.Enabled, Aliases, Detours, Dynamic Fallback Group, Hosts, Mirror.
+	session.mu.Lock()
+	if !session.config.Inbound.Tun.Enabled {
+		session.mu.Unlock()
+		t.Fatal("Settings.Set zeroed Inbound.Tun.Enabled")
+	}
+	if session.config.Nodes[0].Alias != "香港专线别名" || session.config.Nodes[1].Detour != n1.ID {
+		session.mu.Unlock()
+		t.Fatalf("Settings.Set corrupted node metadata: %+v", session.config.Nodes)
+	}
+	if len(session.config.Groups) != 1 || session.config.Groups[0].ID != grp.ID || session.config.Groups[0].Type != "fallback" {
+		session.mu.Unlock()
+		t.Fatalf("Settings.Set corrupted groups: %+v", session.config.Groups)
+	}
+	if len(session.config.DNS.Hosts) != 1 || session.config.DNS.Hosts[0].Domain != "github.com" {
+		session.mu.Unlock()
+		t.Fatalf("Settings.Set lost DNS.Hosts: %+v", session.config.DNS.Hosts)
+	}
+	session.mu.Unlock()
+
+	// Property 2: EvaluateScene(EnableIntranetDNS=false) disables ONLY corp DNS rule, never dns-preset-cn or Hosts.
+	fp := netmon.NetworkFingerprint{SSID: "Home-WiFi", Hash: "fp-home-1"}
+	if _, err := session.EvaluateScene(ctx, fp, true); err != nil {
+		t.Fatalf("EvaluateScene: %v", err)
+	}
+	gotCfg, _ := settings.Get(ctx)
+	for _, dr := range gotCfg.DNS.Rules {
+		if dr.ID == "dns-preset-cn" && !dr.Enabled {
+			t.Fatal("EvaluateScene(EnableIntranetDNS=false) wrongly disabled domestic dns-preset-cn rule")
+		}
+		if dr.ID == "dns-corp" && dr.Enabled {
+			t.Fatal("EvaluateScene(EnableIntranetDNS=false) failed to disable intranet dns-corp rule")
+		}
+	}
+	if len(gotCfg.DNS.Hosts) != 1 {
+		t.Fatal("EvaluateScene lost static DNS Hosts")
+	}
+
+	// Property 3: ImportPack preserves Tun.Enabled, nodes, aliases, detours, and pinned rules.
+	packJSON, err := rules.ExportPack(ctx, "roundtrip-pack", "test")
+	if err != nil {
+		t.Fatalf("ExportPack: %v", err)
+	}
+	if _, err := rules.ImportPack(ctx, packJSON, "prepend"); err != nil {
+		t.Fatalf("ImportPack: %v", err)
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if !session.config.Inbound.Tun.Enabled {
+		t.Fatal("ImportPack zeroed Inbound.Tun.Enabled")
+	}
+	if len(session.config.Nodes) != 2 || session.config.Nodes[1].ID != n2.ID || session.config.Nodes[1].Detour != n1.ID {
+		t.Fatalf("ImportPack altered nodes: %+v", session.config.Nodes)
+	}
+}
+
+// TestRoundTripPropertySubUpdatePreservesAliasesDetoursAndDynamicGroups verifies
+// subscription updates retain custom aliases, detours, favorites, and auto-refresh dynamic groups.
+func TestRoundTripPropertySubUpdatePreservesAliasesDetoursAndDynamicGroups(t *testing.T) {
+	ctx := context.Background()
+	body := "socks://u:p@hk-a.example.com:1080#HK-Alpha\nsocks://u:p@jp-b.example.com:1080#JP-Beta\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	session := NewSession(&remoteFixture{})
+	subs := session.Subs()
+	_, nodes, _ := session.Services()
+
+	sub, err := subs.AddFromURL(ctx, "Airport", srv.URL, false)
+	if err != nil {
+		t.Fatalf("AddFromURL: %v", err)
+	}
+	list1, _ := nodes.List(ctx)
+	if len(list1.Nodes) != 2 {
+		t.Fatalf("expected 2 nodes, got %d", len(list1.Nodes))
+	}
+	hkID, jpID := list1.Nodes[0].ID, list1.Nodes[1].ID
+	if err := nodes.SetAlias(ctx, hkID, "香港主力节点"); err != nil {
+		t.Fatalf("SetAlias: %v", err)
+	}
+	if err := nodes.SetDetour(ctx, jpID, hkID); err != nil {
+		t.Fatalf("SetDetour: %v", err)
+	}
+	if err := nodes.SetFavorite(ctx, hkID, true); err != nil {
+		t.Fatalf("SetFavorite: %v", err)
+	}
+	dynGrp, err := nodes.SaveGroup(ctx, Group{Name: "自动香港", Type: "select", MatchRegex: "HK|香港"})
+	if err != nil {
+		t.Fatalf("SaveGroup dynamic: %v", err)
+	}
+
+	// Simulate airport changing server IPs (changes content-hash node IDs!) and adding a new HK node.
+	body = strings.Join([]string{
+		"socks://u:p@hk-a-new.example.com:2080#HK-Alpha",
+		"socks://u:p@jp-b-new.example.com:2080#JP-Beta",
+		"socks://u:p@hk-c.example.com:1080#HK-Gamma",
+	}, "\n")
+	if err := subs.Update(ctx, sub.ID); err != nil {
+		t.Fatalf("Subs.Update: %v", err)
+	}
+
+	list2, _ := nodes.List(ctx)
+	var newHK, newJP Node
+	for _, n := range list2.Nodes {
+		if n.Tag == "HK-Alpha" {
+			newHK = n
+		}
+		if n.Tag == "JP-Beta" {
+			newJP = n
+		}
+	}
+	if newHK.Alias != "香港主力节点" || !newHK.Favorite {
+		t.Fatalf("Subs.Update lost Alias or Favorite: %+v", newHK)
+	}
+	if newJP.Detour != newHK.ID {
+		t.Fatalf("Subs.Update failed to migrate Detour (%s -> %s): %+v", hkID, newHK.ID, newJP)
+	}
+	var updatedDyn Group
+	for _, g := range list2.Groups {
+		if g.ID == dynGrp.ID {
+			updatedDyn = g
+		}
+	}
+	if len(updatedDyn.Members) != 2 || !slices.Contains(updatedDyn.Members, newHK.ID) {
+		t.Fatalf("dynamic group failed to pick up new HK-Gamma on update: %+v", updatedDyn.Members)
+	}
+}
+
+// TestTunZeroSpuriousRestartOnRouteChatter enforces Engineering Rule #2:
+// when TUN is running and both FerryTun adapter and core Snapshot are healthy
+// with an unchanged physical network fingerprint, route chatter must cause
+// ZERO restarts (RestartCount == 0).
+func TestTunZeroSpuriousRestartOnRouteChatter(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	remote := &remoteFixture{}
+	session := NewSession(remote)
+	_, nodes, _ := session.Services()
+	_, _ = nodes.SaveNode(ctx, NodeInput{
+		Tag:          "Node-1",
+		OutboundJSON: `{"type":"socks","server":"198.51.100.1","server_port":1080,"version":"5"}`,
+	})
+	session.mu.Lock()
+	session.config.Inbound.Tun.Enabled = true
+	session.recovery.desired = true
+	rt := session.ensureSceneRuntimeLocked()
+	stableFP := netmon.NetworkFingerprint{SSID: "Office-5G", Hash: "stable-phys-hash"}
+	rt.fingerprintFn = func() netmon.NetworkFingerprint { return stableFP }
+	rt.lastFingerprint = stableFP
+	session.mu.Unlock()
+	if err := session.startConfig(ctx, session.config); err != nil {
+		t.Fatalf("initial start: %v", err)
+	}
+	h := session.ensureTunHealer()
+	h.mu.Lock()
+	h.tunHealthy = func() bool { return true }
+	h.mu.Unlock()
+
+	events := make(chan netmon.Event, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		session.consumeNetworkEvents(ctx, events, 20*time.Millisecond, 20*time.Millisecond)
+	}()
+
+	// Emit repeated route chatter events with identical physical fingerprint and healthy TUN/core.
+	for range 5 {
+		events <- netmon.Event{Reason: netmon.ReasonRouteChange, At: time.Now()}
+		time.Sleep(35 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	if remote.starts != 1 || session.TunHealCount() != 0 {
+		t.Fatalf("expected zero spurious restarts (starts=1, healCount=0), got starts=%d healCount=%d", remote.starts, session.TunHealCount())
+	}
+}

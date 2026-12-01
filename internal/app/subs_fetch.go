@@ -41,7 +41,24 @@ func isPublicSubscriptionHost(host string) bool {
 	return true
 }
 
-func subscriptionTransport(publicOrigin bool, redirected *atomic.Bool) *http.Transport {
+func (s *Session) runningProxyURL(ctx context.Context) string {
+	s.mu.Lock()
+	port := s.config.Inbound.MixedPort
+	remote := s.remote
+	s.mu.Unlock()
+	if port == 0 || remote == nil {
+		return ""
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	st, err := remote.Status(probeCtx)
+	if err != nil || st.Status != "running" {
+		return ""
+	}
+	return "http://127.0.0.1:" + strconv.Itoa(int(port))
+}
+
+func subscriptionTransport(publicOrigin bool, redirected *atomic.Bool, proxyURL *url.URL) *http.Transport {
 	var usedProxy atomic.Bool
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
@@ -59,6 +76,10 @@ func subscriptionTransport(publicOrigin bool, redirected *atomic.Bool) *http.Tra
 	}
 	return &http.Transport{
 		Proxy: func(req *http.Request) (*url.URL, error) {
+			if proxyURL != nil {
+				usedProxy.Store(true)
+				return proxyURL, nil
+			}
 			p, err := http.ProxyFromEnvironment(req)
 			usedProxy.Store(p != nil)
 			return p, err
@@ -79,6 +100,14 @@ func subscriptionURL(raw string) (*url.URL, error) {
 }
 
 func fetchSubscription(ctx context.Context, raw, ua string) ([]byte, http.Header, error) {
+	return fetchSubscriptionWithProxy(ctx, raw, ua, "")
+}
+
+func fetchSubscriptionWithProxy(ctx context.Context, raw, ua, proxyAddr string) ([]byte, http.Header, error) {
+	return fetchSubscriptionWithOptions(ctx, raw, ua, proxyAddr, "")
+}
+
+func fetchSubscriptionWithOptions(ctx context.Context, raw, ua, proxyAddr, githubMirror string) ([]byte, http.Header, error) {
 	u, err := subscriptionURL(raw)
 	if err != nil {
 		return nil, nil, err
@@ -86,14 +115,38 @@ func fetchSubscription(ctx context.Context, raw, ua string) ([]byte, http.Header
 	if len(ua) > 256 || strings.ContainsAny(ua, "\r\n\x00") {
 		return nil, nil, errors.New("订阅 User-Agent 无效")
 	}
+	publicOrigin := isPublicSubscriptionHost(u.Hostname())
+	if proxyAddr != "" && publicOrigin {
+		if parsedProxy, pErr := url.Parse(proxyAddr); pErr == nil {
+			proxyCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			body, hdrs, pFetchErr := doFetchSubscription(proxyCtx, u, ua, publicOrigin, parsedProxy)
+			cancel()
+			if pFetchErr == nil {
+				return body, hdrs, nil
+			}
+		}
+	}
+	if mirror := normalizeGitHubMirror(githubMirror); mirror != "" && strings.HasPrefix(u.String(), "https://raw.githubusercontent.com/") {
+		if mu, mErr := subscriptionURL(mirror + u.String()); mErr == nil {
+			mirrorCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			body, hdrs, mFetchErr := doFetchSubscription(mirrorCtx, mu, ua, true, nil)
+			cancel()
+			if mFetchErr == nil {
+				return body, hdrs, nil
+			}
+		}
+	}
+	return doFetchSubscription(ctx, u, ua, publicOrigin, nil)
+}
+
+func doFetchSubscription(ctx context.Context, u *url.URL, ua string, publicOrigin bool, proxyURL *url.URL) ([]byte, http.Header, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, nil, errors.New("无法创建订阅请求")
 	}
 	request.Header.Set("User-Agent", ua)
 	var redirected atomic.Bool
-	publicOrigin := isPublicSubscriptionHost(u.Hostname())
-	transport := subscriptionTransport(publicOrigin, &redirected)
+	transport := subscriptionTransport(publicOrigin, &redirected, proxyURL)
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Timeout:   20 * time.Second,
@@ -116,7 +169,7 @@ func fetchSubscription(ctx context.Context, raw, ua string) ([]byte, http.Header
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, convert.MaxBytes+1))
 	if err != nil || len(body) > convert.MaxBytes {
-		return nil, nil, errors.New("订阅读取失败或解压后的内容超过 1 MiB")
+		return nil, nil, errors.New("订阅读取失败或解压后的内容超过 10 MiB")
 	}
 	return body, response.Header.Clone(), nil
 }

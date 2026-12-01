@@ -1,6 +1,6 @@
 <!-- 粘贴导入：把分享链接或配置文本交给后端解析。内容可能含凭据，导入成功后立刻清空输入。 -->
 <script lang="ts">
-  import { CAP_PERSIST, MAX_IMPORT_BYTES, type SkippedLine } from '../../lib/api';
+  import { CAP_PERSIST, MAX_IMPORT_BYTES, type SkippedLine, type Subscription } from '../../lib/api';
   import Icon from '../../lib/components/Icon.svelte';
   import { utf8Length } from '../../lib/file-pick';
   import { i18n, tr } from '../../lib/i18n/index.svelte';
@@ -9,13 +9,16 @@
   import { checkSubName, describeSkipped } from '../../lib/subs-view';
 
   interface Props {
-    /** 内核运行或切换中：后端会拒绝导入。 */
+    /** 内核切换过渡态时短暂锁定。 */
     locked: boolean;
     /** 还没拿到内核状态，或 locked。 */
     unavailable: boolean;
+    /** 嵌在对话框中时去掉外层卡片边框与重复标题。 */
+    embedded?: boolean;
+    ondone?: (sub: Subscription) => void;
   }
 
-  let { locked, unavailable }: Props = $props();
+  let { locked, unavailable, embedded = false, ondone }: Props = $props();
 
   const placeholder = $derived(
     tr(
@@ -39,7 +42,7 @@
 
   function precheck(payload: string): string {
     if (payload === '') return tr('请先粘贴节点链接', 'Please paste node links or config first');
-    if (utf8Length(payload) > MAX_IMPORT_BYTES) return tr('内容过大：不能超过 1 MiB', 'Content too large: maximum 1 MiB');
+    if (utf8Length(payload) > MAX_IMPORT_BYTES) return tr('内容过大：不能超过 10 MiB', 'Content too large: maximum 10 MiB');
     return checkSubName(name);
   }
 
@@ -64,6 +67,10 @@
     // 链接里带着节点凭据：导入成功后立刻清空输入，不在界面里保留。
     text = '';
     name = '';
+    if (ondone !== undefined) {
+      ondone(outcome.subscription);
+      return;
+    }
     imported = { count: outcome.subscription.nodeCount, skipped: outcome.subscription.skipped };
   }
 
@@ -75,10 +82,12 @@
   }
 </script>
 
-<div class="card import">
-  <div class="card-head">
-    <span>{tr('粘贴内容', 'Paste Content')}</span>
-  </div>
+<div class="import" class:card={!embedded}>
+  {#if !embedded}
+    <div class="card-head">
+      <span>{tr('粘贴内容', 'Paste Content')}</span>
+    </div>
+  {/if}
 
   <div class="fields">
     <label class="field">
@@ -103,7 +112,7 @@
   </div>
 
   {#if locked}
-    <div class="inline-note"><Icon name="info" /><span>{tr('内核运行中：请先停止内核，再导入节点。', 'Core is running: stop core before importing nodes.')}</span></div>
+    <div class="inline-note"><Icon name="info" /><span>{tr('内核正在切换状态，请稍候再导入节点。', 'Core is transitioning; please wait to import nodes.')}</span></div>
   {/if}
   {#if error !== ''}
     <div class="inline-error" role="alert"><Icon name="alert" /><span>{error}</span></div>

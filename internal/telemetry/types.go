@@ -31,3 +31,16 @@ type LogRequest struct {
 	After int64 `json:"after"`
 	Limit int   `json:"limit"`
 }
+
+type ExitInfo struct {
+	NodeID      string `json:"nodeId"`
+	IP          string `json:"ip"`
+	Country     string `json:"country,omitempty"`
+	CountryCode string `json:"countryCode,omitempty"`
+	Region      string `json:"region,omitempty"`
+	City        string `json:"city,omitempty"`
+	ASN         string `json:"asn,omitempty"`
+	Org         string `json:"org,omitempty"`
+	LatencyMs   int    `json:"latencyMs"`
+	Source      string `json:"source,omitempty"`
+}

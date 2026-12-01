@@ -161,7 +161,11 @@ async function connsSection(page, fake, tick) {
 
   fake.s.conns = Array.from({ length: 320 }, (_, index) => makeConnection({ id: `m${index}`, host: `h${index}.example.invalid`, startAt: Date.now() - index * 1000 }));
   await pushConns(page, fake);
-  check('I3 最多渲染 300 行并如实说明', (await page.waitFor(`${ROWS} === 300`)) && (await bodyHas(page, '仅显示前 300 条，另有 20 条未显示')), String(await page.eval(ROWS)));
+  check(
+    'I3 320 条连接启用虚拟滚动，完整计数且仅渲染视口行',
+    (await bodyHas(page, '320 个活动连接')) && (await page.waitFor(`${ROWS} > 5 && ${ROWS} < 80`)) && (await page.eval(`document.querySelector('table[aria-label="活动连接"] tbody tr.spacer') !== null`)),
+    String(await page.eval(ROWS)),
+  );
   fake.s.conns = seedConnections();
   await pushConns(page, fake);
   await layout(page, 'I3 连接页', 'i-conns');

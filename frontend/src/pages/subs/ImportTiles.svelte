@@ -28,7 +28,7 @@
     const tiles: readonly Tile[] = [
       { kind: 'url', icon: 'link', title: tr('订阅链接', 'Subscription URL'), hint: tr('填写 URL', 'Enter URL') },
       { kind: 'paste', icon: 'clipboard', title: tr('粘贴内容', 'Paste Content'), hint: tr('链接或配置', 'URI or config') },
-      { kind: 'qr', icon: 'qr', title: tr('二维码图片', 'QR Image'), hint: tr('选择 PNG / JPEG', 'Pick PNG / JPEG') },
+      { kind: 'qr', icon: 'image', title: tr('二维码图片', 'QR Image'), hint: tr('选择 PNG / JPEG', 'Pick PNG / JPEG') },
       { kind: 'screen-qr', icon: 'qr', title: tr('屏幕二维码', 'Screen QR'), hint: tr('截取屏幕识别', 'Scan screen') },
       { kind: 'file', icon: 'file', title: tr('本地文件', 'Local File'), hint: 'yaml / json / txt' },
     ];

@@ -89,12 +89,14 @@
       {/if}
       <button
         type="button"
-        class="btn sm danger"
+        class="icon-btn del"
         aria-label={tr(`删除订阅 ${sub.name}`, `Remove subscription ${sub.name}`)}
+        title={tr('删除', 'Remove')}
         aria-disabled={subs.removing !== ''}
         onclick={() => onremove(sub)}
       >
-        {subs.removing === sub.id ? tr('删除中…', 'Removing…') : tr('删除', 'Remove')}
+        <Icon name="trash" />
+        <span class="sr-only">{subs.removing === sub.id ? tr('删除中…', 'Removing…') : tr('删除', 'Remove')}</span>
       </button>
     </div>
   </div>
@@ -203,8 +205,15 @@
     gap: 4px;
   }
 
-  .acts .btn {
-    margin-left: 4px;
+  .acts .del {
+    color: var(--text-3);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .acts .del:hover:not(:disabled, [aria-disabled='true']) {
+      color: var(--err);
+      background: var(--err-soft);
+    }
   }
 
   .usage {

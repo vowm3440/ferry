@@ -136,7 +136,7 @@ interface InboundStatus { mixedPort: number; allowLan: boolean }
 | `Subs.ShareDeepLink(payload string) ([]DeepLink, error)` | `DeepLink{ scheme, label, url }`，前端用系统浏览器打开 |
 | `Subs.LanShareStart() (LanShare, error)` / `LanShareStop() error` / `LanShareStatus() LanShare` | `LanShare{ url, expiresAt, active }`；令牌仅含在 URL，默认 10 分钟/一次成功读取，分享全部节点及分组的 sing-box JSON，不含订阅访问地址 |
 
-当前 P1 子集只实现 `Subs.List`、`Subs.AddFromText`、`Subs.Remove`，服务全名为 `ferry/internal/app.Subs`；其余方法仍是后续契约，前端不得提前调用。
+服务全名为 `ferry/internal/app.Subs`，已支持 `List`、`AddFromText`、`AddFromURL`、`AddFromURLWithUA`、`AddFromFile`、`Update`、`UpdateAll`、`Rename`、`SetAutoUpdate`、`SetUserAgent`、`Remove`、`Export`、`ExportNode`、`LanShareStart`、`LanShareStartOn`、`LanShareStop`、`LanShareStatus`、`LanShareInterfaces`、`CaptureScreenQR`、`ShareDeepLink`。
 
 - `AddFromText` 接受逐行 URI 或 base64 包装的 URI 列表；VLESS/Trojan 支持 TCP、WS 和受限 TLS，SS 支持三种 AEAD 方法，SOCKS 固定为 v5。未知参数的非空值、重复参数、损坏的 URL 编码、冲突的 TLS 参数明确拒绝，不静默更改节点行为。
 - `skipped` 仅在导入返回值中包含；`List` 不重复保存导入报告。跳过原因不回显链接或凭据；跨订阅重复节点不新增，也不转移原订阅的所有权。
@@ -247,7 +247,7 @@ interface Settings {
 - `RuleSets.Update(ctx, ids []string)` 显式按固定目录下载；id仅限 `geosite-cn/geosite-non-cn/geoip-cn/geoip-private`，一批1–4项，无重复。失败保留旧缓存；每项原子更新，不承诺整批同时提交。
 - 状态：missing/ready/updating/error/invalid；error且sizeBytes>0可能仍有可用旧缓存。
 - 缓存更新不修改已运行内核，用户重启/重新应用规则后加载。规则测试使用当前校验后的本地缓存，可能反映比运行实例更新的快照。
-- `System.Capabilities` 新增 `rulesets`。未公布system.service/system.tun，调用相应方法返回当前构建无受信任发行身份，不触发提权。
+- `System.Capabilities` 新增 `rulesets`（历史记录：`system.service`、`system.tun`、`update.online` 等已在 §8–§9 陆续上线）。
 
 ## 8. 2026-11-27 收尾接口补充
 
@@ -255,7 +255,21 @@ interface Settings {
 - `Subs.ShareDeepLink(ctx, payload)` 与 `System.ParseDeepLink(ctx, raw)`：生成与解析 `ferry://`、`clash://`、`sing-box://` 深链；单实例转发触发 `deeplink:received` 事件（`DeepLinkPreview`），前端必须先向用户展示来源域名并确认；能力名 `deeplink`。
 - `System.ServiceStatus(ctx)` / `System.TunStatus(ctx)` / `System.InstallService(ctx)` / `System.UninstallService(ctx)` / `System.RepairService(ctx)` / `System.SetTun(ctx, on)`：采用 Clash Verge Rev 风格的一次性 UAC（`ShellExecuteExW("runas")`）安装 `FerryCore` 服务，并以 ProgramData 管理员保护目录 + 二进制 SHA-256 + 256 位随机密钥 + 用户 SID/PID 双向管道校验替代强制 SPKI；桌面端公布 `system.service`、`system.tun`。
 - `System.TestInbound(ctx)`、`System.OpenConfigDir(ctx)`、`System.OpenLogDir(ctx)` 与 `Window.SetLightweight(ctx, on)`：本地入站探测、目录打开与轻量模式；能力名 `system.tools`、`settings.automation`。
-- `Update.GetState(ctx)`、`System.CheckUpdate(ctx, channel)`、`System.ApplyUpdate(ctx)` 与 `update:state` 事件：封装 ed25519 验签与原子暂存；未配置生产公钥/地址时返回未配置提示，仅配置生产源时公布 `update.online`。
+- `Update.GetState(ctx)`、`System.CheckUpdate(ctx, channel)`、`System.ApplyUpdate(ctx)`、`System.InstallUpdate(ctx)` 与 `update:state` 事件：封装 ed25519 验签与原子暂存安装；未配置生产公钥/地址时返回未配置提示，仅配置生产源时公布 `update.online`。
+- `Settings.SetLanguage(ctx, lang)`：独立即时持久化界面语言并同步更新托盘菜单，无需停核。
+
+## 9. 2026-12-01 高阶自定义玩法与稳定底座接口补充
+
+- `Core.LatencyTestWithMode(ctx, ids, mode)`：支持 `http`（经内核 204 测速）与 `tcp`（直连并发 TCP 握手 RTT，停核可用）。
+- `ipc.State.RestartCount`：记录当前内核宿主进程启动后的非首次重启次数，供诊断与 `verify-machine.ps1` TUN 零重启门禁校验。
+- `Nodes.Get(ctx, id)` / `Nodes.SaveNode(ctx, NodeInput)` / `Nodes.CloneNode(ctx, id, newTag, detour)` / `Nodes.RemoveNode(ctx, id)` / `Nodes.SetAlias(ctx, id, alias)`：单节点工坊，出站 JSON 强制经 `policy.SanitizeOutbound` 净化；自定义别名在订阅更新时按原 `Tag` 自动继承。
+- `Nodes.PruneTimedOut(ctx)`：批量清理最近测速超时的未引用节点，返回 `{ removed, skipped }`。
+- `Nodes.InspectExit(ctx, nodeID)`（IPC `POST /v1/nodes/exit`）：直接经目标节点的 `sing-box` 出站 `DialContext` 探测真实落地出口 IP、国家地区、ASN 与运营商，不打断当前上网连接。
+- `Group` 扩展：`type` 支持 `select | urltest | fallback`（粘性故障转移，默认容差 `5000ms`），新增 `tolerance`、`interruptExist`、`matchRegex`、`excludeRegex`、`sourceSubIds` 动态正则策略组字段。
+- `Subs.SetFilter(ctx, id, SubFilter)`：配置并立即应用订阅级节点正则排除/保留与重命名前缀/替换流水线。
+- `Rule.Action` 新增 `direct_fragment`：编译为 `sing-box` 原生直连 + `tls_fragment: true` 抗 SNI 阻断路由规则。
+- `DNS.Hosts`（`HostEntry{ domain, ips }[]`）：编译为前置 `type: "hosts"` (`__dns_hosts`) 静态映射表；`SettingsValue.GitHubMirror` 配置可选的公网 HTTPS GitHub 加速镜像前缀（经 `POST /v1/rulesets/mirror` 同步至内核规则集管理器并受 SSRF 校验）。
+- `Rules.ExportPack(ctx, name, desc)` / `Rules.PreviewPack(ctx, content)` / `Rules.ImportPack(ctx, content, mode)`：无凭据 `.ferry-pack.json`（`ferry-pack-v1`）配置包导出、校验预览与前置/后置/替换导入。
 
 ## 9. 2026-11-28 v0.3.0 与 v0.4.0 接口扩展
 
