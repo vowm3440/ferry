@@ -68,17 +68,17 @@ func TestSubsRejectsCombinedConfigurationTooLargeWithoutChangingState(t *testing
 	session, _ := emptySession()
 	ctx := context.Background()
 	// Each batch is well below the input limit, but together their credentials
-	// exceed the core's 1 MiB wire limit long before the node-count limit.
+	// exceed the core's 4 MiB wire limit long before the node-count limit.
 	batch := func(offset int) string {
 		var links strings.Builder
-		for i := 0; i < 80; i++ {
+		for i := 0; i < 320; i++ {
 			fmt.Fprintf(&links, "trojan://%s@edge.example.com:%d\n", strings.Repeat("x", 7000), offset+i)
 		}
 		return links.String()
 	}
 	subs := session.Subs()
 	first, err := subs.AddFromText(ctx, "first", batch(1000))
-	if err != nil || first.NodeCount != 80 {
+	if err != nil || first.NodeCount != 320 {
 		t.Fatalf("first batch: %v", err)
 	}
 	if _, err := subs.AddFromText(ctx, "second", batch(2000)); err == nil {
@@ -90,7 +90,7 @@ func TestSubsRejectsCombinedConfigurationTooLargeWithoutChangingState(t *testing
 	}
 	core, nodes, _ := session.Services()
 	list, err := nodes.List(ctx)
-	if err != nil || len(list.Nodes) != 80 {
+	if err != nil || len(list.Nodes) != 320 {
 		t.Fatal("failed import changed node state")
 	}
 	startAndStop(t, core)

@@ -57,6 +57,7 @@ type Router struct {
 	svcPID       uint32
 	svcTok       string
 	svcActive    bool
+	svcOwned     bool
 	svcReplaced  bool
 	usingSvc     bool
 	svcLogBase   int64
@@ -345,6 +346,7 @@ func (r *Router) Status(ctx context.Context) (State, error) {
 		if st.Status == "running" {
 			r.mu.Lock()
 			r.svcActive = true
+			r.svcOwned = true
 			r.mu.Unlock()
 		}
 		return st, nil

@@ -5,7 +5,7 @@ package spec
 import "encoding/json"
 
 const (
-	MaxBytes            = 1 << 20
+	MaxBytes            = 4 << 20
 	MaxNodes            = 1024
 	MaxGroups           = 128
 	MaxRules            = 2048
@@ -22,15 +22,37 @@ const (
 )
 
 type RunSpec struct {
-	Nodes     []Node     `json:"nodes"`
-	Groups    []Group    `json:"groups"`
-	AppGroups []AppGroup `json:"appGroups,omitempty"`
-	RuleSets  []RuleSet  `json:"ruleSets,omitempty"`
-	Rules     []Rule     `json:"rules"`
-	DNS       DNS        `json:"dns"`
-	Inbound   Inbound    `json:"inbound"`
-	Mode      string     `json:"mode"`
-	Log       Log        `json:"log"`
+	Nodes      []Node           `json:"nodes"`
+	Groups     []Group          `json:"groups"`
+	AppGroups  []AppGroup       `json:"appGroups,omitempty"`
+	RuleSets   []RuleSet        `json:"ruleSets,omitempty"`
+	Rules      []Rule           `json:"rules"`
+	Route      RouteOptions     `json:"route,omitempty"`
+	XrayBridge XrayBridgeConfig `json:"xrayBridge,omitempty"`
+	DNS        DNS              `json:"dns"`
+	Inbound    Inbound          `json:"inbound"`
+	Mode       string           `json:"mode"`
+	Log        Log              `json:"log"`
+}
+
+// XrayBridgeConfig configures the optional, SHA-256 pinned, sandboxed local
+// xray-core auxiliary bridge for XHTTP/SplitHTTP and VLESS-encryption nodes.
+type XrayBridgeConfig struct {
+	Enabled    bool   `json:"enabled,omitempty"`
+	BinaryPath string `json:"binaryPath,omitempty"`
+	SHA256     string `json:"sha256,omitempty"`
+}
+
+type DHCPIntranetRule struct {
+	Interface string   `json:"interface,omitempty"`
+	ServerIP  string   `json:"serverIp"`
+	Suffixes  []string `json:"suffixes"`
+}
+
+type RouteOptions struct {
+	BlockQUIC        bool   `json:"blockQuic,omitempty"`
+	BlockWebRTC      bool   `json:"blockWebRtc,omitempty"`
+	DefaultInterface string `json:"defaultInterface,omitempty"`
 }
 
 type RuleSet struct {
@@ -65,6 +87,7 @@ type Group struct {
 	Interval       string   `json:"interval"`
 	Tolerance      uint16   `json:"tolerance,omitempty"`
 	InterruptExist bool     `json:"interruptExist,omitempty"`
+	StickyFallback bool     `json:"stickyFallback,omitempty"`
 	MatchRegex     string   `json:"matchRegex,omitempty"`
 	ExcludeRegex   string   `json:"excludeRegex,omitempty"`
 	SourceSubIDs   []string `json:"sourceSubIds,omitempty"`
@@ -112,13 +135,16 @@ type HostEntry struct {
 }
 
 type DNS struct {
-	Mode     string      `json:"mode"`
-	Remote   string      `json:"remote"`
-	Direct   string      `json:"direct"`
-	Strategy string      `json:"strategy"`
-	Servers  []DNSServer `json:"servers,omitempty"`
-	Rules    []DNSRule   `json:"rules,omitempty"`
-	Hosts    []HostEntry `json:"hosts,omitempty"`
+	Mode         string             `json:"mode"`
+	Remote       string             `json:"remote"`
+	Direct       string             `json:"direct"`
+	Strategy     string             `json:"strategy"`
+	Servers      []DNSServer        `json:"servers,omitempty"`
+	Rules        []DNSRule          `json:"rules,omitempty"`
+	Hosts        []HostEntry        `json:"hosts,omitempty"`
+	FakeIPFilter []string           `json:"fakeIpFilter,omitempty"`
+	AutoDHCPDNS  bool               `json:"autoDhcpDns,omitempty"`
+	DHCPIntranet []DHCPIntranetRule `json:"dhcpIntranet,omitempty"`
 }
 
 type PortBinding struct {
@@ -141,6 +167,7 @@ type Tun struct {
 	Enabled     bool     `json:"enabled"`
 	Stack       string   `json:"stack"`
 	StrictRoute bool     `json:"strictRoute"`
+	DNSMode     string   `json:"dnsMode,omitempty"`
 	Excludes    []string `json:"excludes"`
 	MTU         uint32   `json:"mtu"`
 }

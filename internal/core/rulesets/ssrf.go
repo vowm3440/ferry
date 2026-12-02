@@ -1,6 +1,7 @@
 package rulesets
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -10,7 +11,13 @@ import (
 	"time"
 )
 
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	cgnatPrefix        = netip.MustParsePrefix("100.64.0.0/10")
+	errSSRFBlocked     = errors.New("rule-set download blocked non-public address")
+	lookupPublicNetIPs = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+)
 
 func isBlockedDialIP(addr netip.Addr) bool {
 	if !addr.IsValid() {
@@ -40,7 +47,34 @@ func isUnsafeHostLiteral(host string) bool {
 func safeDialControl(_, address string, _ syscall.RawConn) error {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil || isBlockedDialIP(ap.Addr()) {
-		return errors.New("rule-set download blocked non-public address")
+		return errSSRFBlocked
+	}
+	return nil
+}
+
+func verifyPublicHostForProxy(ctx context.Context, host string) error {
+	if isUnsafeHostLiteral(host) {
+		return errSSRFBlocked
+	}
+	if ip, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimSpace(host), ".")); err == nil {
+		if isBlockedDialIP(ip) {
+			return errSSRFBlocked
+		}
+		return nil
+	}
+	resolveCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	addrs, err := lookupPublicNetIPs(resolveCtx, host)
+	if err != nil {
+		return errors.New("cannot verify rule-set host public address for proxy fetch")
+	}
+	if len(addrs) == 0 {
+		return errSSRFBlocked
+	}
+	for _, addr := range addrs {
+		if isBlockedDialIP(addr) {
+			return errSSRFBlocked
+		}
 	}
 	return nil
 }

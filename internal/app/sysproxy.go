@@ -18,8 +18,10 @@ type SysProxyStatus struct {
 
 func (s *Session) SetProxyController(proxy ProxyController) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.proxyMu.Lock()
 	s.proxy = proxy
+	s.proxyMu.Unlock()
+	s.mu.Unlock()
 }
 
 func (s *System) SetSysProxy(ctx context.Context, on bool) error {
@@ -56,11 +58,14 @@ func (s *System) SysProxyStatus(context.Context) (SysProxyStatus, error) {
 	return SysProxyStatus{Enabled: on, Address: address, Bypass: []string{"<local>", "localhost", "127.*", "[::1]"}}, err
 }
 
+// RestoreSystemProxy disables system proxy immediately without contending on Session.mu
+// so WM_ENDSESSION shutdown hooks can finish well within Windows' 5-second timeout.
 func (s *Session) RestoreSystemProxy() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.proxy != nil {
-		return s.proxy.Disable()
+	s.proxyMu.RLock()
+	proxy := s.proxy
+	s.proxyMu.RUnlock()
+	if proxy != nil {
+		return proxy.Disable()
 	}
 	return nil
 }

@@ -17,7 +17,10 @@ const FULL_SETTINGS = {
   extraInbounds: [],
   sysProxyOnStart: true,
   tun: { stack: 'mixed', strictRoute: true, excludes: ['10.0.0.0/8'], mtu: 9000, fakeIp: true },
-  dns: { remote: 'https://dns.google/dns-query', direct: 'https://223.5.5.5/dns-query', strategy: 'prefer_ipv4', servers: [], rules: [], hosts: [] },
+  dns: { remote: 'https://dns.google/dns-query', direct: 'https://223.5.5.5/dns-query', strategy: 'prefer_ipv4', servers: [], rules: [], hosts: [], fakeIpFilter: [] },
+  blockQuic: false,
+  blockWebRtc: false,
+  defaultInterface: '',
   autoSceneEnabled: false,
   scenes: [],
   ruleSetAutoUpdate: true,
@@ -150,7 +153,10 @@ test('parseSettings：不是对象时得到完整的默认结构', () => {
     extraInbounds: [],
     sysProxyOnStart: false,
     tun: { stack: '', strictRoute: false, excludes: [], mtu: 0, fakeIp: false },
-    dns: { remote: '', direct: '', strategy: '', servers: [], rules: [], hosts: [] },
+    dns: { remote: '', direct: '', strategy: '', servers: [], rules: [], hosts: [], fakeIpFilter: [] },
+    blockQuic: false,
+    blockWebRtc: false,
+    defaultInterface: '',
     autoSceneEnabled: false,
     scenes: [],
     ruleSetAutoUpdate: false,
@@ -168,7 +174,7 @@ test('parseSettings：不是对象时得到完整的默认结构', () => {
 test('parseSettings：嵌套对象类型不符时单独回退', () => {
   const settings = parseSettings({ ...FULL_SETTINGS, tun: 'off', dns: null });
   assert.deepEqual(settings.tun, { stack: '', strictRoute: false, excludes: [], mtu: 0, fakeIp: false });
-  assert.deepEqual(settings.dns, { remote: '', direct: '', strategy: '', servers: [], rules: [], hosts: [] });
+  assert.deepEqual(settings.dns, { remote: '', direct: '', strategy: '', servers: [], rules: [], hosts: [], fakeIpFilter: [] });
   assert.equal(settings.mixedPort, 7890);
 });
 

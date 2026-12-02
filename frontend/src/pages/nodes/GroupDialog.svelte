@@ -8,6 +8,7 @@
   import { tr } from '../../lib/i18n/index.svelte';
   import { nodeDisplayName, protocolBadge } from '../../lib/nodes-view';
   import { nodes } from '../../lib/stores/nodes.svelte';
+  import { subs } from '../../lib/stores/subs.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
 
   interface Props {
@@ -28,8 +29,10 @@
   let intervalText = $state('5');
   let toleranceText = $state('100');
   let interruptExist = $state(false);
+  let stickyFallback = $state(false);
   let matchRegex = $state('');
   let excludeRegex = $state('');
+  let sourceSubIds = $state.raw<readonly string[]>([]);
   let search = $state('');
   let error = $state('');
   let confirmDelete = $state(false);
@@ -90,14 +93,16 @@
     if (target !== null) {
       name = target.name;
       kind = target.type === 'fallback' ? 'fallback' : target.type === 'urltest' ? 'urltest' : 'select';
-      memberMode = target.matchRegex || target.excludeRegex ? 'regex' : 'manual';
+      memberMode = target.matchRegex || target.excludeRegex || (target.sourceSubIds?.length ?? 0) > 0 ? 'regex' : 'manual';
       members = [...target.members];
       testUrl = target.testUrl || 'https://cp.cloudflare.com/generate_204';
       intervalText = String(target.intervalMin > 0 ? target.intervalMin : 5);
-      toleranceText = String(target.tolerance ?? (kind === 'fallback' ? 5000 : 100));
+      toleranceText = String(target.tolerance ?? 100);
       interruptExist = target.interruptExist === true;
+      stickyFallback = target.stickyFallback === true;
       matchRegex = target.matchRegex ?? '';
       excludeRegex = target.excludeRegex ?? '';
+      sourceSubIds = [...(target.sourceSubIds ?? [])];
     } else {
       name = '';
       kind = 'select';
@@ -107,8 +112,10 @@
       intervalText = '5';
       toleranceText = '100';
       interruptExist = false;
+      stickyFallback = false;
       matchRegex = '';
       excludeRegex = '';
+      sourceSubIds = [];
     }
     search = '';
     error = '';
@@ -117,6 +124,11 @@
 
   function toggleMember(id: string): void {
     members = members.includes(id) ? members.filter((m) => m !== id) : [...members, id];
+    error = '';
+  }
+
+  function toggleSourceSub(id: string): void {
+    sourceSubIds = sourceSubIds.includes(id) ? sourceSubIds.filter((s) => s !== id) : [...sourceSubIds, id];
     error = '';
   }
 
@@ -155,8 +167,8 @@
       return;
     }
     if (memberMode === 'regex') {
-      if (matchRegex.trim() === '' && excludeRegex.trim() === '') {
-        error = tr('请填写匹配或排除正则表达式', 'Enter a match or exclude regex');
+      if (matchRegex.trim() === '' && excludeRegex.trim() === '' && sourceSubIds.length === 0) {
+        error = tr('请填写匹配/排除正则或限定来源订阅', 'Enter a match/exclude regex or select source subscriptions');
         return;
       }
       if (!regexPreview.valid) {
@@ -171,7 +183,7 @@
       return;
     }
     const tol = Number.parseInt(toleranceText.trim(), 10);
-    if (isProbe && (!Number.isInteger(tol) || tol < 0 || tol > 60000)) {
+    if (kind === 'urltest' && (!Number.isInteger(tol) || tol < 0 || tol > 60000)) {
       error = tr('容差须为 0–60000 毫秒的整数', 'Tolerance must be 0–60000 ms');
       return;
     }
@@ -183,8 +195,15 @@
       members: memberMode === 'manual' ? [...members] : [],
       testUrl: isProbe ? testUrl.trim() : '',
       intervalMin: isProbe ? mins : 0,
-      ...(isProbe ? { tolerance: tol, interruptExist } : {}),
-      ...(memberMode === 'regex' ? { matchRegex: matchRegex.trim(), excludeRegex: excludeRegex.trim() } : {}),
+      ...(kind === 'urltest' ? { tolerance: tol, interruptExist } : {}),
+      ...(kind === 'fallback' ? { interruptExist, ...(stickyFallback ? { stickyFallback: true } : {}) } : {}),
+      ...(memberMode === 'regex'
+        ? {
+            matchRegex: matchRegex.trim(),
+            excludeRegex: excludeRegex.trim(),
+            ...(sourceSubIds.length > 0 ? { sourceSubIds: [...sourceSubIds] } : {}),
+          }
+        : {}),
     };
     const res = await nodes.saveGroup(payload);
     if (!res.ok) {
@@ -230,10 +249,19 @@
         </label>
       </div>
       <div class="row2">
-        <label class="field">
-          <span class="label">{kind === 'fallback' ? tr('粘性容差（ms，默认 5000 仅断连切换）', 'Sticky Tolerance (ms, 5000 = failover only)') : tr('切换容差（ms）', 'Tolerance (ms)')}</span>
-          <input class="control num" type="number" min="0" max="60000" bind:value={toleranceText} />
-        </label>
+        {#if kind === 'fallback'}
+          <div class="field">
+            <span class="label">{tr('强粘性保持（故障切走后不自动回切，防中途换 IP）', 'Stay Sticky (do not auto-revert on primary recovery)')}</span>
+            <span style="display:flex;align-items:center;height:32px;">
+              <Switch checked={stickyFallback} label={tr('强粘性保持', 'Stay sticky on healthy backup')} onchange={(v) => (stickyFallback = v)} />
+            </span>
+          </div>
+        {:else}
+          <label class="field">
+            <span class="label">{tr('切换容差（ms）', 'Tolerance (ms)')}</span>
+            <input class="control num" type="number" min="0" max="60000" bind:value={toleranceText} />
+          </label>
+        {/if}
         <div class="field">
           <span class="label">{tr('切换中断旧连接', 'Interrupt Old Conns')}</span>
           <span style="display:flex;align-items:center;height:32px;">
@@ -257,6 +285,19 @@
         <span class="label">{tr('排除正则（可选）', 'Exclude Regex (Optional)')}</span>
         <input class="control mono" type="text" maxlength="256" placeholder="倍率|过期" bind:value={excludeRegex} />
       </label>
+      {#if subs.list.length > 0}
+        <div class="field">
+          <span class="label">{tr('限定来源订阅（留空匹配全部订阅）', 'Limit to Subscriptions (blank = all)')}</span>
+          <div class="sub-picks" role="group" aria-label={tr('限定来源订阅', 'Source Subscriptions')}>
+            {#each subs.list as sub (sub.id)}
+              <label class="sub-chip" class:checked={sourceSubIds.includes(sub.id)}>
+                <input type="checkbox" checked={sourceSubIds.includes(sub.id)} onchange={() => toggleSourceSub(sub.id)} />
+                <span>{sub.name}</span>
+              </label>
+            {/each}
+          </div>
+        </div>
+      {/if}
       <div class="inline-note">
         <Icon name="filter" />
         <span>
@@ -394,5 +435,28 @@
 
   .mr-auto {
     margin-right: auto;
+  }
+
+  .sub-picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .sub-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-2);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .sub-chip.checked {
+    border-color: var(--accent);
+    background: var(--accent-soft);
   }
 </style>

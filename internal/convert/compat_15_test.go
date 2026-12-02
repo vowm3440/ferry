@@ -2,7 +2,6 @@ package convert
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 )
 
@@ -108,10 +107,16 @@ func TestCompatibilityWSEarlyDataTransportsTrojanRealityAndDuplicateParams(t *te
 		t.Fatalf("Trojan Reality + gRPC multi failed: err=%v skipped=%+v", err, res.Skipped)
 	}
 
-	xhttp := "vless://11111111-1111-1111-1111-111111111111@xh.example.com:443?security=tls&type=xhttp&path=%2Fxh#XH"
+	xhttp := "vless://11111111-1111-1111-1111-111111111111@xh.example.com:443?security=tls&type=xhttp&host=cdn.example.com&path=%2Fxh&mode=packet-up#XH"
 	resXH, err := ParseText(xhttp)
-	if err != nil || len(resXH.Nodes) != 0 || len(resXH.Skipped) != 1 || !strings.Contains(resXH.Skipped[0].Reason, "XHTTP") {
-		t.Fatalf("expected clear XHTTP hint, got nodes=%d skipped=%+v err=%v", len(resXH.Nodes), resXH.Skipped, err)
+	if err != nil || len(resXH.Nodes) != 1 || len(resXH.Skipped) != 0 {
+		t.Fatalf("expected XHTTP import for xray bridge, got nodes=%d skipped=%+v err=%v", len(resXH.Nodes), resXH.Skipped, err)
+	}
+	var xhOb map[string]any
+	_ = json.Unmarshal(resXH.Nodes[0].Outbound, &xhOb)
+	xhTr := xhOb["transport"].(map[string]any)
+	if xhTr["type"] != "xhttp" || xhTr["path"] != "/xh" || xhTr["host"] != "cdn.example.com" || xhTr["mode"] != "packet-up" {
+		t.Fatalf("unexpected xhttp outbound: %+v", xhOb)
 	}
 }
 

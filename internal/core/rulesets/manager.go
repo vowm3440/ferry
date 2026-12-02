@@ -3,6 +3,7 @@ package rulesets
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -31,6 +32,7 @@ type Manager struct {
 	custom         []Info
 	customSupplied bool
 	localProxyPort uint16
+	proxyDialer    func(ctx context.Context, network, addr string) (net.Conn, error)
 	mirrorPrefix   string
 }
 
@@ -56,6 +58,14 @@ func NewWithClient(root string, client *http.Client) *Manager {
 func (m *Manager) SetLocalProxyPort(port uint16) {
 	m.mu.Lock()
 	m.localProxyPort = port
+	m.mu.Unlock()
+}
+
+// SetProxyDialer installs a direct remote-outbound dialer (bypassing the local
+// MixedPort router and its ip_is_private -> __direct rule) for proxy-first fetches.
+func (m *Manager) SetProxyDialer(dialer func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	m.mu.Lock()
+	m.proxyDialer = dialer
 	m.mu.Unlock()
 }
 

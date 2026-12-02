@@ -33,6 +33,7 @@ var (
 	procConvertLuidToAlias      = modIphlpAPI.NewProc("ConvertInterfaceLuidToAlias")
 	modKernel32                 = windows.NewLazySystemDLL("kernel32.dll")
 	procGetModuleHandleW        = modKernel32.NewProc("GetModuleHandleW")
+	procRtlMoveMemory           = modKernel32.NewProc("RtlMoveMemory")
 )
 
 const (
@@ -84,6 +85,9 @@ var (
 	ipNotifyOnce sync.Once
 	ipIfaceCb    uintptr
 	ipRouteCb    uintptr
+
+	tunLuidMu    sync.RWMutex
+	ferryTunLuid = map[uint64]struct{}{}
 )
 
 // Monitor starts Windows power-resume and IP interface/route change listeners.
@@ -140,16 +144,42 @@ func dispatchIPEvent(token uintptr, reason string) {
 	}
 }
 
+func readRowLuid(row, luidOffset uintptr) uint64 {
+	var luid uint64
+	if row == 0 {
+		return 0
+	}
+	procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&luid)), row+luidOffset, unsafe.Sizeof(luid))
+	return luid
+}
+
 func isFerryTunRow(row, luidOffset uintptr) bool {
 	if row == 0 {
 		return false
 	}
+	luid := readRowLuid(row, luidOffset)
 	var buf [257]uint16
 	r1, _, _ := procConvertLuidToAlias.Call(row+luidOffset, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if r1 != 0 {
-		return false
+		if luid == 0 {
+			return false
+		}
+		tunLuidMu.RLock()
+		_, cached := ferryTunLuid[luid]
+		tunLuidMu.RUnlock()
+		return cached
 	}
-	return strings.Contains(strings.ToLower(windows.UTF16ToString(buf[:])), "ferrytun")
+	matched := strings.Contains(strings.ToLower(windows.UTF16ToString(buf[:])), "ferrytun")
+	if luid != 0 {
+		tunLuidMu.Lock()
+		if matched {
+			ferryTunLuid[luid] = struct{}{}
+		} else {
+			delete(ferryTunLuid, luid)
+		}
+		tunLuidMu.Unlock()
+	}
+	return matched
 }
 
 func watchIPChanges(ctx context.Context, ch chan Event) {

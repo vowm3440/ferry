@@ -10,7 +10,7 @@
   import { tr } from '../../lib/i18n/index.svelte';
   import { levelClass, levelLabel } from '../../lib/logs-view';
   import { formatClock } from '../../lib/time';
-  import { virtualRange } from '../../lib/virtual';
+  import { estimateLogRowHeight, variableVirtualRange } from '../../lib/virtual';
 
   interface Props {
     rows: readonly LogEntry[];
@@ -31,8 +31,11 @@
   let atBottom = $state(true);
   let scrollTop = $state(0);
   let viewHeight = $state(420);
+  let viewWidth = $state(680);
 
-  const range = $derived(virtualRange(rows.length, scrollTop, viewHeight, ROW_PX, 18, 120));
+  const charsPerLine = $derived(Math.max(28, Math.floor((viewWidth - 196) / 7.3)));
+  const rowHeights = $derived(rows.map((entry) => estimateLogRowHeight(entry.message, charsPerLine, ROW_PX)));
+  const range = $derived(variableVirtualRange(rowHeights, scrollTop, viewHeight, 18, 120));
   const visibleRows = $derived(rows.slice(range.start, range.end));
 
   function nearBottom(node: HTMLElement): boolean {
@@ -78,6 +81,7 @@
       const nextH = Math.max(MIN_HEIGHT_PX, Math.floor(available));
       node.style.height = `${nextH}px`;
       viewHeight = nextH;
+      if (node.clientWidth > 0) viewWidth = node.clientWidth;
       // 高度变了之后，原本停在底部的继续停在底部。
       if (atBottom) {
         node.scrollTop = node.scrollHeight;

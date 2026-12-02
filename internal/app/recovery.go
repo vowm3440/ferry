@@ -46,7 +46,7 @@ func (s *Session) RecoverCore(ctx context.Context, now time.Time) error {
 	if err := s.startConfig(ctx, s.config); err != nil {
 		return errors.New("内核退出后自动重启失败，已恢复系统代理")
 	}
-	if err := s.restoreSelections(ctx, s.selected); err != nil {
+	if err := s.restoreSelections(ctx, s.config, s.selected); err != nil {
 		return err
 	}
 	if s.recovery.proxyWanted && s.proxy != nil {

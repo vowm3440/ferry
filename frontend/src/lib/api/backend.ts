@@ -12,10 +12,12 @@ import type {
   Connection,
   DeepLink,
   DeepLinkPreview,
+  DHCPIntranetInfo,
   ExcludePreset,
   ExitInfo,
   LanInterface,
   LanShare,
+  LeakReport,
   LogEntry,
   NetworkFingerprint,
   SceneStatus,
@@ -24,7 +26,9 @@ import type {
   TunStatus,
   UpdateInfo,
   UpdateState,
+  UWPApp,
   VirtualAdapter,
+  XrayBinaryInfo,
 } from './types-inspect';
 import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackImportResult, PackPreview, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
 
@@ -189,6 +193,13 @@ export interface SystemApi {
   exportDiagnostics(path: string): Promise<void>;
   detectVirtualAdapters(): Promise<VirtualAdapter[]>;
   tunExcludePresets(): Promise<ExcludePreset[]>;
+  physicalInterfaces(): Promise<LanInterface[]>;
+  defaultFakeIpFilter(): Promise<string[]>;
+  inspectLeaks(): Promise<LeakReport>;
+  listUwpApps(): Promise<UWPApp[]>;
+  setUwpLoopback(sids: string[]): Promise<void>;
+  inspectXrayBinary(path: string): Promise<XrayBinaryInfo>;
+  dhcpIntranetInfo(): Promise<DHCPIntranetInfo[]>;
   /** 探测混合端口是否可用或测延迟（毫秒）。 */
   testInbound(): Promise<number>;
   openConfigDir(): Promise<void>;

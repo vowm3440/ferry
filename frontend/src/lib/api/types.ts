@@ -19,6 +19,12 @@ export interface CoreState {
   error?: string;
 }
 
+export interface AppUsage {
+  name: string;
+  totalBytes: number;
+  conns: number;
+}
+
 /** Core.Snapshot() / traffic 事件的负载（internal/ipc.Traffic）。 */
 export interface Traffic {
   up: number;
@@ -29,6 +35,7 @@ export interface Traffic {
   memoryBytes: number;
   upHistory: number[];
   downHistory: number[];
+  topApps?: AppUsage[];
 }
 
 /** Nodes.List() 里的节点（internal/app.Node）。 */
@@ -46,6 +53,8 @@ export interface Node {
   region?: string;
   latencyMs: number;
   latencyStatus: string;
+  latencySource?: string;
+  needsBridge?: string;
   selected: boolean;
   favorite: boolean;
 }
@@ -80,6 +89,7 @@ export interface Group {
   intervalMin: number;
   tolerance?: number;
   interruptExist?: boolean;
+  stickyFallback?: boolean;
   matchRegex?: string;
   excludeRegex?: string;
   sourceSubIds?: string[];
@@ -133,6 +143,12 @@ export interface Subscription {
   warnings: string[];
   /** 节点清洗与重命名规则。 */
   filter?: SubFilter;
+  /** 机场官网或续费入口（来自 profile-web-page-url）。 */
+  webPageUrl?: string;
+  /** 机场客服支持链接（来自 support-url）。 */
+  supportUrl?: string;
+  /** 机场公告提示（来自 announce）。 */
+  announce?: string;
 }
 
 export const SUB_STATUS_UPDATING = 'updating';
@@ -141,6 +157,7 @@ export const SUB_STATUS_ERROR = 'error';
 export interface TunSettings {
   stack: string;
   strictRoute: boolean;
+  dnsMode?: string;
   excludes: string[];
   mtu: number;
   fakeIp: boolean;
@@ -177,6 +194,14 @@ export interface DnsSettings {
   servers: DnsServer[];
   rules: DnsRule[];
   hosts?: HostEntry[];
+  fakeIpFilter?: string[];
+  autoDhcpDns?: boolean;
+}
+
+export interface XrayBridgeConfig {
+  enabled: boolean;
+  binaryPath: string;
+  sha256: string;
 }
 
 export interface PortBinding {
@@ -215,6 +240,10 @@ export interface SettingsValue {
   sysProxyOnStart: boolean;
   tun: TunSettings;
   dns: DnsSettings;
+  blockQuic?: boolean;
+  blockWebRtc?: boolean;
+  defaultInterface?: string;
+  xrayBridge?: XrayBridgeConfig;
   autoSceneEnabled: boolean;
   scenes: NetworkScene[];
   ruleSetAutoUpdate: boolean;

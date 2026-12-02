@@ -31,22 +31,47 @@ func (c *Core) LatencyTestWithMode(ctx context.Context, ids []string, mode strin
 	if mode != "tcp" {
 		return nil, errors.New("测速模式仅支持 http 或 tcp")
 	}
-	targets, err := c.resolveTCPTargets(ids)
+	targets, testable, skipped, err := c.resolveTCPTargets(ids)
 	if err != nil {
 		return nil, err
 	}
-	c.session.markTesting(ids)
-	result := probeTCPTargets(ctx, ids, targets)
-	c.session.markLatency(ids, result)
+	if len(testable) == 0 && skipped > 0 {
+		return nil, errors.New("所选节点为纯 UDP（Hysteria2/TUIC/WireGuard）或链式代理节点，不支持 TCP 握手测速，请启动内核后使用 HTTP 测速")
+	}
+	c.session.markTesting(testable)
+	result := probeTCPTargets(ctx, testable, targets)
+	c.session.markLatencyWithSource(testable, result, "tcp")
 	if ctx.Err() != nil {
 		return result, errors.New("测速已取消")
 	}
 	return result, nil
 }
 
-func (c *Core) resolveTCPTargets(ids []string) (map[string]string, error) {
+func isTCPIncompatibleNode(node spec.Node) (string, bool) {
+	if detour, _ := node.EffectiveDetour(); detour != "" {
+		return "", true
+	}
+	var ep struct {
+		Type   string `json:"type"`
+		Server string `json:"server"`
+		Port   uint16 `json:"server_port"`
+	}
+	if json.Unmarshal(node.Outbound, &ep) != nil {
+		return "", true
+	}
+	switch strings.ToLower(ep.Type) {
+	case "hysteria2", "tuic", "wireguard":
+		return "", true
+	}
+	if ep.Server == "" || ep.Port == 0 {
+		return "", true
+	}
+	return net.JoinHostPort(ep.Server, strconv.Itoa(int(ep.Port))), false
+}
+
+func (c *Core) resolveTCPTargets(ids []string) (map[string]string, []string, int, error) {
 	if len(ids) == 0 || len(ids) > 1024 {
-		return nil, errors.New("请选择需要测速的节点")
+		return nil, nil, 0, errors.New("请选择需要测速的节点")
 	}
 	c.session.mu.Lock()
 	defer c.session.mu.Unlock()
@@ -55,20 +80,22 @@ func (c *Core) resolveTCPTargets(ids []string) (map[string]string, error) {
 		byID[n.ID] = n
 	}
 	targets := make(map[string]string, len(ids))
+	testable := make([]string, 0, len(ids))
+	skipped := 0
 	for _, id := range ids {
 		node, ok := byID[id]
 		if !ok {
-			return nil, errors.New("测速节点不存在")
+			return nil, nil, 0, errors.New("测速节点不存在")
 		}
-		var ep struct {
-			Server string `json:"server"`
-			Port   uint16 `json:"server_port"`
+		addr, skip := isTCPIncompatibleNode(node)
+		if skip {
+			skipped++
+			continue
 		}
-		if json.Unmarshal(node.Outbound, &ep) == nil && ep.Server != "" && ep.Port > 0 {
-			targets[id] = net.JoinHostPort(ep.Server, strconv.Itoa(int(ep.Port)))
-		}
+		targets[id] = addr
+		testable = append(testable, id)
 	}
-	return targets, nil
+	return targets, testable, skipped, nil
 }
 
 func probeTCPTargets(ctx context.Context, ids []string, targets map[string]string) map[string]int {
@@ -153,7 +180,7 @@ func (n *Nodes) timedOutNodeIDs() []string {
 	defer n.session.inspection.mu.Unlock()
 	var out []string
 	for id, val := range n.session.inspection.latencies {
-		if val.Status == "timeout" {
+		if val.Status == "timeout" && val.Source != "tcp" {
 			out = append(out, id)
 		}
 	}

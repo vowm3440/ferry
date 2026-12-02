@@ -2,13 +2,19 @@ package host
 
 import (
 	"context"
+	"errors"
+	"net"
 	"path/filepath"
 
 	"ferry/internal/core/rulesets"
 	"ferry/internal/spec"
 	"ferry/internal/telemetry"
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json/badoption"
+	M "github.com/sagernet/sing/common/metadata"
 )
 
 // NewWithRuleSets uses a trusted host-selected cache directory, never a path
@@ -82,6 +88,7 @@ func (h *Host) loadRuleSets(s spec.RunSpec, options *option.Options) error {
 			return userError(err.Error())
 		}
 	}
+	dnsSets := dnsReferencedRuleSets(s)
 	for _, id := range s.ReferencedRuleSets() {
 		if h.ruleSets == nil {
 			return userError("规则引用的离线资源未安装，请先下载规则集")
@@ -90,7 +97,82 @@ func (h *Host) loadRuleSets(s spec.RunSpec, options *option.Options) error {
 		if err != nil {
 			return userError("离线规则集缺失或无效，请在规则集页面下载后重试")
 		}
+		if dnsSets[id] && !ruleSetAllowedForDNS(plain.Rules) {
+			return userError("分流 DNS 规则仅支持域名规则集，不能引用包含 IP 条件的自定义规则集")
+		}
 		options.Route.RuleSet = append(options.Route.RuleSet, option.RuleSet{Type: "inline", Tag: badoption.Listable[string]{id}, InlineOptions: plain})
 	}
 	return nil
+}
+
+func dnsReferencedRuleSets(s spec.RunSpec) map[string]bool {
+	out := map[string]bool{}
+	for _, r := range s.DNS.Rules {
+		if !r.Enabled {
+			continue
+		}
+		for _, item := range r.Domains {
+			if id, ok := s.RuleSetID(item); ok {
+				out[id] = true
+			}
+		}
+	}
+	return out
+}
+
+func ruleSetAllowedForDNS(rules []option.HeadlessRule) bool {
+	hasDomain := false
+	for _, r := range rules {
+		if r.Type == C.RuleTypeLogical {
+			if !ruleSetAllowedForDNS(r.LogicalOptions.Rules) {
+				return false
+			}
+			hasDomain = true
+			continue
+		}
+		d := r.DefaultOptions
+		if len(d.IPCIDR) > 0 || len(d.SourceIPCIDR) > 0 || d.IPSet != nil || d.SourceIPSet != nil {
+			return false
+		}
+		if d.DomainMatcher != nil || d.AdGuardDomainMatcher != nil || len(d.Domain) > 0 || len(d.DomainSuffix) > 0 || len(d.DomainKeyword) > 0 || len(d.DomainRegex) > 0 {
+			hasDomain = true
+		}
+	}
+	return hasDomain
+}
+
+// resolveSafeProxyOutbound unwraps selector/urltest groups to the active leaf
+// outbound and rejects direct/block/dns leaves so LocalSystem rule-set fetches
+// can never be redirected to localhost or LAN via DNS rebinding.
+func resolveSafeProxyOutbound(b *box.Box, tag string) (adapter.Outbound, bool) {
+	if b == nil || b.Outbound() == nil {
+		return nil, false
+	}
+	cur, ok := b.Outbound().Outbound(tag)
+	for depth := 0; ok && cur != nil && depth < 16; depth++ {
+		if grp, isGroup := cur.(adapter.OutboundGroup); isGroup {
+			cur = grp.Selected("tcp")
+			continue
+		}
+		switch cur.Type() {
+		case "direct", "block", "dns":
+			return nil, false
+		default:
+			return cur, true
+		}
+	}
+	return nil, false
+}
+
+func safeRuleSetProxyDialer(running *instance) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if running == nil || running.box == nil || running.defaultProxyTag == "" {
+		return nil
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		out, ok := resolveSafeProxyOutbound(running.box, running.defaultProxyTag)
+		if !ok {
+			return nil, errors.New("active proxy outbound is direct or unavailable")
+		}
+		return out.DialContext(ctx, network, M.ParseSocksaddr(addr))
+	}
 }

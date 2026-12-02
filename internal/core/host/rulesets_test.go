@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"ferry/internal/spec"
@@ -69,5 +70,85 @@ func TestCoreStartsFromCachedRuleSetsWithoutNetwork(t *testing.T) {
 	}
 	if h.Status().Status != "running" {
 		t.Fatal("offline core did not start")
+	}
+}
+
+func TestResolveSafeProxyOutboundRefusesDirectAndBlock(t *testing.T) {
+	if !hasClashAPI {
+		t.Skip("requires full tags")
+	}
+	s := spec.Default()
+	s.Nodes = []spec.Node{{ID: "n1", Tag: "n1", Outbound: []byte(`{"type":"socks","server":"198.51.100.1","server_port":1080,"version":"5"}`)}}
+	s.Groups = []spec.Group{{ID: "g1", Name: "G1", Type: "select", Members: []string{"__direct", "n1", "__block"}}}
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Inbound.MixedPort = uint16(probe.Addr().(*net.TCPAddr).Port)
+	probe.Close()
+	h := NewWithRuleSets(t.TempDir())
+	defer h.Stop(context.Background())
+	if err := h.Start(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	running := h.active()
+	// Initially g1 selects __direct -> must be refused!
+	if _, ok := resolveSafeProxyOutbound(running.box, "g1"); ok {
+		t.Fatal("resolveSafeProxyOutbound must refuse selector pointing to __direct")
+	}
+	// Select __block -> must be refused!
+	if err := h.SelectNode(context.Background(), "g1", "__block"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := resolveSafeProxyOutbound(running.box, "g1"); ok {
+		t.Fatal("resolveSafeProxyOutbound must refuse selector pointing to __block")
+	}
+	// Select n1 (socks) -> must succeed!
+	if err := h.SelectNode(context.Background(), "g1", "n1"); err != nil {
+		t.Fatal(err)
+	}
+	out, ok := resolveSafeProxyOutbound(running.box, "g1")
+	if !ok || out.Tag() != "n1" {
+		t.Fatalf("expected resolved safe outbound n1, got ok=%v out=%v", ok, out)
+	}
+}
+
+func TestDNSRuleRejectsPureIPCustomRuleSetBeforeBoxStart(t *testing.T) {
+	if !hasClashAPI {
+		t.Skip("requires full tags")
+	}
+	root := t.TempDir()
+	hostRuleSet(t, root, "custom-ips", option.DefaultHeadlessRule{IPCIDR: []string{"203.0.113.0/24"}})
+	hostRuleSet(t, root, "custom-doms", option.DefaultHeadlessRule{Domain: []string{"example.cn"}})
+
+	s := spec.Default()
+	s.Nodes = []spec.Node{{ID: "n1", Tag: "n1", Outbound: []byte(`{"type":"socks","server":"127.0.0.1","server_port":1080,"version":"5"}`)}}
+	s.DNS.Mode = "fakeip"
+	s.RuleSets = []spec.RuleSet{
+		{ID: "custom-ips", Name: "IP Only", URL: "https://example.com/ips.srs"},
+		{ID: "custom-doms", Name: "Domains", URL: "https://example.com/doms.srs"},
+	}
+	s.DNS.Rules = []spec.DNSRule{
+		{ID: "d-ip", Name: "Bad IP DNS", Enabled: true, Domains: []string{"ruleset:custom-ips"}, Server: "direct"},
+	}
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Inbound.MixedPort = uint16(probe.Addr().(*net.TCPAddr).Port)
+	probe.Close()
+
+	h := NewWithRuleSets(root)
+	defer h.Stop(context.Background())
+	if err := h.Start(context.Background(), s); err == nil || !strings.Contains(err.Error(), "分流 DNS 规则仅支持域名规则集") {
+		t.Fatalf("expected clear userError rejecting pure-IP rule-set in DNS.Rules, got: %v", err)
+	}
+
+	// Switching to a domain custom rule-set must start cleanly.
+	s.DNS.Rules = []spec.DNSRule{
+		{ID: "d-dom", Name: "Good Domain DNS", Enabled: true, Domains: []string{"ruleset:custom-doms"}, Server: "direct"},
+	}
+	if err := h.Start(context.Background(), s); err != nil {
+		t.Fatalf("expected domain custom rule-set in DNS.Rules to start cleanly, got: %v", err)
 	}
 }

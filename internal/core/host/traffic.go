@@ -3,6 +3,9 @@ package host
 import (
 	"context"
 	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -78,7 +81,49 @@ func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
 	result := h.traffic
 	result.UpHistory = append([]int64(nil), result.UpHistory...)
 	result.DownHistory = append([]int64(nil), result.DownHistory...)
+	result.TopApps = computeTopApps(payload.Connections)
 	return result, nil
+}
+
+func computeTopApps(conns []rawConnection) []AppUsage {
+	if len(conns) == 0 {
+		return nil
+	}
+	byName := make(map[string]*AppUsage, min(len(conns), 32))
+	for _, c := range conns {
+		name := ""
+		if p := strings.TrimSpace(c.Metadata.ProcessPath); p != "" {
+			name = filepath.Base(p)
+		}
+		bytes := max(int64(0), c.Upload) + max(int64(0), c.Download)
+		entry := byName[name]
+		if entry == nil {
+			byName[name] = &AppUsage{Name: name, TotalBytes: bytes, Conns: 1}
+		} else {
+			entry.TotalBytes += bytes
+			entry.Conns++
+		}
+	}
+	list := make([]AppUsage, 0, len(byName))
+	for _, v := range byName {
+		list = append(list, *v)
+	}
+	slices.SortFunc(list, func(a, b AppUsage) int {
+		if a.TotalBytes != b.TotalBytes {
+			if b.TotalBytes > a.TotalBytes {
+				return 1
+			}
+			return -1
+		}
+		if a.Conns != b.Conns {
+			return b.Conns - a.Conns
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	if len(list) > 5 {
+		list = list[:5]
+	}
+	return list
 }
 
 func (h *Host) updateTraffic(snapshot connectionSnapshot) {

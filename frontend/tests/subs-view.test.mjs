@@ -43,22 +43,22 @@ const sub = (patch = {}) => ({
   ...patch,
 });
 
-test('订阅地址：http 与 https 通过，首尾空白忽略', () => {
+test('订阅地址：http 与 https（含 #名称 片段）通过，首尾空白忽略', () => {
   assert.equal(checkSubUrl('https://sub.example.invalid/a?token=x'), '');
   assert.equal(checkSubUrl('  http://sub.example.invalid/a  '), '');
+  assert.equal(checkSubUrl('https://sub.example.invalid/sub?token=x#%E6%9C%BA%E5%9C%BA'), '');
 });
 
 test('订阅地址：空内容给出填写提示', () => {
   assert.equal(checkSubUrl('   '), '请填写订阅地址');
 });
 
-test('订阅地址：其它协议、用户信息、片段、无主机一律拒绝，文案与后端一致', () => {
+test('订阅地址：其它协议、用户信息、无主机一律拒绝，文案与后端一致', () => {
   for (const raw of [
     'ftp://sub.example.invalid/a',
     'vless://id@sub.example.invalid:443',
     'https://user:pass@sub.example.invalid/a',
     'https://user@sub.example.invalid/a',
-    'https://sub.example.invalid/a#frag',
     'https:///a',
     'not a url',
   ]) {

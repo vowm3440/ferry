@@ -1,12 +1,12 @@
 ; Ferry NSIS Installer Script (LZMA Solid)
-; Build with: makensis /DVERSION=0.5.0 /DOUTFILE=..\dist\Ferry-0.5.0-windows-amd64-setup.exe installer.nsi
+; Build with: makensis /DVERSION=0.8.0 /DOUTFILE=..\dist\Ferry-0.8.0-windows-amd64-setup.exe installer.nsi
 
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.5.0-dev"
+  !define VERSION "0.8.0-dev"
 !endif
 !ifndef BINDIR
   !define BINDIR "..\bin"
@@ -42,9 +42,20 @@ RequestExecutionLevel admin
 !insertmacro MUI_LANGUAGE "English"
 
 !macro STOP_FERRY_GRACEFULLY PREFIX
-  ; 1. Ask running Ferry.exe to restore system proxy and exit cleanly.
-  IfFileExists "$INSTDIR\Ferry.exe" 0 +2
+  ; 1. Ask running Ferry.exe to restore system proxy and exit cleanly (named labels avoid +N macro drift).
+  IfFileExists "$INSTDIR\Ferry.exe" 0 ${PREFIX}_skip_quit
     nsExec::ExecToLog '"$INSTDIR\Ferry.exe" --quit'
+    StrCpy $R9 0
+    ${PREFIX}_wait_quit:
+      nsExec::ExecToStack 'cmd.exe /C tasklist /FI "IMAGENAME eq Ferry.exe" /NH | findstr /I "Ferry.exe"'
+      Pop $R8
+      Pop $R7
+      IntCmp $R8 0 0 ${PREFIX}_gui_done ${PREFIX}_gui_done
+      IntCmp $R9 12 ${PREFIX}_skip_quit 0 ${PREFIX}_skip_quit
+      Sleep 250
+      IntOp $R9 $R9 + 1
+      Goto ${PREFIX}_wait_quit
+  ${PREFIX}_skip_quit:
   nsExec::ExecToLog 'taskkill.exe /IM Ferry.exe'
 
   StrCpy $R9 0
@@ -135,12 +146,14 @@ Section "Uninstall"
   ; Gracefully stop tray Ferry.exe (restoring system proxy) and FerryCore service first.
   !insertmacro STOP_FERRY_GRACEFULLY uninst
 
-  ; Stop and remove service + ProgramData auth artifacts via ferry-core
-  IfFileExists "$INSTDIR\ferry-core.exe" 0 +2
+  ; Stop and remove service + ProgramData auth & cache artifacts via ferry-core
+  IfFileExists "$INSTDIR\ferry-core.exe" 0 uninst_skip_uninstall_svc
     nsExec::ExecToLog '"$INSTDIR\ferry-core.exe" uninstall-service'
+  uninst_skip_uninstall_svc:
   nsExec::ExecToLog 'sc.exe stop FerryCore'
   nsExec::ExecToLog 'sc.exe delete FerryCore'
   SetShellVarContext all
+  Delete "$APPDATA\Ferry\cache.db"
   RMDir /r "$APPDATA\Ferry\service"
   RMDir /r "$APPDATA\Ferry\service-client"
   RMDir /r "$APPDATA\Ferry\rulesets"

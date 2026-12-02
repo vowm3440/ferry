@@ -55,6 +55,12 @@
 
   const range = $derived(virtualRange(indexedRules.length, scrollTop, viewHeight, ROW_PX, 12, 80));
   const visibleRows = $derived(indexedRules.slice(range.start, range.end));
+  // 虚拟滚动开启且正在拖拽时，如果被拖拽行滚出视窗，保留一个隐藏锚点避免浏览器中断 HTML5 拖拽会话。
+  const offscreenDragged = $derived.by(() => {
+    if (dragId === '') return null;
+    if (visibleRows.some(({ rule }) => rule.id === dragId)) return null;
+    return indexedRules.find(({ rule }) => rule.id === dragId) ?? null;
+  });
 
   function updateScroll(): void {
     if (wrapEl === null) return;
@@ -69,6 +75,23 @@
     const ro = new ResizeObserver(updateScroll);
     ro.observe(el);
     return () => ro.disconnect();
+  });
+
+  // 虚拟滚动启用时，命中规则高亮前先按行索引定位容器，保证目标行已挂载到 DOM。
+  $effect(() => {
+    const id = highlightedId;
+    const el = wrapEl;
+    if (id === '' || el === null) return;
+    const pos = indexedRules.findIndex(({ rule }) => rule.id === id);
+    if (pos < 0) return;
+    if (indexedRules.length > 80) {
+      const targetTop = Math.max(0, pos * ROW_PX - Math.floor(viewHeight / 2));
+      el.scrollTop = targetTop;
+      scrollTop = targetTop;
+    }
+    void tick().then(() => {
+      host?.querySelector<HTMLElement>(`[data-rule-id="${CSS.escape(id)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
   });
 
   function actionText(rule: Rule): string {
@@ -177,6 +200,15 @@
         </tr>
       </thead>
       <tbody>
+        {#if offscreenDragged !== null}
+          <tr
+            class="drag-anchor"
+            data-rule-id={offscreenDragged.rule.id}
+            draggable="true"
+            ondragend={onDragEnd}
+            aria-hidden="true"
+          ><td colspan="9"></td></tr>
+        {/if}
         {#if range.topPx > 0}
           <tr class="spacer" aria-hidden="true"><td colspan="9" style:height={`${range.topPx}px`}></td></tr>
         {/if}
@@ -317,6 +349,15 @@
     top: 0;
     z-index: 2;
     background: var(--surface);
+  }
+
+  tr.drag-anchor {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
   }
 
   tr.spacer td {

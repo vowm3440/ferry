@@ -31,11 +31,11 @@ func (h *Host) LatencyTest(ctx context.Context, ids []string) (map[string]int, e
 		return nil, errStopped
 	}
 	if len(ids) == 0 || len(ids) > 128 {
-		return nil, errors.New("每批测速须选择 1 到 128 个节点")
+		return nil, userError("每批测速须选择 1 到 128 个节点")
 	}
 	for _, id := range ids {
 		if !i.nodes[id] {
-			return nil, errors.New("测速节点不存在")
+			return nil, userError("测速节点不存在")
 		}
 	}
 	result := make(map[string]int, len(ids))
@@ -162,7 +162,7 @@ func (h *Host) CloseConnection(ctx context.Context, id string) error {
 	path := "/connections"
 	if id != "" {
 		if !connectionID.MatchString(id) {
-			return errors.New("连接标识无效")
+			return userError("连接标识无效")
 		}
 		path += "/" + id
 	}

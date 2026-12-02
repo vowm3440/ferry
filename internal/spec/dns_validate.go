@@ -5,6 +5,7 @@ import (
 	"ferry/internal/spec/policy"
 	"net/netip"
 	"strings"
+	"unicode"
 )
 
 func (s RunSpec) validateDNSRouting() error {
@@ -21,7 +22,75 @@ func (s RunSpec) validateDNSRouting() error {
 	if err := s.validateDNSHosts(); err != nil {
 		return err
 	}
+	if err := s.validateFakeIPFilter(); err != nil {
+		return err
+	}
+	if err := s.validateDHCPIntranet(); err != nil {
+		return err
+	}
 	return s.validateDNSRules(servers)
+}
+
+func (s RunSpec) validateDHCPIntranet() error {
+	if len(s.DNS.DHCPIntranet) > 16 {
+		return errors.New("DHCP 自动内网分流 DNS 条目超过限制")
+	}
+	for _, entry := range s.DNS.DHCPIntranet {
+		addr, err := netip.ParseAddr(strings.TrimSpace(entry.ServerIP))
+		if err != nil || addr.Zone() != "" || addr.Is4In6() {
+			return errors.New("DHCP 内网 DNS 服务器地址无效")
+		}
+		if len(entry.Suffixes) == 0 || len(entry.Suffixes) > 32 {
+			return errors.New("DHCP 内网域名后缀列表无效")
+		}
+		for _, suffix := range entry.Suffixes {
+			trimmed := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(suffix)), ".")
+			if trimmed == "" || !policy.Host(trimmed) {
+				return errors.New("DHCP 内网域名后缀格式无效")
+			}
+		}
+	}
+	return nil
+}
+
+func validateXrayBridge(cfg XrayBridgeConfig) error {
+	if len(cfg.BinaryPath) > 1024 || strings.ContainsFunc(cfg.BinaryPath, unicode.IsControl) {
+		return errors.New("Xray 辅核路径无效")
+	}
+	sha := strings.ToLower(strings.TrimSpace(cfg.SHA256))
+	if sha != "" && !validHex64(sha) {
+		return errors.New("Xray 辅核 SHA-256 必须为 64 位十六进制哈希")
+	}
+	if cfg.Enabled {
+		if strings.TrimSpace(cfg.BinaryPath) == "" || sha == "" {
+			return errors.New("启用 Xray 辅核桥接前必须选择本地 xray.exe 并锁定 SHA-256")
+		}
+	}
+	return nil
+}
+
+func validHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s RunSpec) validateFakeIPFilter() error {
+	if len(s.DNS.FakeIPFilter) > MaxRuleItems {
+		return errors.New("免 FakeIP 排除域名数量超过限制")
+	}
+	for _, item := range s.DNS.FakeIPFilter {
+		if !validRuleText(item, 253) || !validRuleDomain(item) {
+			return errors.New("免 FakeIP 排除域名格式无效")
+		}
+	}
+	return nil
 }
 
 func (s RunSpec) validateDNSHosts() error {

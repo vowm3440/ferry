@@ -73,6 +73,11 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 	cfg.DNS.Hosts = []spec.HostEntry{
 		{Domain: "github.com", IPs: []string{"140.82.114.4"}},
 	}
+	cfg.DNS.FakeIPFilter = []string{"*.weixin.qq.com", "time.windows.com"}
+	cfg.Tun.DNSMode = "native"
+	cfg.BlockQUIC = true
+	cfg.BlockWebRTC = true
+	cfg.DefaultInterface = "WLAN"
 	cfg.GitHubMirror = "https://ghfast.top/"
 	disableIntranet := false
 	cfg.AutoSceneEnabled = true
@@ -106,6 +111,10 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 	if len(session.config.DNS.Hosts) != 1 || session.config.DNS.Hosts[0].Domain != "github.com" {
 		session.mu.Unlock()
 		t.Fatalf("Settings.Set lost DNS.Hosts: %+v", session.config.DNS.Hosts)
+	}
+	if !session.config.Route.BlockQUIC || !session.config.Route.BlockWebRTC || session.config.Route.DefaultInterface != "WLAN" || session.config.Inbound.Tun.DNSMode != "native" || len(session.config.DNS.FakeIPFilter) != 2 {
+		session.mu.Unlock()
+		t.Fatalf("Settings.Set lost v0.7.0 route/tun/fakeip-filter settings: route=%+v tun=%+v filter=%+v", session.config.Route, session.config.Inbound.Tun, session.config.DNS.FakeIPFilter)
 	}
 	session.mu.Unlock()
 

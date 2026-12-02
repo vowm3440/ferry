@@ -48,3 +48,33 @@ func TestLongTrafficGapRetainsOnlyLastMinute(t *testing.T) {
 		t.Fatal("缺少最后采样值")
 	}
 }
+
+func TestNEWP05ComputeTopAppsAggregatesAndCapsTop5(t *testing.T) {
+	conns := []rawConnection{
+		{Upload: 100, Download: 400},
+		{Upload: 50, Download: 150},
+		{Upload: 10, Download: 90},
+		{Upload: 10, Download: 80},
+		{Upload: 10, Download: 70},
+		{Upload: 10, Download: 60},
+		{Upload: 10, Download: 50},
+	}
+	conns[0].Metadata.ProcessPath = `C:\Program Files\Google\Chrome\chrome.exe`
+	conns[1].Metadata.ProcessPath = `C:\Program Files\Google\Chrome\chrome.exe`
+	conns[2].Metadata.ProcessPath = `C:\Apps\cursor.exe`
+	conns[3].Metadata.ProcessPath = `C:\Apps\code.exe`
+	conns[4].Metadata.ProcessPath = `C:\Apps\slack.exe`
+	conns[5].Metadata.ProcessPath = `C:\Apps\git.exe`
+	conns[6].Metadata.ProcessPath = `C:\Apps\curl.exe`
+
+	top := computeTopApps(conns)
+	if len(top) != 5 {
+		t.Fatalf("expected top 5 apps, got %d: %+v", len(top), top)
+	}
+	if top[0].Name != "chrome.exe" || top[0].TotalBytes != 700 || top[0].Conns != 2 {
+		t.Fatalf("unexpected top[0]: %+v", top[0])
+	}
+	if top[4].Name != "git.exe" {
+		t.Fatalf("expected 5th app to be git.exe, got %+v", top[4])
+	}
+}

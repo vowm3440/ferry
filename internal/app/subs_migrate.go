@@ -14,26 +14,17 @@ type carriedNodeMeta struct {
 	alias  string
 }
 
-func buildNodeMigrationMap(oldNodes []spec.Node, oldSubNodeIDs []string, fresh []spec.Node) (map[string]string, map[string]carriedNodeMeta) {
-	oldTagByID := map[string]string{}
-	oldMetaByID := map[string]carriedNodeMeta{}
-	for _, n := range oldNodes {
-		if slices.Contains(oldSubNodeIDs, n.ID) {
-			oldTagByID[n.ID] = n.Tag
-			if n.Detour != "" || n.Alias != "" {
-				oldMetaByID[n.ID] = carriedNodeMeta{detour: n.Detour, alias: n.Alias}
-			}
-		}
+func buildNodeMigrationMap(oldNodes, oldRawNodes []spec.Node, oldSubNodeIDs []string, newRawNodes, fresh []spec.Node) (map[string]string, map[string]carriedNodeMeta) {
+	rawOldTag := make(map[string]string, len(oldRawNodes))
+	for _, n := range oldRawNodes {
+		rawOldTag[n.ID] = n.Tag
 	}
-	newIDByTag := map[string]string{}
-	ambiguous := map[string]bool{}
-	for _, n := range fresh {
-		if _, dup := newIDByTag[n.Tag]; dup {
-			ambiguous[n.Tag] = true
-			continue
-		}
-		newIDByTag[n.Tag] = n.ID
+	oldTagByID, oldMetaByID := collectOldNodeTagsAndMeta(oldNodes, oldSubNodeIDs, rawOldTag)
+	rawNewTag := make(map[string]string, len(newRawNodes))
+	for _, n := range newRawNodes {
+		rawNewTag[n.ID] = n.Tag
 	}
+	newIDByTag, ambiguous := indexFreshNodeTags(fresh, rawNewTag)
 	idMap := map[string]string{}
 	carried := map[string]carriedNodeMeta{}
 	for oldID, tag := range oldTagByID {
@@ -50,7 +41,43 @@ func buildNodeMigrationMap(oldNodes []spec.Node, oldSubNodeIDs []string, fresh [
 	return idMap, carried
 }
 
-func migrateSubscriptionRefs(next *savedSession, oldSubNodeIDs []string, fresh []spec.Node, idMap map[string]string, carried map[string]carriedNodeMeta) {
+func collectOldNodeTagsAndMeta(oldNodes []spec.Node, oldSubNodeIDs []string, rawOldTag map[string]string) (map[string]string, map[string]carriedNodeMeta) {
+	oldTagByID := map[string]string{}
+	oldMetaByID := map[string]carriedNodeMeta{}
+	for _, n := range oldNodes {
+		if !slices.Contains(oldSubNodeIDs, n.ID) {
+			continue
+		}
+		tag := rawOldTag[n.ID]
+		if tag == "" {
+			tag = n.Tag
+		}
+		oldTagByID[n.ID] = tag
+		if n.Detour != "" || n.Alias != "" {
+			oldMetaByID[n.ID] = carriedNodeMeta{detour: n.Detour, alias: n.Alias}
+		}
+	}
+	return oldTagByID, oldMetaByID
+}
+
+func indexFreshNodeTags(fresh []spec.Node, rawNewTag map[string]string) (map[string]string, map[string]bool) {
+	newIDByTag := map[string]string{}
+	ambiguous := map[string]bool{}
+	for _, n := range fresh {
+		tag := rawNewTag[n.ID]
+		if tag == "" {
+			tag = n.Tag
+		}
+		if _, dup := newIDByTag[tag]; dup {
+			ambiguous[tag] = true
+			continue
+		}
+		newIDByTag[tag] = n.ID
+	}
+	return newIDByTag, ambiguous
+}
+
+func migrateSubscriptionRefs(next *savedSession, oldSubNodeIDs []string, fresh []spec.Node, idMap map[string]string, carried map[string]carriedNodeMeta) []string {
 	validNodeIDs := map[string]bool{}
 	for i := range next.Config.Nodes {
 		n := &next.Config.Nodes[i]
@@ -70,6 +97,16 @@ func migrateSubscriptionRefs(next *savedSession, oldSubNodeIDs []string, fresh [
 	migrateCustomGroups(&next.Config, idMap, validNodeIDs)
 	migrateRulesAndInbounds(&next.Config, idMap)
 	migrateScenesAndSelection(next, oldSubNodeIDs, idMap, validNodeIDs)
+	removed := map[string]bool{}
+	for _, oldID := range oldSubNodeIDs {
+		if !validNodeIDs[oldID] {
+			removed[oldID] = true
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	return healDanglingNodeRefs(next, removed)
 }
 
 func migrateCustomGroups(cfg *spec.RunSpec, idMap map[string]string, validNodes map[string]bool) {
@@ -94,6 +131,8 @@ func migrateCustomGroups(cfg *spec.RunSpec, idMap map[string]string, validNodes 
 		}
 		if len(updated) > 0 {
 			g.Members = updated
+		} else {
+			g.Members = []string{"__direct"}
 		}
 	}
 }

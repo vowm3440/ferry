@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -80,10 +81,19 @@ func (m *Manager) mirrorForFetch() string {
 }
 
 func (m *Manager) fetch(ctx context.Context, address string, custom bool) ([]byte, error) {
-	if port := m.proxyPortForFetch(); port > 0 {
-		proxyCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		data, err := m.fetchViaClient(proxyCtx, address, custom, proxyDownloadClient(port, custom))
-		cancel()
+	if dialer := m.proxyDialerForFetch(); dialer != nil {
+		data, err, blocked := m.fetchViaProxyClient(ctx, address, custom, proxyDialerClient(dialer, custom))
+		if blocked {
+			return nil, err
+		}
+		if err == nil {
+			return data, nil
+		}
+	} else if port := m.proxyPortForFetch(); port > 0 {
+		data, err, blocked := m.fetchViaProxyClient(ctx, address, custom, proxyDownloadClient(port, custom))
+		if blocked {
+			return nil, err
+		}
 		if err == nil {
 			return data, nil
 		}
@@ -103,6 +113,31 @@ func (m *Manager) fetch(ctx context.Context, address string, custom bool) ([]byt
 	return m.fetchViaClient(ctx, address, custom, client)
 }
 
+func (m *Manager) fetchViaProxyClient(ctx context.Context, address string, custom bool, client *http.Client) ([]byte, error, bool) {
+	if custom {
+		u, err := url.Parse(address)
+		if err != nil || u.Hostname() == "" {
+			return nil, errors.New("cannot create rule-set download request"), true
+		}
+		if err := verifyPublicHostForProxy(ctx, u.Hostname()); err != nil {
+			return nil, err, errors.Is(err, errSSRFBlocked)
+		}
+	}
+	proxyCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	data, err := m.fetchViaClient(proxyCtx, address, custom, client)
+	return data, err, errors.Is(err, errSSRFBlocked)
+}
+
+func (m *Manager) proxyDialerForFetch() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.customSupplied {
+		return nil
+	}
+	return m.proxyDialer
+}
+
 func (m *Manager) proxyPortForFetch() uint16 {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -112,17 +147,42 @@ func (m *Manager) proxyPortForFetch() uint16 {
 	return m.localProxyPort
 }
 
+func proxyDialerClient(dialer func(ctx context.Context, network, addr string) (net.Conn, error), custom bool) *http.Client {
+	redirect := checkRedirect
+	if custom {
+		redirect = checkProxyCustomRedirect
+	}
+	return &http.Client{
+		Timeout: 12 * time.Second,
+		Transport: &http.Transport{
+			Proxy:                 nil,
+			DialContext:           dialer,
+			TLSHandshakeTimeout:   8 * time.Second,
+			ResponseHeaderTimeout: 10 * time.Second,
+			DisableKeepAlives:     true,
+		},
+		CheckRedirect: redirect,
+	}
+}
+
 func proxyDownloadClient(port uint16, custom bool) *http.Client {
 	proxyURL, _ := url.Parse("http://127.0.0.1:" + strconv.Itoa(int(port)))
 	redirect := checkRedirect
 	if custom {
-		redirect = checkCustomRedirect
+		redirect = checkProxyCustomRedirect
 	}
 	return &http.Client{
 		Timeout:       12 * time.Second,
 		Transport:     &http.Transport{Proxy: http.ProxyURL(proxyURL), TLSHandshakeTimeout: 8 * time.Second, ResponseHeaderTimeout: 10 * time.Second},
 		CheckRedirect: redirect,
 	}
+}
+
+func checkProxyCustomRedirect(request *http.Request, via []*http.Request) error {
+	if err := checkCustomRedirect(request, via); err != nil {
+		return err
+	}
+	return verifyPublicHostForProxy(request.Context(), request.URL.Hostname())
 }
 
 func (m *Manager) fetchViaClient(ctx context.Context, address string, custom bool, client *http.Client) ([]byte, error) {
@@ -159,6 +219,9 @@ func (m *Manager) fetchViaClient(ctx context.Context, address string, custom boo
 func fetchError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if errors.Is(err, errSSRFBlocked) {
+		return errSSRFBlocked
 	}
 	for _, target := range []error{context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, target) {

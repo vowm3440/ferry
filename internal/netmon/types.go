@@ -48,6 +48,14 @@ type LANInterface struct {
 	Primary bool   `json:"primary"`
 }
 
+// DHCPIntranetInfo describes a private DNS server and DHCP DNS search suffix(es)
+// discovered on an active non-Ferry interface (corporate Wi-Fi or enterprise VPN).
+type DHCPIntranetInfo struct {
+	Interface string   `json:"interface"`
+	ServerIP  string   `json:"serverIp"`
+	Suffixes  []string `json:"suffixes"`
+}
+
 type physicalRouteCandidate struct {
 	IfIndex         uint32
 	EffectiveMetric uint64
@@ -134,6 +142,8 @@ func ClassifyVirtualAdapter(name, description string) string {
 		return "ZeroTier"
 	case strings.Contains(combined, "vethernet") || strings.Contains(combined, "hyper-v"):
 		return "Hyper-V"
+	case strings.Contains(combined, "anyconnect") || strings.Contains(combined, "sangfor") || strings.Contains(combined, "easyconnect") || strings.Contains(combined, "atrust") || strings.Contains(combined, "globalprotect") || strings.Contains(combined, "pangp") || strings.Contains(combined, "fortinet") || strings.Contains(combined, "forticlient") || strings.Contains(combined, "fortissl"):
+		return "VPN"
 	case strings.Contains(combined, "vmware") || strings.Contains(combined, "virtualbox") || strings.Contains(combined, "vbox") || strings.Contains(combined, "wireguard") || strings.Contains(combined, "wintun") || strings.Contains(combined, "tap-windows"):
 		return "Virtual"
 	default:

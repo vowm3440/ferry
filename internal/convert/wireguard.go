@@ -181,7 +181,68 @@ func clashWireGuard(o, raw map[string]any) string {
 		}
 		o["reserved"] = res
 	}
+	if v, exists := raw["peers"]; exists {
+		return clashWireGuardPeers(o, v)
+	}
 	return ""
+}
+
+func clashWireGuardPeers(o map[string]any, rawPeers any) string {
+	list, ok := rawPeers.([]any)
+	if !ok || len(list) == 0 || len(list) > 16 {
+		return "WireGuard peers 参数无效"
+	}
+	peers := make([]any, 0, len(list))
+	for _, item := range list {
+		peer, reason := normalizeClashWGPeer(item)
+		if reason != "" {
+			return reason
+		}
+		peers = append(peers, peer)
+	}
+	o["peers"] = peers
+	first := peers[0].(map[string]any)
+	if o["server"] == nil || o["server"] == "" {
+		o["server"] = first["address"]
+	}
+	if o["server_port"] == nil {
+		o["server_port"] = first["port"]
+	}
+	if o["peer_public_key"] == nil || o["peer_public_key"] == "" {
+		o["peer_public_key"] = first["public_key"]
+	}
+	return ""
+}
+
+func normalizeClashWGPeer(item any) (map[string]any, string) {
+	raw, ok := item.(map[string]any)
+	if !ok {
+		return nil, "WireGuard 对端配置无效"
+	}
+	known := []string{"server", "port", "public-key", "pre-shared-key", "allowed-ips", "reserved", "persistent-keepalive"}
+	for key := range raw {
+		if !containsKey(known, key) {
+			return nil, "WireGuard 对端含暂不支持的字段"
+		}
+	}
+	cp := map[string]any{}
+	for src, dst := range map[string]string{
+		"server": "address", "port": "port", "public-key": "public_key",
+		"pre-shared-key": "pre_shared_key", "allowed-ips": "allowed_ips",
+		"persistent-keepalive": "persistent_keepalive_interval",
+	} {
+		if v, ok := raw[src]; ok {
+			cp[dst] = v
+		}
+	}
+	if v, ok := raw["reserved"]; ok {
+		res, valid := decodeWGReserved(v)
+		if !valid {
+			return nil, "WireGuard reserved 参数无效"
+		}
+		cp["reserved"] = res
+	}
+	return cp, ""
 }
 
 func singboxWireGuardEndpoint(raw map[string]any) (draft, string) {
@@ -297,6 +358,9 @@ func exportWireGuardClash(r, o map[string]any) error {
 	if v, ok := o["reserved"]; ok {
 		r["reserved"] = v
 	}
+	if peers, ok := o["peers"].([]any); ok && len(peers) > 0 {
+		r["peers"] = exportClashWGPeers(peers)
+	}
 	addrs, _ := o["local_address"].([]any)
 	for _, item := range addrs {
 		prefix, err := netip.ParsePrefix(scalar(item))
@@ -315,25 +379,53 @@ func exportWireGuardClash(r, o map[string]any) error {
 	return nil
 }
 
+func exportClashWGPeers(peers []any) []any {
+	out := make([]any, 0, len(peers))
+	for _, item := range peers {
+		p, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		cp := map[string]any{}
+		for src, dst := range map[string]string{
+			"address": "server", "port": "port", "public_key": "public-key",
+			"pre_shared_key": "pre-shared-key", "allowed_ips": "allowed-ips",
+			"reserved": "reserved", "persistent_keepalive_interval": "persistent-keepalive",
+		} {
+			if v, ok := p[src]; ok {
+				cp[dst] = v
+			}
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
 func exportWireGuardSingbox(o map[string]any, name, detour string) map[string]any {
-	peer := map[string]any{
-		"address":     o["server"],
-		"port":        o["server_port"],
-		"public_key":  o["peer_public_key"],
-		"allowed_ips": []string{"0.0.0.0/0", "::/0"},
-	}
-	if v, ok := o["pre_shared_key"]; ok {
-		peer["pre_shared_key"] = v
-	}
-	if v, ok := o["reserved"]; ok {
-		peer["reserved"] = v
+	var peers []any
+	if rawPeers, ok := o["peers"].([]any); ok && len(rawPeers) > 0 {
+		peers = rawPeers
+	} else {
+		peer := map[string]any{
+			"address":     o["server"],
+			"port":        o["server_port"],
+			"public_key":  o["peer_public_key"],
+			"allowed_ips": []string{"0.0.0.0/0", "::/0"},
+		}
+		if v, ok := o["pre_shared_key"]; ok {
+			peer["pre_shared_key"] = v
+		}
+		if v, ok := o["reserved"]; ok {
+			peer["reserved"] = v
+		}
+		peers = []any{peer}
 	}
 	ep := map[string]any{
 		"type":        "wireguard",
 		"tag":         name,
 		"address":     o["local_address"],
 		"private_key": o["private_key"],
-		"peers":       []any{peer},
+		"peers":       peers,
 	}
 	if v, ok := o["mtu"]; ok {
 		ep["mtu"] = v

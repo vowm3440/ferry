@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"slices"
 
 	"ferry/internal/ipc"
 	"ferry/internal/spec"
@@ -63,11 +63,7 @@ func (c *Core) start(ctx context.Context) error {
 	if len(c.session.config.Nodes) == 0 {
 		return errors.New("请先在「订阅」页导入节点")
 	}
-	data, err := json.Marshal(c.session.config)
-	if err != nil {
-		return errors.New("无法生成内核配置")
-	}
-	if err := c.session.remote.Start(ctx, data); err != nil {
+	if err := c.session.startConfig(ctx, c.session.config); err != nil {
 		return err
 	}
 	c.session.applyValidSelectionsLocked(ctx)
@@ -216,14 +212,39 @@ func (s *Session) validateSelectionLocked(groupID, nodeID string) error {
 	return errors.New("分组不存在")
 }
 
-func (s *Session) applyValidSelectionsLocked(ctx context.Context) {
-	cleaned := map[string]string{}
-	for groupID, nodeID := range s.selected {
-		if s.validateSelectionLocked(groupID, nodeID) != nil {
+func desiredSelections(cfg spec.RunSpec, selected map[string]string) map[string]string {
+	out := map[string]string{}
+	if len(cfg.Groups) == 0 {
+		if len(cfg.Nodes) == 0 {
+			return out
+		}
+		target := selected["proxy"]
+		if !slices.ContainsFunc(cfg.Nodes, func(n spec.Node) bool { return n.ID == target }) {
+			target = cfg.Nodes[0].ID
+		}
+		out["proxy"] = target
+		return out
+	}
+	for _, g := range cfg.Groups {
+		if g.Type != "select" || len(g.Members) == 0 {
 			continue
 		}
+		target := selected[g.ID]
+		if !slices.Contains(g.Members, target) {
+			target = g.Members[0]
+		}
+		out[g.ID] = target
+	}
+	return out
+}
+
+func (s *Session) applyValidSelectionsLocked(ctx context.Context) {
+	cleaned := map[string]string{}
+	for groupID, nodeID := range desiredSelections(s.config, s.selected) {
 		if s.remote.SelectNode(ctx, groupID, nodeID) == nil {
-			cleaned[groupID] = nodeID
+			if prev, ok := s.selected[groupID]; ok && prev == nodeID {
+				cleaned[groupID] = nodeID
+			}
 		}
 	}
 	s.selected = cleaned

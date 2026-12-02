@@ -89,9 +89,11 @@ export interface LazyPresetOptions {
   replaceExisting: boolean;
   enableAds: boolean;
   enableAi: boolean;
+  createAiGroup?: boolean;
   enableAppleSteam: boolean;
   enableCnSplit: boolean;
   enableSplitDns: boolean;
+  enableFakeIpFilter?: boolean;
   intranetDns: string;
   intranetDomains: string[];
 }

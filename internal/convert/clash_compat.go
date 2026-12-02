@@ -185,6 +185,19 @@ func clashHysteriaExtras(o, raw map[string]any) string {
 		}
 		o["hop_interval"] = dur
 	}
+	if hopMax, ok := raw["hop-interval-max"]; ok {
+		dur, valid := normalizeHopInterval(hopMax)
+		if !valid {
+			return "Hysteria2 端口跳跃最大间隔无效"
+		}
+		o["hop_interval_max"] = dur
+	}
+	if bbr, ok := raw["bbr-profile"]; ok {
+		o["bbr_profile"] = bbr
+	}
+	if dcp, ok := raw["disable-chrome-parrot"]; ok {
+		o["disable_chrome_parrot"] = dcp
+	}
 	return ""
 }
 
@@ -277,6 +290,30 @@ func clashHTTPTransport(network string, raw map[string]any) (map[string]any, str
 		}
 		if hdrs, ok := opts["headers"]; ok {
 			transport["headers"] = hdrs
+		}
+	}
+	return transport, ""
+}
+
+func clashXHTTPTransport(raw map[string]any) (map[string]any, string) {
+	transport := map[string]any{"type": "xhttp", "path": "/"}
+	opts, _ := raw["xhttp-opts"].(map[string]any)
+	if opts == nil {
+		opts, _ = raw["splithttp-opts"].(map[string]any)
+	}
+	if opts == nil {
+		return transport, ""
+	}
+	for key, val := range opts {
+		switch key {
+		case "path", "host", "mode", "headers":
+			transport[key] = val
+		case "no-grpc-header":
+			transport["no_grpc_header"] = val
+		case "sc-max-each-post-bytes":
+			transport["sc_max_each_post_bytes"] = fmt.Sprintf("%v", val)
+		case "sc-min-posts-interval-ms":
+			transport["sc_min_posts_interval_ms"] = fmt.Sprintf("%v", val)
 		}
 	}
 	return transport, ""

@@ -17,7 +17,10 @@
   import { connection } from '../../lib/stores/connection.svelte';
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
+  import PrivacyLeakDialog from './PrivacyLeakDialog.svelte';
   import SettingRow from './SettingRow.svelte';
+  import UwpLoopbackDialog from './UwpLoopbackDialog.svelte';
+  import XrayBridgeDialog from './XrayBridgeDialog.svelte';
 
   interface Props {
     value: SettingsValue;
@@ -27,12 +30,16 @@
     disabled: boolean;
     onChange: (next: SettingsValue) => void;
     onPortText: (text: string) => void;
+    onCommit?: (next: SettingsValue) => Promise<boolean>;
   }
 
-  let { value, portText, portInvalid, disabled, onChange, onPortText }: Props = $props();
+  let { value, portText, portInvalid, disabled, onChange, onPortText, onCommit }: Props = $props();
 
   let probing = $state(false);
   let extraDialogOpen = $state(false);
+  let leakDialogOpen = $state(false);
+  let uwpDialogOpen = $state(false);
+  let xrayDialogOpen = $state(false);
   let newName = $state('');
   let newPort = $state('7891');
   let newTarget = $state('direct');
@@ -195,6 +202,70 @@
     onchange={(next: boolean) => onChange({ ...value, sysProxyOnStart: next })}
   />
 </SettingRow>
+<SettingRow
+  title={tr('屏蔽 QUIC (UDP 443)', 'Block QUIC (UDP 443)')}
+  desc={tr('对非国内/非局域网流量拦截 UDP 443，强制浏览器回落 HTTP/2 TCP，显著提升视频与网页稳定性', 'Rejects UDP 443 on non-LAN traffic so browsers fall back to TCP/HTTP2 for better stability')}
+>
+  <Switch
+    checked={value.blockQuic === true}
+    label={tr('屏蔽 QUIC (UDP 443)', 'Block QUIC (UDP 443)')}
+    {disabled}
+    onchange={(next: boolean) => onChange({ ...value, blockQuic: next })}
+  />
+</SettingRow>
+<SettingRow
+  title={tr('屏蔽 WebRTC STUN 泄漏', 'Block WebRTC STUN Leaks')}
+  desc={tr('拦截常见 STUN/TURN 端口（UDP 3478 / 5349 / 19302），防止浏览器绕过代理暴露真实公网 IP', 'Blocks common STUN/TURN UDP ports (3478, 5349, 19302) to prevent real IP leaks in browsers')}
+>
+  <Switch
+    checked={value.blockWebRtc === true}
+    label={tr('屏蔽 WebRTC STUN 泄漏', 'Block WebRTC STUN Leaks')}
+    {disabled}
+    onchange={(next: boolean) => onChange({ ...value, blockWebRtc: next })}
+  />
+</SettingRow>
+{#if canTools}
+  <SettingRow
+    title={tr('隐私防护与 Windows 工具', 'Privacy & Windows Tools')}
+    desc={tr('一键检测 IPv4/IPv6 与 DNS/WebRTC 泄漏，或放行 Microsoft Store / Copilot / Xbox 等 UWP 应用回环访问', 'Run local leak diagnostics or exempt Windows Store / Copilot / Xbox UWP apps for loopback proxy')}
+  >
+    <div class="port-row wrap-row">
+      <button type="button" class="btn sm" onclick={() => (leakDialogOpen = true)}>
+        <Icon name="shield" size={14} />{tr('隐私泄漏自检…', 'Leak Inspector…')}
+      </button>
+      <button type="button" class="btn sm" onclick={() => (uwpDialogOpen = true)}>
+        {tr('UWP 回环豁免…', 'UWP Loopback…')}
+      </button>
+    </div>
+  </SettingRow>
+
+  {#if leakDialogOpen}
+    <PrivacyLeakDialog open={leakDialogOpen} onclose={() => (leakDialogOpen = false)} />
+  {/if}
+  {#if uwpDialogOpen}
+    <UwpLoopbackDialog open={uwpDialogOpen} onclose={() => (uwpDialogOpen = false)} />
+  {/if}
+  <SettingRow
+    title={tr('Xray 辅核桥接 (XHTTP / VLESS-Encryption)', 'Xray Auxiliary Bridge (XHTTP / VLESS-Encryption)')}
+    desc={tr('可选本地 xray.exe 桥接模式（SHA-256 锁定 + Windows Job 沙箱），由 sing-box 统一接管分流与 TUN', 'Optional SHA-256 pinned & sandboxed local xray.exe bridge for XHTTP/VLESS-Encryption while sing-box controls routing & TUN')}
+  >
+    <div class="port-row wrap-row">
+      <span class="chip">
+        {value.xrayBridge?.enabled
+          ? tr('已启用（SHA-256 已锁定）', 'Enabled (SHA-256 Pinned)')
+          : value.xrayBridge?.sha256
+            ? tr('已锁定 · 未启用', 'Pinned · Disabled')
+            : tr('未配置', 'Not Configured')}
+      </span>
+      <button type="button" class="btn sm" onclick={() => (xrayDialogOpen = true)}>
+        {tr('配置桥接…', 'Configure…')}
+      </button>
+    </div>
+  </SettingRow>
+  {#if xrayDialogOpen}
+    <XrayBridgeDialog open={xrayDialogOpen} {value} {disabled} {onChange} {onCommit} onclose={() => (xrayDialogOpen = false)} />
+  {/if}
+{/if}
 
 {#if canExtraInbounds}
   <SettingRow
@@ -311,7 +382,16 @@
       {/if}
     </div>
     {#snippet footer()}
-      <button type="button" class="btn primary" onclick={() => (extraDialogOpen = false)}>{tr('完成', 'Done')}</button>
+      <button
+        type="button"
+        class="btn primary"
+        {disabled}
+        onclick={async () => {
+          if (onCommit === undefined || (await onCommit(value))) extraDialogOpen = false;
+        }}
+      >
+        {disabled ? tr('保存中…', 'Saving…') : tr('保存并应用', 'Save & Apply')}
+      </button>
     {/snippet}
   </Dialog>
 {/if}
@@ -321,6 +401,11 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .wrap-row {
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 
   .port {

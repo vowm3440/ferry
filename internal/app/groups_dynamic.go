@@ -13,9 +13,9 @@ func isDynamicGroup(g spec.Group) bool {
 
 // syncDynamicGroups recomputes member lists for any regex-driven strategy groups
 // whenever nodes or subscriptions change, keeping RunSpec always valid.
-func syncDynamicGroups(state *savedSession) {
+func syncDynamicGroups(state *savedSession) bool {
 	if len(state.Config.Groups) == 0 {
-		return
+		return false
 	}
 	nodeSub := buildNodeSubIndex(state.Subs)
 	groups := slices.Clone(state.Config.Groups)
@@ -36,6 +36,7 @@ func syncDynamicGroups(state *savedSession) {
 	if changed {
 		state.Config.Groups = groups
 	}
+	return changed
 }
 
 func buildNodeSubIndex(subs []savedSubscription) map[string]string {

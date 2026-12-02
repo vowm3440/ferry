@@ -24,6 +24,14 @@ func (h *Host) SetMode(ctx context.Context, mode string) error {
 		}
 		h.mu.Lock()
 		h.state.Mode = mode
+		if h.ruleSets != nil {
+			h.ruleSets.SetLocalProxyPort(0)
+			if mode == "direct" {
+				h.ruleSets.SetProxyDialer(nil)
+			} else {
+				h.ruleSets.SetProxyDialer(safeRuleSetProxyDialer(running))
+			}
+		}
 		h.mu.Unlock()
 		return nil
 	})

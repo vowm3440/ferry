@@ -85,8 +85,8 @@ func transportOptions(q url.Values) (map[string]any, string) {
 	if header := q.Get("headerType"); header != "" && header != "none" {
 		return nil, "含暂不支持的参数 headerType"
 	}
-	if mode := q.Get("mode"); mode != "" && q.Get("type") != "grpc" {
-		return nil, "仅 gRPC 传输支持 mode 参数"
+	if mode := q.Get("mode"); mode != "" && q.Get("type") != "grpc" && q.Get("type") != "xhttp" && q.Get("type") != "splithttp" {
+		return nil, "仅 gRPC 或 XHTTP 传输支持 mode 参数"
 	}
 	switch q.Get("type") {
 	case "grpc":
@@ -111,10 +111,28 @@ func transportOptions(q url.Values) (map[string]any, string) {
 	case "quic":
 		return map[string]any{"type": "quic"}, ""
 	case "xhttp", "splithttp":
-		return nil, "暂不支持 XHTTP/SplitHTTP 传输（当前 sing-box 1.14 内核未内置）"
+		return buildXHTTPTransport(q)
 	default:
 		return nil, "暂不支持该传输方式"
 	}
+}
+
+func buildXHTTPTransport(q url.Values) (map[string]any, string) {
+	path := q.Get("path")
+	if path == "" {
+		path = "/"
+	}
+	transport := map[string]any{"type": "xhttp", "path": path}
+	if host := strings.TrimSpace(q.Get("host")); host != "" {
+		transport["host"] = host
+	}
+	if mode := strings.TrimSpace(q.Get("mode")); mode != "" {
+		if mode != "auto" && mode != "packet-up" && mode != "stream-up" && mode != "stream-one" {
+			return nil, "暂不支持该 XHTTP 模式"
+		}
+		transport["mode"] = mode
+	}
+	return transport, ""
 }
 
 func buildWSTransport(q url.Values) (map[string]any, string) {
@@ -204,11 +222,11 @@ func parseVLESS(line string) (draft, string) {
 	if _, present := u.User.Password(); present {
 		return draft{}, "VLESS 用户信息只能包含 UUID"
 	}
-	if encryption := q.Get("encryption"); encryption != "" && encryption != "none" {
-		return draft{}, "暂不支持该加密方式"
-	}
 	outbound := base("vless", u)
 	outbound["uuid"] = u.User.Username()
+	if encryption := strings.TrimSpace(q.Get("encryption")); encryption != "" && encryption != "none" {
+		outbound["encryption"] = encryption
+	}
 	switch q.Get("security") {
 	case "", "none":
 	case "tls", "reality":

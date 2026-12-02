@@ -22,9 +22,10 @@
     value: SettingsValue;
     disabled: boolean;
     onChange: (next: SettingsValue) => void;
+    onCommit?: (next: SettingsValue) => Promise<boolean>;
   }
 
-  let { value, disabled, onChange }: Props = $props();
+  let { value, disabled, onChange, onCommit }: Props = $props();
 
   let scenesDialogOpen = $state(false);
   let currentNet = $state.raw<NetworkFingerprint | null>(null);
@@ -315,7 +316,16 @@
       {/if}
     </div>
     {#snippet footer()}
-      <button type="button" class="btn primary" onclick={() => (scenesDialogOpen = false)}>{tr('完成', 'Done')}</button>
+      <button
+        type="button"
+        class="btn primary"
+        {disabled}
+        onclick={async () => {
+          if (onCommit === undefined || (await onCommit(value))) scenesDialogOpen = false;
+        }}
+      >
+        {disabled ? tr('保存中…', 'Saving…') : tr('保存并应用', 'Save & Apply')}
+      </button>
     {/snippet}
   </Dialog>
 {/if}

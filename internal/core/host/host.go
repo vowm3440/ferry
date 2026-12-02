@@ -41,7 +41,7 @@ var errStopped = userError("内核尚未运行")
 func New() *Host {
 	return &Host{
 		operation: make(chan struct{}, 1),
-		state:     State{Status: "stopped", Mode: "rule", Version: release.Version, CoreVersion: "1.14.4"},
+		state:     State{Status: "stopped", Mode: "rule", Version: release.Version, CoreVersion: "1.14.7"},
 		traffic:   zeroTraffic(),
 		logs:      newLogBuffer(),
 	}

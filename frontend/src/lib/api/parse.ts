@@ -13,6 +13,7 @@ import {
   readStringArray,
 } from '../guard';
 import type {
+  AppUsage,
   CoreState,
   DnsRule,
   DnsServer,
@@ -24,12 +25,14 @@ import type {
   NodeDetail,
   NodeList,
   PortBinding,
+  PruneResult,
   SettingsValue,
   SkippedLine,
   SubFilter,
   Subscription,
   Traffic,
   TunSettings,
+  XrayBridgeConfig,
 } from './types';
 
 export function parseNode(value: unknown): Node {
@@ -37,6 +40,9 @@ export function parseNode(value: unknown): Node {
   const detour = readString(source, 'detour');
   const detourName = readString(source, 'detourName');
   const alias = readString(source, 'alias');
+  const region = readString(source, 'region');
+  const latencySource = readString(source, 'latencySource');
+  const needsBridge = readString(source, 'needsBridge');
   return {
     id: readString(source, 'id'),
     tag: readString(source, 'tag'),
@@ -48,10 +54,21 @@ export function parseNode(value: unknown): Node {
     port: readNumber(source, 'port'),
     ...(detour === '' ? {} : { detour }),
     ...(detourName === '' ? {} : { detourName }),
+    ...(region === '' ? {} : { region }),
+    ...(needsBridge === '' ? {} : { needsBridge }),
     latencyMs: readNumber(source, 'latencyMs', -1),
     latencyStatus: readString(source, 'latencyStatus', 'idle'),
+    ...(latencySource === '' ? {} : { latencySource }),
     selected: readBool(source, 'selected'),
     favorite: readBool(source, 'favorite'),
+  };
+}
+
+export function parsePruneResult(value: unknown): PruneResult {
+  const source = asRecord(value);
+  return {
+    removed: readNumber(source, 'removed'),
+    skipped: readNumber(source, 'skipped'),
   };
 }
 
@@ -80,6 +97,7 @@ export function parseGroup(value: unknown): Group {
     intervalMin: readNumber(source, 'intervalMin'),
     ...(tolerance > 0 ? { tolerance } : {}),
     ...(readBool(source, 'interruptExist') ? { interruptExist: true } : {}),
+    ...(readBool(source, 'stickyFallback') ? { stickyFallback: true } : {}),
     ...(matchRegex === '' ? {} : { matchRegex }),
     ...(excludeRegex === '' ? {} : { excludeRegex }),
     ...(sourceSubIds.length === 0 ? {} : { sourceSubIds }),
@@ -123,6 +141,9 @@ export function parseSubscription(value: unknown): Subscription {
   const error = readString(source, 'error');
   const remainingBytes = readNumber(source, 'remainingBytes');
   const filter = parseSubFilter(source.filter);
+  const webPageUrl = safeHttpUrl(readString(source, 'webPageUrl'));
+  const supportUrl = safeHttpUrl(readString(source, 'supportUrl'));
+  const announce = readString(source, 'announce');
   return {
     id: readString(source, 'id'),
     name: readString(source, 'name'),
@@ -144,7 +165,15 @@ export function parseSubscription(value: unknown): Subscription {
       .filter((item) => item.reason !== ''),
     warnings: readStringArray(source, 'warnings').filter((item) => item !== ''),
     ...(filter === undefined ? {} : { filter }),
+    ...(webPageUrl === '' ? {} : { webPageUrl }),
+    ...(supportUrl === '' ? {} : { supportUrl }),
+    ...(announce === '' ? {} : { announce }),
   };
+}
+
+function safeHttpUrl(raw: string): string {
+  const trimmed = raw.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : '';
 }
 
 /** 没有 id 的条目无法删除，也不该显示。 */
@@ -155,6 +184,7 @@ export function parseSubscriptions(value: unknown): Subscription[] {
 export function parseCoreState(value: unknown): CoreState {
   const source = asRecord(value);
   const error = readString(source, 'error');
+  const restartCount = readNumber(source, 'restartCount');
   return {
     status: readString(source, 'status', 'stopped'),
     mode: readString(source, 'mode', 'rule'),
@@ -163,12 +193,23 @@ export function parseCoreState(value: unknown): CoreState {
     version: readString(source, 'version'),
     coreVersion: readString(source, 'coreVersion'),
     serviceMode: readBool(source, 'serviceMode'),
+    ...(restartCount > 0 ? { restartCount } : {}),
     ...(error === '' ? {} : { error }),
+  };
+}
+
+function parseAppUsage(value: unknown): AppUsage {
+  const source = asRecord(value);
+  return {
+    name: readString(source, 'name'),
+    totalBytes: readNumber(source, 'totalBytes'),
+    conns: readNumber(source, 'conns'),
   };
 }
 
 export function parseTraffic(value: unknown): Traffic {
   const source = asRecord(value);
+  const topApps = readArray(source, 'topApps').map(parseAppUsage);
   return {
     up: readNumber(source, 'up'),
     down: readNumber(source, 'down'),
@@ -178,14 +219,17 @@ export function parseTraffic(value: unknown): Traffic {
     memoryBytes: readNumber(source, 'memoryBytes'),
     upHistory: readNumberArray(source, 'upHistory'),
     downHistory: readNumberArray(source, 'downHistory'),
+    ...(topApps.length > 0 ? { topApps } : {}),
   };
 }
 
 function parseTun(value: unknown): TunSettings {
   const source = asRecord(value);
+  const dnsMode = readString(source, 'dnsMode');
   return {
     stack: readString(source, 'stack'),
     strictRoute: readBool(source, 'strictRoute'),
+    ...(dnsMode === '' ? {} : { dnsMode }),
     excludes: readStringArray(source, 'excludes'),
     mtu: readNumber(source, 'mtu'),
     fakeIp: readBool(source, 'fakeIp'),
@@ -226,6 +270,8 @@ function parseHostEntry(value: unknown): HostEntry {
 
 function parseDns(value: unknown): DnsSettings {
   const source = asRecord(value);
+  const fakeIpFilter = readStringArray(source, 'fakeIpFilter');
+  const autoDhcpDns = readBool(source, 'autoDhcpDns');
   return {
     remote: readString(source, 'remote'),
     direct: readString(source, 'direct'),
@@ -233,7 +279,18 @@ function parseDns(value: unknown): DnsSettings {
     servers: readArray(source, 'servers').map(parseDnsServer).filter((item) => item.id !== ''),
     rules: readArray(source, 'rules').map(parseDnsRule).filter((item) => item.id !== ''),
     hosts: readArray(source, 'hosts').map(parseHostEntry).filter((item) => item.domain !== ''),
+    ...(fakeIpFilter.length > 0 ? { fakeIpFilter } : { fakeIpFilter: [] }),
+    ...(autoDhcpDns ? { autoDhcpDns: true } : {}),
   };
+}
+
+function parseXrayBridge(value: unknown): XrayBridgeConfig | undefined {
+  const source = asRecord(value);
+  const enabled = readBool(source, 'enabled');
+  const binaryPath = readString(source, 'binaryPath');
+  const sha256 = readString(source, 'sha256');
+  if (!enabled && binaryPath === '' && sha256 === '') return undefined;
+  return { enabled, binaryPath, sha256 };
 }
 
 function parsePortBinding(value: unknown): PortBinding {
@@ -271,6 +328,7 @@ function parseNetworkScene(value: unknown): NetworkScene {
 export function parseSettings(value: unknown): SettingsValue {
   const source = asRecord(value);
   const ruleSetUpdateHours = readNumber(source, 'ruleSetUpdateHours', 24);
+  const xrayBridge = parseXrayBridge(source.xrayBridge);
   return {
     autoStart: readBool(source, 'autoStart'),
     startMinimized: readBool(source, 'startMinimized'),
@@ -283,6 +341,10 @@ export function parseSettings(value: unknown): SettingsValue {
     sysProxyOnStart: readBool(source, 'sysProxyOnStart'),
     tun: parseTun(source.tun),
     dns: parseDns(source.dns),
+    ...(readBool(source, 'blockQuic') ? { blockQuic: true } : { blockQuic: false }),
+    ...(readBool(source, 'blockWebRtc') ? { blockWebRtc: true } : { blockWebRtc: false }),
+    defaultInterface: readString(source, 'defaultInterface'),
+    ...(xrayBridge === undefined ? {} : { xrayBridge }),
     autoSceneEnabled: readBool(source, 'autoSceneEnabled'),
     scenes: readArray(source, 'scenes').map(parseNetworkScene).filter((item) => item.id !== ''),
     ruleSetAutoUpdate: readBool(source, 'ruleSetAutoUpdate'),

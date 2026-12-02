@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"ferry/internal/netmon"
 	"ferry/internal/spec"
 )
 
@@ -39,7 +40,7 @@ func (s *Session) reconfigure(ctx context.Context, next savedSession) error {
 	if err := s.startConfig(ctx, next.Config); err != nil {
 		return s.restoreCore(err)
 	}
-	if err := s.restoreSelections(ctx, next.Selected); err != nil {
+	if err := s.restoreSelections(ctx, next.Config, next.Selected); err != nil {
 		return s.restoreCore(err)
 	}
 	if err := s.commit(next); err != nil {
@@ -49,6 +50,19 @@ func (s *Session) reconfigure(ctx context.Context, next savedSession) error {
 }
 
 func (s *Session) startConfig(ctx context.Context, config spec.RunSpec) error {
+	if config.DNS.AutoDHCPDNS && len(config.DNS.DHCPIntranet) == 0 {
+		if items, err := netmon.DiscoverDHCPIntranet(); err == nil && len(items) > 0 {
+			rules := make([]spec.DHCPIntranetRule, 0, len(items))
+			for _, it := range items {
+				rules = append(rules, spec.DHCPIntranetRule{
+					Interface: it.Interface,
+					ServerIP:  it.ServerIP,
+					Suffixes:  it.Suffixes,
+				})
+			}
+			config.DNS.DHCPIntranet = rules
+		}
+	}
 	data, err := json.Marshal(config)
 	if err != nil {
 		return errors.New("无法生成内核配置")
@@ -65,14 +79,14 @@ func (s *Session) restoreCore(cause error) error {
 	if err := s.startConfig(ctx, s.config); err != nil {
 		return errors.New("新配置应用失败，原配置已保留但内核恢复失败，请重新启动内核")
 	}
-	if err := s.restoreSelections(ctx, s.selected); err != nil {
+	if err := s.restoreSelections(ctx, s.config, s.selected); err != nil {
 		return errors.New("原配置已恢复，但节点选择恢复失败，请重新选择节点")
 	}
 	return cause
 }
 
-func (s *Session) restoreSelections(ctx context.Context, selected map[string]string) error {
-	for group, node := range selected {
+func (s *Session) restoreSelections(ctx context.Context, cfg spec.RunSpec, selected map[string]string) error {
+	for group, node := range desiredSelections(cfg, selected) {
 		if err := s.remote.SelectNode(ctx, group, node); err != nil {
 			return errors.New("无法恢复节点选择")
 		}

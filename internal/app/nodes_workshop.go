@@ -146,9 +146,13 @@ func (n *Nodes) SetAlias(ctx context.Context, id, alias string) error {
 	nodes := slices.Clone(next.Config.Nodes)
 	nodes[idx].Alias = alias
 	next.Config.Nodes = nodes
-	syncDynamicGroups(&next)
+	groupsChanged := syncDynamicGroups(&next)
 	if err := next.Config.Validate(); err != nil {
 		return err
+	}
+	if groupsChanged {
+		next.Selected = filterValidSelections(next.Config, next.Selected)
+		return n.session.reconfigure(ctx, next)
 	}
 	return n.session.commit(next)
 }
@@ -235,6 +239,9 @@ func detachNodeReferences(state *savedSession, id string) {
 		nextIDs := slices.DeleteFunc(slices.Clone(state.Subs[i].NodeIDs), func(nid string) bool { return nid == id })
 		state.Subs[i].NodeIDs = nextIDs
 		state.Subs[i].View.NodeCount = len(nextIDs)
+		if len(state.Subs[i].RawNodes) > 0 {
+			state.Subs[i].RawNodes = slices.DeleteFunc(cloneSpecNodes(state.Subs[i].RawNodes), func(n spec.Node) bool { return n.ID == id })
+		}
 	}
 	groups := slices.Clone(state.Config.Groups)
 	for i := range groups {

@@ -53,7 +53,8 @@ func specGroupToView(g spec.Group) Group {
 	return Group{
 		ID: g.ID, Name: g.Name, Type: g.Type, Members: slices.Clone(g.Members),
 		TestURL: g.TestURL, IntervalMin: int(interval.Minutes()), Tolerance: g.Tolerance,
-		InterruptExist: g.InterruptExist, MatchRegex: g.MatchRegex, ExcludeRegex: g.ExcludeRegex,
+		InterruptExist: g.InterruptExist, StickyFallback: g.StickyFallback,
+		MatchRegex: g.MatchRegex, ExcludeRegex: g.ExcludeRegex,
 		SourceSubIDs: slices.Clone(g.SourceSubIDs),
 	}
 }
@@ -111,6 +112,7 @@ func toSpecGroup(group Group) (spec.Group, error) {
 	return spec.Group{
 		ID: id, Name: name, Type: group.Type, Members: members, TestURL: testURL,
 		Interval: interval, Tolerance: tol, InterruptExist: group.InterruptExist,
+		StickyFallback: group.Type == "fallback" && group.StickyFallback,
 		MatchRegex: matchRe, ExcludeRegex: excRe, SourceSubIDs: slices.Clone(group.SourceSubIDs),
 	}, nil
 }

@@ -3,15 +3,19 @@ package policy
 import (
 	"strings"
 	"time"
+	"unicode"
 )
 
 func validTLS(value any) bool {
 	o, ok := value.(map[string]any)
-	if !ok || !allowed(o, "enabled server_name insecure alpn utls reality disable_sni fragment fragment_fallback_delay record_fragment ech") {
+	if !ok || !allowed(o, "enabled engine server_name insecure alpn utls reality disable_sni fragment fragment_fallback_delay record_fragment ech") {
 		return false
 	}
 	if o["enabled"] != true {
 		return len(o) == 0 || (len(o) == 1 && o["enabled"] == false)
+	}
+	if !optionalChoice(o, "engine", "", "go", "windows") {
+		return false
 	}
 	for _, key := range []string{"enabled", "insecure", "disable_sni", "fragment", "record_fragment"} {
 		if value, exists := o[key]; exists {
@@ -75,6 +79,8 @@ func validTransport(value any) bool {
 		return validHTTPTransport(o)
 	case "quic":
 		return allowed(o, "type")
+	case "xhttp":
+		return validXHTTPTransport(o)
 	default:
 		return false
 	}
@@ -173,11 +179,28 @@ func validHeaders(value any) bool {
 	if !ok || len(o) > 32 {
 		return false
 	}
-	for key := range o {
+	for key, val := range o {
 		if len(key) == 0 || len(key) > 128 || strings.ContainsAny(key, " \r\n:\t") {
 			return false
 		}
-		if !optionalStrings(o, key, 2048) {
+		if !validHeaderValue(val) {
+			return false
+		}
+	}
+	return true
+}
+
+func validHeaderValue(value any) bool {
+	if text, ok := value.(string); ok {
+		return len(text) <= 2048 && !strings.ContainsFunc(text, unicode.IsControl)
+	}
+	list, ok := value.([]any)
+	if !ok || len(list) == 0 || len(list) > 16 {
+		return false
+	}
+	for _, item := range list {
+		text, ok := item.(string)
+		if !ok || len(text) > 2048 || strings.ContainsFunc(text, unicode.IsControl) {
 			return false
 		}
 	}

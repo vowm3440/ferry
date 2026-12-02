@@ -93,7 +93,8 @@ func (r *Rules) commitPreset(ctx context.Context, opts routing.LazyPresetOptions
 	built, err := routing.BuildLazyPreset(next.Config, opts)
 	if err == nil {
 		next.Config = built
-		next.Settings = fromSpec(next.Settings, built)
+		syncDynamicGroups(&next)
+		next.Settings = fromSpec(next.Settings, next.Config)
 		next.Settings.RuleSetAutoUpdate = true
 		if next.Settings.RuleSetUpdateHours <= 0 {
 			next.Settings.RuleSetUpdateHours = 24

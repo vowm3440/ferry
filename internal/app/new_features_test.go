@@ -81,11 +81,11 @@ func TestAppGroupAddAppAndLazyPresetAndSplitDNSSettings(t *testing.T) {
 	if res.RuleSetCount < 5 || res.AppGroupCount < 3 || res.DNSRuleCount != 2 {
 		t.Fatalf("unexpected preset summary: %+v", res)
 	}
-	updated, err := s.AppGroups().AddApp(ctx, "ag-ai-dev", "Windsurf.exe")
+	updated, err := s.AppGroups().AddApp(ctx, "ag-ai-dev", "zed.exe")
 	if err != nil {
 		t.Fatalf("AddApp failed: %v", err)
 	}
-	if len(updated.Apps) == 0 || updated.Apps[len(updated.Apps)-1] != "Windsurf.exe" {
+	if len(updated.Apps) == 0 || updated.Apps[len(updated.Apps)-1] != "zed.exe" {
 		t.Fatalf("AddApp did not append app: %+v", updated)
 	}
 	_, _, settingsSvc := s.Services()

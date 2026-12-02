@@ -331,6 +331,27 @@ export class DemoWorld {
     const down = nextRate(previous.down, 6 * MEBIBYTE);
     const activeConns =
       this.#connections.length > 0 ? this.#connections.length : 8 + Math.round(Math.random() * 14);
+    const byApp = new Map<string, { totalBytes: number; conns: number }>();
+    for (const c of this.#connections) {
+      const name = c.process || c.processPath.split(/[\\/]/).findLast((p) => p !== '') || '';
+      const bytes = Math.max(0, c.up) + Math.max(0, c.down);
+      const prev = byApp.get(name);
+      if (prev === undefined) byApp.set(name, { totalBytes: bytes, conns: 1 });
+      else {
+        prev.totalBytes += bytes;
+        prev.conns += 1;
+      }
+    }
+    const topApps =
+      byApp.size > 0
+        ? [...byApp.entries()]
+            .map(([name, stat]) => ({ name, ...stat }))
+            .sort((a, b) => b.totalBytes - a.totalBytes || b.conns - a.conns)
+            .slice(0, 5)
+        : [
+            { name: 'chrome.exe', totalBytes: previous.totalDown + down, conns: Math.max(2, Math.round(activeConns * 0.5)) },
+            { name: 'cursor.exe', totalBytes: Math.round((previous.totalDown + down) * 0.35), conns: 3 },
+          ];
     this.#traffic = {
       up,
       down,
@@ -340,6 +361,7 @@ export class DemoWorld {
       memoryBytes: (34 + Math.round(Math.random() * 6)) * MEBIBYTE,
       upHistory: pushHistory(previous.upHistory, up),
       downHistory: pushHistory(previous.downHistory, down),
+      topApps,
     };
     this.emit(EVENT_TRAFFIC, this.#traffic);
   }

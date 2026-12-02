@@ -60,7 +60,9 @@
     { value: 'http', label: 'HTTP' },
     { value: 'tcp', label: 'TCP' },
   ]);
-  const timedOutCount = $derived(nodes.list.nodes.filter((n) => n.latencyStatus === LATENCY_TIMEOUT).length);
+  const timedOutCount = $derived(
+    nodes.list.nodes.filter((n) => n.latencyStatus === LATENCY_TIMEOUT && n.latencySource !== 'tcp').length,
+  );
   const summary = $derived(
     tr(
       `共 ${nodes.list.nodes.length} 个节点 · ${nodes.list.groups.length} 个分组`,

@@ -5,6 +5,7 @@
 <script lang="ts">
   import Icon from '../../lib/components/Icon.svelte';
   import type { Connection } from '../../lib/api';
+  import { formatBytes } from '../../lib/format';
   import { i18n, tr } from '../../lib/i18n/index.svelte';
   import { ruleNumber } from '../../lib/rules-view';
   import { nodes } from '../../lib/stores/nodes.svelte';
@@ -136,6 +137,11 @@
             ↑{sortMark('up')}
           </button>
         </th>
+        <th scope="col" class="r" aria-sort={ariaSort('total')} title={tr('按总流量排序', 'Sort by total traffic')}>
+          <button type="button" class="sort-btn r" aria-label={tr('总流量', 'Total traffic')} onclick={() => onsort?.('total')}>
+            {tr('总流量', 'Total')}{sortMark('total')}
+          </button>
+        </th>
         <th scope="col" aria-sort={ariaSort('duration')}>
           <button type="button" class="sort-btn" onclick={() => onsort?.('duration')}>
             {tr('时长', 'Duration')}{sortMark('duration')}
@@ -149,7 +155,7 @@
       onpointerleave={() => onhoverchange?.(false)}
     >
       {#if range.topPx > 0}
-        <tr class="spacer" aria-hidden="true"><td colspan="8" style:height={`${range.topPx}px`}></td></tr>
+        <tr class="spacer" aria-hidden="true"><td colspan="9" style:height={`${range.topPx}px`}></td></tr>
       {/if}
       {#each visibleRows as conn (conn.id)}
         {@const name = (void i18n.locale, appName(conn))}
@@ -194,6 +200,7 @@
           </td>
           <td class="r num">{rateText(rate?.down)}</td>
           <td class="r num">{rateText(rate?.up)}</td>
+          <td class="r num muted total">{formatBytes(Math.max(0, conn.up) + Math.max(0, conn.down))}</td>
           <td class="num muted">{durationText(conn.startAt, now)}</td>
           <td class="act">
             <div class="ops">
@@ -235,7 +242,7 @@
         </tr>
       {/each}
       {#if range.bottomPx > 0}
-        <tr class="spacer" aria-hidden="true"><td colspan="8" style:height={`${range.bottomPx}px`}></td></tr>
+        <tr class="spacer" aria-hidden="true"><td colspan="9" style:height={`${range.bottomPx}px`}></td></tr>
       {/if}
     </tbody>
   </table>

@@ -7,6 +7,7 @@ import (
 	"errors"
 	include "ferry/internal/core/boxinclude"
 	"ferry/internal/core/compile"
+	"ferry/internal/core/xraybridge"
 	"ferry/internal/spec"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/option"
@@ -24,16 +25,19 @@ import (
 const maxControllerStartAttempts = 3
 
 type instance struct {
-	box          *box.Box
-	cancel       context.CancelFunc
-	address      string
-	secret       string
-	client       *http.Client
-	groups       map[string]map[string]bool
-	nodes        map[string]bool
-	ruleLookup   map[string]compile.RuleMeta
-	proxyTraffic *proxyTrafficTracker
-	started      time.Time
+	box             *box.Box
+	bridge          *xraybridge.Process
+	cancel          context.CancelFunc
+	address         string
+	secret          string
+	mixedPort       uint16
+	defaultProxyTag string
+	client          *http.Client
+	groups          map[string]map[string]bool
+	nodes           map[string]bool
+	ruleLookup      map[string]compile.RuleMeta
+	proxyTraffic    *proxyTrafficTracker
+	started         time.Time
 }
 
 func newInstance(options option.Options, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, error) {
@@ -115,17 +119,26 @@ func startInstanceOnce(options option.Options, s spec.RunSpec, logs *logBuffer, 
 		}
 		return nil, address, userError("内核启动失败，请检查代理端口是否被占用及节点参数")
 	}
-	inst := &instance{box: core, cancel: cancel, address: address, secret: secret,
-		client: &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}},
-		groups: selectionGroups(s), nodes: nodeSet(s), ruleLookup: buildRuleLookup(core, s),
-		proxyTraffic: proxyTraffic, started: time.Now(),
+	inst := &instance{box: core, cancel: cancel, address: address, secret: secret, mixedPort: s.Inbound.MixedPort,
+		defaultProxyTag: defaultProxyTagForSpec(s),
+		client:          &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}},
+		groups:          selectionGroups(s), nodes: nodeSet(s), ruleLookup: buildRuleLookup(core, s),
+		proxyTraffic:    proxyTraffic, started: time.Now(),
 	}
 	if cachePath != "" && s.Mode != "" {
 		syncCtx, syncCancel := context.WithTimeout(ctx, 2*time.Second)
 		_ = inst.request(syncCtx, http.MethodPatch, "/configs", map[string]string{"mode": s.Mode}, nil)
 		syncCancel()
 	}
+	startFallbackSupervisors(ctx, inst, s.Groups)
 	return inst, address, nil
+}
+
+func defaultProxyTagForSpec(s spec.RunSpec) string {
+	if len(s.Groups) > 0 {
+		return s.Groups[0].ID
+	}
+	return compile.ProxyTag
 }
 
 func buildCacheFileOptions(cachePath string) *option.CacheFileOptions {
@@ -139,7 +152,7 @@ func buildCacheFileOptions(cachePath string) *option.CacheFileOptions {
 		Enabled:     true,
 		Path:        cachePath,
 		StoreFakeIP: true,
-		StoreRDRC:   true,
+		StoreDNS:    true,
 	}
 }
 
@@ -211,8 +224,12 @@ func selectionGroups(s spec.RunSpec) map[string]map[string]bool {
 func (i *instance) close() error {
 	i.cancel()
 	i.client.CloseIdleConnections()
+	var bridgeErr error
+	if i.bridge != nil {
+		bridgeErr = i.bridge.Close()
+	}
 	if err := i.box.Close(); err != nil {
 		return errors.New("内核关闭失败，请退出应用后重试")
 	}
-	return nil
+	return bridgeErr
 }

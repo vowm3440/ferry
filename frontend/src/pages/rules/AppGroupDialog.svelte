@@ -59,7 +59,7 @@
     </label>
     <label class="field">
       <span class="label">{tr('应用', 'Applications')}</span>
-      <textarea class="control mono" name="group-apps" rows="6" spellcheck="false" placeholder={tr('每行一个：进程名（chrome.exe）或完整路径', 'One per line: process name (chrome.exe) or full path')} aria-invalid={problems.apps !== ''} bind:value={appsText}></textarea>
+      <textarea class="control mono" name="group-apps" rows="6" spellcheck="false" placeholder={tr('每行一个：进程名（chrome.exe）、完整路径或目录通配符（D:\\SteamLibrary\\*）', 'One per line: process name (chrome.exe), full path, or folder glob (D:\\SteamLibrary\\*)')} aria-invalid={problems.apps !== ''} bind:value={appsText}></textarea>
       {#if problems.apps !== ''}
         <span class="hint err" role="alert">{problems.apps}</span>
       {:else}

@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -115,25 +116,79 @@ func (s *System) CheckUpdate(ctx context.Context, channel string) (UpdateInfo, e
 		return UpdateInfo{Channel: channel, Configured: false}, err
 	}
 	s.session.setUpdateState(UpdateState{Phase: "checking"})
-	raw, sig, err := fetchSignedManifest(ctx, src, channel)
-	if err != nil {
-		s.session.setUpdateState(UpdateState{Phase: "error", Error: err.Error()})
-		return UpdateInfo{Channel: channel, Configured: true}, err
-	}
-	manifest, err := update.VerifyManifest(raw, sig, src.PublicKey, release.Version, channel)
+	manifest, err := checkUpdateCandidate(ctx, src, channel)
 	if err != nil {
 		if errors.Is(err, update.ErrVersionNotNewer) {
 			s.session.setUpdateState(UpdateState{Phase: "idle", Version: release.Version})
 			return UpdateInfo{Available: false, Version: release.Version, Channel: channel, Configured: true}, nil
 		}
-		s.session.setUpdateState(UpdateState{Phase: "error", Error: "更新清单签名或内容验证失败"})
-		return UpdateInfo{Channel: channel, Configured: true}, errors.New("更新清单签名或内容验证失败")
+		s.session.setUpdateState(UpdateState{Phase: "error", Error: err.Error()})
+		return UpdateInfo{Channel: channel, Configured: true}, err
 	}
 	s.session.mu.Lock()
 	s.session.updater.manifest = &manifest
 	s.session.mu.Unlock()
 	s.session.setUpdateState(UpdateState{Phase: "available", Version: manifest.Version()})
-	return UpdateInfo{Available: true, Version: manifest.Version(), Channel: channel, Configured: true}, nil
+	return UpdateInfo{Available: true, Version: manifest.Version(), Channel: manifest.Channel(), Configured: true}, nil
+}
+
+func checkUpdateCandidate(ctx context.Context, src UpdateSource, channel string) (update.Manifest, error) {
+	if channel != "beta" || src.BetaManifestURL == "" || src.BetaManifestURL == src.ManifestURL {
+		return fetchAndVerifyChannel(ctx, src, channel)
+	}
+	type probeResult struct {
+		manifest update.Manifest
+		err      error
+	}
+	results := make([]probeResult, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		m, err := fetchAndVerifyChannel(ctx, src, "beta")
+		results[0] = probeResult{manifest: m, err: err}
+	}()
+	go func() {
+		defer wg.Done()
+		m, err := fetchAndVerifyChannel(ctx, src, "stable")
+		results[1] = probeResult{manifest: m, err: err}
+	}()
+	wg.Wait()
+	return pickHigherManifest(results[0].manifest, results[0].err, results[1].manifest, results[1].err)
+}
+
+func fetchAndVerifyChannel(ctx context.Context, src UpdateSource, channel string) (update.Manifest, error) {
+	raw, sig, err := fetchSignedManifest(ctx, src, channel)
+	if err != nil {
+		return update.Manifest{}, err
+	}
+	manifest, err := update.VerifyManifest(raw, sig, src.PublicKey, release.Version, channel)
+	if err != nil {
+		if errors.Is(err, update.ErrVersionNotNewer) {
+			return update.Manifest{}, update.ErrVersionNotNewer
+		}
+		return update.Manifest{}, errors.New("更新清单签名或内容验证失败")
+	}
+	return manifest, nil
+}
+
+func pickHigherManifest(m1 update.Manifest, e1 error, m2 update.Manifest, e2 error) (update.Manifest, error) {
+	if e1 == nil && e2 == nil {
+		if update.NewerVersion(m2.Version(), m1.Version()) {
+			return m2, nil
+		}
+		return m1, nil
+	}
+	if e1 == nil {
+		return m1, nil
+	}
+	if e2 == nil {
+		return m2, nil
+	}
+	if errors.Is(e1, update.ErrVersionNotNewer) || errors.Is(e2, update.ErrVersionNotNewer) {
+		return update.Manifest{}, update.ErrVersionNotNewer
+	}
+	return update.Manifest{}, e1
 }
 
 func (s *System) ApplyUpdate(ctx context.Context) error {

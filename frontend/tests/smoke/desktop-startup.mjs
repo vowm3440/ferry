@@ -85,7 +85,13 @@ try {
   await tick({ wrapTraffic: true });
   await sleep(250);
   check('C5 兼容数组包裹的事件数据', fake.s.ticks > ticks);
-  console.log('      运行中正文：', (await page.text('main')).slice(0, 240));
+  const overviewText = await page.text('main');
+  check(
+    'C5 概览页未进连接页也能直接显示活跃应用 Top 5（NEW-P0-5）',
+    overviewText.includes('chrome.exe') && overviewText.includes('cursor.exe') && !overviewText.includes('当前暂无活跃应用连接'),
+    overviewText.slice(0, 320),
+  );
+  console.log('      运行中正文：', overviewText.slice(0, 240));
 
   fake.s.mode = 'global';
   await tick();

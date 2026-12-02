@@ -14,9 +14,12 @@ func (s *Subs) AddFromURL(ctx context.Context, name, raw string, autoUpdate bool
 }
 
 func (s *Subs) AddFromURLWithUA(ctx context.Context, name, raw string, autoUpdate bool, customUA string) (Subscription, error) {
-	if _, err := subscriptionURL(raw); err != nil {
+	cleanURL, err := subscriptionURL(raw)
+	if err != nil {
 		return Subscription{}, err
 	}
+	fragmentName := subscriptionURLFragment(raw)
+	cleanRaw := cleanURL.String()
 	customUA = strings.TrimSpace(customUA)
 	if len(customUA) > 256 || strings.ContainsAny(customUA, "\r\n\x00") {
 		return Subscription{}, errors.New("订阅 User-Agent 无效")
@@ -26,7 +29,7 @@ func (s *Subs) AddFromURLWithUA(ctx context.Context, name, raw string, autoUpdat
 	s.session.mu.Unlock()
 	ua := effectiveSubUA(customUA, settings.SubscriptionUA)
 	proxyURL := s.session.runningProxyURL(ctx)
-	body, headers, err := fetchSubscriptionWithOptions(ctx, raw, ua, proxyURL, settings.GitHubMirror)
+	body, headers, err := fetchSubscriptionWithOptions(ctx, cleanRaw, ua, proxyURL, settings.GitHubMirror)
 	if err != nil {
 		return Subscription{}, err
 	}
@@ -37,13 +40,19 @@ func (s *Subs) AddFromURLWithUA(ctx context.Context, name, raw string, autoUpdat
 	if strings.TrimSpace(name) == "" {
 		name = profileTitle(headers)
 	}
+	if strings.TrimSpace(name) == "" {
+		name = contentDispositionTitle(headers)
+	}
+	if strings.TrimSpace(name) == "" {
+		name = fragmentName
+	}
 	name, err = subName(name)
 	if err != nil {
 		return Subscription{}, err
 	}
-	view := subscriptionMetadata(headers, raw, ua, autoUpdate, settings.SubscriptionUpdateHours)
+	view := subscriptionMetadata(headers, cleanRaw, ua, autoUpdate, settings.SubscriptionUpdateHours)
 	applyDetectedUsage(&view, string(body), parsed.Nodes)
-	return s.add(ctx, name, parsed, strings.TrimSpace(raw), customUA, view)
+	return s.add(ctx, name, parsed, cleanRaw, customUA, view)
 }
 
 func (s *Subs) Rename(_ context.Context, id, name string) error {

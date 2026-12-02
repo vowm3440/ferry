@@ -82,13 +82,18 @@
     transition:
       border-color var(--dur),
       background var(--dur),
-      color var(--dur);
+      color var(--dur),
+      transform var(--dur);
   }
 
   .imp:hover:not(:disabled, [aria-disabled='true']) {
     border-color: var(--accent);
     background: var(--accent-soft);
     color: var(--text);
+  }
+
+  .imp:active:not(:disabled, [aria-disabled='true']) {
+    transform: scale(0.985);
   }
 
   .imp:disabled {

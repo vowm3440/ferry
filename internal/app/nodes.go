@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ferry/internal/spec"
+	"ferry/internal/spec/policy"
 )
 
 type Node struct {
@@ -21,8 +22,10 @@ type Node struct {
 	Port          uint16 `json:"port"`
 	Detour        string `json:"detour,omitempty"`
 	DetourName    string `json:"detourName,omitempty"`
+	NeedsBridge   string `json:"needsBridge,omitempty"`
 	LatencyMs     int    `json:"latencyMs"`
 	LatencyStatus string `json:"latencyStatus"`
+	LatencySource string `json:"latencySource,omitempty"`
 	Selected      bool   `json:"selected"`
 	Favorite      bool   `json:"favorite"`
 }
@@ -36,6 +39,7 @@ type Group struct {
 	IntervalMin    int      `json:"intervalMin"`
 	Tolerance      uint16   `json:"tolerance,omitempty"`
 	InterruptExist bool     `json:"interruptExist,omitempty"`
+	StickyFallback bool     `json:"stickyFallback,omitempty"`
 	MatchRegex     string   `json:"matchRegex,omitempty"`
 	ExcludeRegex   string   `json:"excludeRegex,omitempty"`
 	SourceSubIDs   []string `json:"sourceSubIds,omitempty"`
@@ -59,7 +63,8 @@ func (n *Nodes) List(context.Context) (NodeList, error) {
 		list.Groups = append(list.Groups, Group{
 			ID: g.ID, Name: g.Name, Type: g.Type, Members: slices.Clone(g.Members), Selected: selected,
 			TestURL: g.TestURL, IntervalMin: int(interval.Minutes()), Tolerance: g.Tolerance,
-			InterruptExist: g.InterruptExist, MatchRegex: g.MatchRegex, ExcludeRegex: g.ExcludeRegex,
+			InterruptExist: g.InterruptExist, StickyFallback: g.StickyFallback,
+			MatchRegex: g.MatchRegex, ExcludeRegex: g.ExcludeRegex,
 			SourceSubIDs: slices.Clone(g.SourceSubIDs),
 		})
 	}
@@ -98,14 +103,18 @@ func (n *Nodes) buildNodeView(node spec.Node, groups []Group, targetNames map[st
 		return Node{}, errors.New("节点数据无效")
 	}
 	detour, _ := node.EffectiveDetour()
+	bridge := ""
+	if policy.NeedsXrayBridge(node.Outbound) {
+		bridge = "xray"
+	}
 	v := Node{
 		ID: node.ID, Tag: node.Tag, Alias: node.Alias, Name: node.DisplayName(), Type: display.Type,
 		Server: display.Server, Port: display.Port, Detour: detour, DetourName: targetNames[detour],
-		LatencyMs: -1, LatencyStatus: "idle", Favorite: n.session.favorites[node.ID],
+		NeedsBridge: bridge, LatencyMs: -1, LatencyStatus: "idle", Favorite: n.session.favorites[node.ID],
 	}
 	n.session.inspection.mu.Lock()
 	if measured, ok := n.session.inspection.latencies[node.ID]; ok {
-		v.LatencyMs, v.LatencyStatus = measured.Milliseconds, measured.Status
+		v.LatencyMs, v.LatencyStatus, v.LatencySource = measured.Milliseconds, measured.Status, measured.Source
 	}
 	n.session.inspection.mu.Unlock()
 	for _, group := range groups {

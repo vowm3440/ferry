@@ -135,7 +135,7 @@
       {#if vRange.topPx > 0}
         <div style:height={`${vRange.topPx}px`} aria-hidden="true"></div>
       {/if}
-      <ul class="rows" class:grid={viewMode === 'grid'}>
+      <ul class="rows" class:grid={viewMode === 'grid'} class:fixed-cols={viewMode === 'grid' && virtualized} style:--grid-cols={cols}>
         {#each visibleMembers as member (member.id)}
           <NodeCard {member} groupId={group.id} compact={viewMode === 'grid'} {manual} {selectable} {onSelect} {onFavorite} {onDetour} onEdit={onEditNode} onClone={onCloneNode} onInspect={onInspectNode} />
         {:else}
@@ -244,6 +244,10 @@
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 8px;
     padding: 2px;
+  }
+
+  .rows.grid.fixed-cols {
+    grid-template-columns: repeat(var(--grid-cols, 1), minmax(0, 1fr));
   }
 
   .no-match {

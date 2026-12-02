@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { DnsRule, DnsServer, DnsSettings, HostEntry, SettingsValue } from '../../lib/api';
+  import { CAP_SYSTEM_TOOLS, messageOfError, type DHCPIntranetInfo, type DnsRule, type DnsServer, type DnsSettings, type HostEntry, type SettingsValue } from '../../lib/api';
   import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import Switch from '../../lib/components/Switch.svelte';
@@ -7,21 +7,26 @@
   import { dnsDomainProblem, isValidDnsServerUrl, isValidId, isValidLabel, MAX_DNS_RULES, MAX_DNS_SERVERS } from '../../lib/rules-validate';
   import { parseTokens } from '../../lib/rules-view';
   import { dnsStrategyOptions, optionsWith } from '../../lib/settings-view';
+  import { caps } from '../../lib/stores/caps.svelte';
+  import { connection } from '../../lib/stores/connection.svelte';
+  import { toasts } from '../../lib/stores/toasts.svelte';
   import SettingRow from './SettingRow.svelte';
 
   interface Props {
     value: SettingsValue;
     disabled: boolean;
     onChange: (next: SettingsValue) => void;
+    onCommit?: (next: SettingsValue) => Promise<boolean>;
   }
 
-  let { value, disabled, onChange }: Props = $props();
+  let { value, disabled, onChange, onCommit }: Props = $props();
 
   let splitDialogOpen = $state(false);
   let newSrvId = $state('');
   let newSrvName = $state('');
   let newSrvAddr = $state('');
   let newSrvDetour = $state<'direct' | 'proxy'>('direct');
+  let newSrvIntranet = $state(false);
   let srvErr = $state('');
 
   let newRuleName = $state('');
@@ -34,6 +39,15 @@
   let newHostIps = $state('');
   let hostErr = $state('');
 
+  let fakeFilterDialogOpen = $state(false);
+  let newFakeFilter = $state('');
+  let fakeFilterErr = $state('');
+  let loadingFakeFilter = $state(false);
+  let probingDhcp = $state(false);
+  let dhcpEntries = $state.raw<DHCPIntranetInfo[]>([]);
+  let dhcpChecked = $state(false);
+  const canTools = $derived(caps.has(CAP_SYSTEM_TOOLS));
+
   const serverHint = $derived(
     tr('支持 local、IP 或加密域名（https://dns.alidns.com/dns-query、quic://、h3://、tls://、udp://10.0.0.53）', 'Supports local, IP, or encrypted domains (https://, quic://, h3://, tls://, udp://10.0.0.53)'),
   );
@@ -42,6 +56,7 @@
   const servers = $derived(value.dns.servers ?? []);
   const dnsRules = $derived(value.dns.rules ?? []);
   const dnsHosts = $derived(value.dns.hosts ?? []);
+  const fakeIpFilter = $derived(value.dns.fakeIpFilter ?? []);
 
   const serverOptions = $derived([
     { value: 'direct', label: tr('直连 DNS（国内 DoH）', 'Direct DNS (Domestic DoH)') },
@@ -79,13 +94,26 @@
       srvErr = tr(`最多添加 ${MAX_DNS_SERVERS} 个自定义 DNS`, `Maximum ${MAX_DNS_SERVERS} custom DNS servers`);
       return;
     }
-    const item: DnsServer = { id, name, address, detour: newSrvDetour };
+    const item: DnsServer = {
+      id,
+      name,
+      address,
+      detour: newSrvDetour,
+      ...(newSrvIntranet ? { isIntranet: true } : {}),
+    };
     setDns({ servers: [...servers, item] });
     newSrvId = '';
     newSrvName = '';
     newSrvAddr = '';
     newSrvDetour = 'direct';
+    newSrvIntranet = false;
     srvErr = '';
+  }
+
+  function toggleServerIntranet(id: string, isIntranet: boolean): void {
+    setDns({
+      servers: servers.map((s) => (s.id === id ? { ...s, isIntranet: isIntranet ? true : undefined } : s)),
+    });
   }
 
   function removeServer(id: string): void {
@@ -161,12 +189,74 @@
     setDns({ hosts: dnsHosts.filter((h) => h.domain !== domain) });
   }
 
+  function addFakeFilter(): void {
+    const tokens = parseTokens(newFakeFilter);
+    if (tokens.length === 0) return;
+    for (const token of tokens) {
+      if (token.startsWith('ruleset:') || token.startsWith('geosite:') || token.startsWith('geoip:')) {
+        fakeFilterErr = tr('FakeIP 排除列表仅支持域名或通配符（如 *.weixin.qq.com、time.windows.com）', 'FakeIP filter only accepts domains or wildcards (e.g. *.weixin.qq.com)');
+        return;
+      }
+      const problem = dnsDomainProblem(token, null);
+      if (problem !== '') {
+        fakeFilterErr = `${token}：${problem}`;
+        return;
+      }
+    }
+    const merged = [...new Set([...fakeIpFilter, ...tokens])];
+    if (merged.length > 256) {
+      fakeFilterErr = tr('FakeIP 排除列表最多 256 条', 'Maximum 256 FakeIP filter entries');
+      return;
+    }
+    setDns({ fakeIpFilter: merged });
+    newFakeFilter = '';
+    fakeFilterErr = '';
+  }
+
+  function removeFakeFilter(pattern: string): void {
+    setDns({ fakeIpFilter: fakeIpFilter.filter((item) => item !== pattern) });
+  }
+
+  async function fillDefaultFakeFilter(): Promise<void> {
+    const backend = connection.backend;
+    if (backend === null || loadingFakeFilter) return;
+    loadingFakeFilter = true;
+    fakeFilterErr = '';
+    try {
+      const defaults = await backend.defaultFakeIpFilter();
+      const merged = [...new Set([...fakeIpFilter, ...defaults])].slice(0, 256);
+      setDns({ fakeIpFilter: merged });
+    } catch (cause: unknown) {
+      fakeFilterErr = messageOfError(cause);
+    } finally {
+      loadingFakeFilter = false;
+    }
+  }
+
+  async function probeDhcpIntranet(): Promise<void> {
+    const backend = connection.backend;
+    if (backend === null || probingDhcp) return;
+    probingDhcp = true;
+    try {
+      dhcpEntries = await backend.dhcpIntranetInfo();
+      dhcpChecked = true;
+      if (dhcpEntries.length === 0) {
+        toasts.info(tr('当前网络未检测到下发内网后缀的私有 DHCP DNS', 'No private DHCP DNS with search suffixes detected on active adapters'));
+      }
+    } catch (cause: unknown) {
+      toasts.error(messageOfError(cause));
+    } finally {
+      probingDhcp = false;
+    }
+  }
+
   function quickIntranetTemplate(): void {
     if (!servers.some((s) => s.id === 'corp-dns')) {
       newSrvId = 'corp-dns';
       newSrvName = tr('公司内网 DNS', 'Corporate DNS');
       newSrvAddr = 'udp://10.0.0.53';
       newSrvDetour = 'direct';
+      newSrvIntranet = true;
     }
     newRuleName = tr('公司内网定向解析', 'Corporate Intranet DNS');
     newRuleDomains = '*.corp, *.local, *.lan, *.internal';
@@ -225,6 +315,119 @@
 </SettingRow>
 
 <SettingRow
+  title={tr('FakeIP 排除列表', 'FakeIP Filter')}
+  desc={tr('列出的域名始终返回真实 IP（适用于微信/QQ/游戏联机、NTP 校时、Windows 连通性检测与内网）', 'Domains listed here always receive real IPs (WeChat/QQ/gaming, NTP, Windows NCSI, LAN)')}
+>
+  <div class="summary-act">
+    <span class="chip num">{tr(`${fakeIpFilter.length} 条`, `${fakeIpFilter.length} patterns`)}</span>
+    <button type="button" class="btn sm" onclick={() => (fakeFilterDialogOpen = true)}>
+      {tr('管理排除…', 'Manage…')}
+    </button>
+  </div>
+</SettingRow>
+
+<Dialog open={fakeFilterDialogOpen} title={tr('管理 FakeIP 排除列表', 'Manage FakeIP Filter')} width={580} onclose={() => (fakeFilterDialogOpen = false)}>
+  <div class="split-block first">
+    <div class="block-head">
+      <div>
+        <b>{tr('免 FakeIP 域名与通配符', 'Real-IP Domains & Wildcards')}</b>
+        <span class="muted">{tr('支持 *.weixin.qq.com、time.windows.com、stun.* 等；仅在启用 FakeIP 时生效', 'Supports *.weixin.qq.com, time.windows.com, stun.*; active when FakeIP is enabled')}</span>
+      </div>
+      <div class="summary-act">
+        <button type="button" class="btn sm" disabled={disabled || loadingFakeFilter} onclick={() => void fillDefaultFakeFilter()}>
+          <Icon name="zap" size={14} />{loadingFakeFilter ? tr('载入中…', 'Loading…') : tr('载入推荐列表', 'Load Defaults')}
+        </button>
+        {#if fakeIpFilter.length > 0}
+          <button type="button" class="btn sm danger" {disabled} onclick={() => setDns({ fakeIpFilter: [] })}>
+            {tr('清空', 'Clear')}
+          </button>
+        {/if}
+      </div>
+    </div>
+
+    <div class="add-grid fake-grid">
+      <input
+        class="control mono"
+        placeholder={tr('*.weixin.qq.com, time.windows.com', '*.weixin.qq.com, time.windows.com')}
+        {disabled}
+        bind:value={newFakeFilter}
+        onkeydown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            addFakeFilter();
+          }
+        }}
+      />
+      <button type="button" class="btn sm primary" {disabled} onclick={addFakeFilter}>
+        <Icon name="plus" />{tr('添加', 'Add')}
+      </button>
+    </div>
+    {#if fakeFilterErr !== ''}
+      <div class="err-line" role="alert">{fakeFilterErr}</div>
+    {/if}
+
+    {#if fakeIpFilter.length > 0}
+      <div class="chip-grid">
+        {#each fakeIpFilter as pattern (pattern)}
+          <span class="filter-chip mono">
+            {pattern}
+            <button
+              type="button"
+              class="chip-del"
+              {disabled}
+              aria-label={tr(`移除 ${pattern}`, `Remove ${pattern}`)}
+              onclick={() => removeFakeFilter(pattern)}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          </span>
+        {/each}
+      </div>
+    {:else}
+      <div class="muted" style="font-size: 12.5px;">{tr('当前未配置 FakeIP 排除域名；可点击右上角「载入推荐列表」一键填充。', 'No FakeIP filter patterns yet; click "Load Defaults" to populate recommended entries.')}</div>
+    {/if}
+  </div>
+  {#snippet footer()}
+    <button
+      type="button"
+      class="btn primary"
+      {disabled}
+      onclick={async () => {
+        if (onCommit === undefined || (await onCommit(value))) fakeFilterDialogOpen = false;
+      }}
+    >
+      {disabled ? tr('保存中…', 'Saving…') : tr('保存并应用', 'Save & Apply')}
+    </button>
+  {/snippet}
+</Dialog>
+
+<SettingRow
+  title={tr('自动 DHCP 内网分流 DNS', 'Auto DHCP Intranet Split-DNS')}
+  desc={tr('连入公司 Wi-Fi 或企业 VPN 后自动按 DHCP 下发的内网域名后缀与私有 DNS 定向解析，免手动维护内网规则', 'Automatically routes corporate DHCP/VPN DNS suffixes to private adapter DNS servers before FakeIP')}
+>
+  <div class="summary-act">
+    {#if canTools}
+      <button type="button" class="btn sm" disabled={probingDhcp} onclick={() => void probeDhcpIntranet()}>
+        {probingDhcp ? tr('检测中…', 'Probing…') : tr('检测 DHCP', 'Inspect DHCP')}
+      </button>
+    {/if}
+    <Switch
+      checked={value.dns.autoDhcpDns === true}
+      label={tr('自动 DHCP 内网分流 DNS', 'Auto DHCP Intranet Split-DNS')}
+      {disabled}
+      onchange={(next: boolean) => setDns({ autoDhcpDns: next })}
+    />
+  </div>
+</SettingRow>
+{#if dhcpChecked && dhcpEntries.length > 0}
+  <div class="dhcp-banner">
+    {#each dhcpEntries as entry (entry.serverIp)}
+      <span class="pill mono">{entry.interface}: {entry.suffixes.join(', ')} → {entry.serverIp}</span>
+    {/each}
+  </div>
+{/if}
+
+<SettingRow
   title={tr('自定义与分流 DNS', 'Custom & Split DNS')}
   desc={tr('配置公司内网 DNS 上游及域名 / 规则集定向解析策略', 'Configure intranet DNS resolvers and domain / rule-set split DNS rules')}
 >
@@ -278,7 +481,16 @@
     {/if}
   </div>
   {#snippet footer()}
-    <button type="button" class="btn primary" onclick={() => (hostsDialogOpen = false)}>{tr('完成', 'Done')}</button>
+    <button
+      type="button"
+      class="btn primary"
+      {disabled}
+      onclick={async () => {
+        if (onCommit === undefined || (await onCommit(value))) hostsDialogOpen = false;
+      }}
+    >
+      {disabled ? tr('保存中…', 'Saving…') : tr('保存并应用', 'Save & Apply')}
+    </button>
   {/snippet}
 </Dialog>
 
@@ -302,6 +514,15 @@
             <b class="item-name">{srv.name}</b>
             <span class="mono muted item-addr">{srv.address}</span>
             <span class="pill">{srv.detour === 'proxy' ? tr('代理', 'Proxy') : tr('直连', 'Direct')}</span>
+            <label class="intranet-chk" title={tr('标记为内网 DNS，网络场景开关内网 DNS 时仅控制内网项', 'Mark as intranet DNS so network scenes only toggle intranet entries')}>
+              <input
+                type="checkbox"
+                checked={srv.isIntranet === true}
+                {disabled}
+                onchange={(e) => toggleServerIntranet(srv.id, e.currentTarget.checked)}
+              />
+              <span>{tr('内网', 'Intranet')}</span>
+            </label>
             <button type="button" class="icon-btn" {disabled} aria-label={tr(`删除 DNS「${srv.name}」`, `Remove DNS "${srv.name}"`)} onclick={() => removeServer(srv.id)}>
               <Icon name="trash" />
             </button>
@@ -318,6 +539,10 @@
         <option value="direct">{tr('直连', 'Direct')}</option>
         <option value="proxy">{tr('代理', 'Proxy')}</option>
       </select>
+      <label class="intranet-chk" title={tr('标记为内网 DNS（随网络场景自动启停）', 'Mark as intranet DNS (toggled by network scenes)')}>
+        <input type="checkbox" {disabled} bind:checked={newSrvIntranet} />
+        <span>{tr('内网 DNS', 'Intranet')}</span>
+      </label>
       <button type="button" class="btn sm" {disabled} onclick={addServer}><Icon name="plus" />{tr('添加', 'Add')}</button>
     </div>
     {#if srvErr !== ''}
@@ -365,7 +590,16 @@
   </div>
 
   {#snippet footer()}
-    <button type="button" class="btn primary" onclick={() => (splitDialogOpen = false)}>{tr('完成', 'Done')}</button>
+    <button
+      type="button"
+      class="btn primary"
+      {disabled}
+      onclick={async () => {
+        if (onCommit === undefined || (await onCommit(value))) splitDialogOpen = false;
+      }}
+    >
+      {disabled ? tr('保存中…', 'Saving…') : tr('保存并应用', 'Save & Apply')}
+    </button>
   {/snippet}
 </Dialog>
 
@@ -380,6 +614,13 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .dhcp-banner {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 0 16px 10px;
   }
 
   .split-block {
@@ -448,9 +689,19 @@
 
   .add-grid {
     display: grid;
-    grid-template-columns: minmax(90px, 0.8fr) minmax(110px, 1fr) minmax(140px, 1.3fr) auto auto;
+    grid-template-columns: minmax(80px, 0.75fr) minmax(100px, 0.95fr) minmax(130px, 1.25fr) auto auto auto;
     gap: 6px;
     align-items: center;
+  }
+
+  .intranet-chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-2);
+    white-space: nowrap;
+    cursor: pointer;
   }
 
   .add-grid.rules {
@@ -459,6 +710,45 @@
 
   .add-grid.hosts-grid {
     grid-template-columns: minmax(140px, 1fr) minmax(160px, 1.4fr) auto;
+  }
+
+  .add-grid.fake-grid {
+    grid-template-columns: minmax(180px, 1fr) auto;
+  }
+
+  .chip-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 220px;
+    overflow: auto;
+  }
+
+  .filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 6px 2px 8px;
+    font-size: 12px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+
+  .chip-del {
+    display: grid;
+    place-items: center;
+    padding: 2px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-3);
+    cursor: pointer;
+  }
+
+  .chip-del:hover:not(:disabled) {
+    color: var(--err);
+    background: var(--muted-soft);
   }
 
   .add-grid .control,

@@ -85,3 +85,17 @@ func (s RunSpec) Validate() error {
 	}
 	return s.validateRules()
 }
+
+// DefaultFakeIPFilter returns common Windows/IM/NTP/game domains that work best
+// with real IPs even when FakeIP is enabled (avoiding svchost.exe Dnscache issues).
+func DefaultFakeIPFilter() []string {
+	return []string{
+		"*.lan", "*.local", "*.home.arpa",
+		"*.msftconnecttest.com", "*.msftncsi.com",
+		"time.windows.com", "time.apple.com", "*.ntp.org",
+		"*.weixin.qq.com", "*.wx.qq.com", "*.qq.com",
+		"*.dingtalk.com", "*.feishu.cn",
+		"*.battle.net", "*.steamcontent.com",
+		"stun.*",
+	}
+}

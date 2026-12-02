@@ -40,7 +40,7 @@ func TestCompileTLSFragmentStaticHostsAndStickyFallbackBuildsRealBox(t *testing.
 			ID:      "r-frag",
 			Name:    "GitHub 直连抗干扰",
 			Enabled: true,
-			Network: "tcp",
+			Network: "any",
 			Action:  "direct_fragment",
 			Hosts:   []string{"github.com", "*.githubusercontent.com"},
 			Ports:   []string{"443"},
@@ -56,14 +56,31 @@ func TestCompileTLSFragmentStaticHostsAndStickyFallbackBuildsRealBox(t *testing.
 		t.Fatalf("MarshalContext failed: %v", err)
 	}
 	text := string(raw)
-	for _, needle := range []string{`"tls_fragment":true`, `"type":"hosts"`, `"__dns_hosts"`, `"tolerance":5000`, `"interrupt_exist_connections":true`} {
+	for _, needle := range []string{
+		`"tls_fragment":true`,
+		`"tls_record_fragment":true`,
+		`"action":"reject"`,
+		`"action":"resolve"`,
+		`"server":"__dns_remote"`,
+		`"type":"hosts"`,
+		`"__dns_hosts"`,
+		`"type":"selector"`,
+		`"default":"n1"`,
+		`"interrupt_exist_connections":true`,
+	} {
 		if !strings.Contains(text, needle) {
 			t.Fatalf("compiled JSON missing %s:\n%s", needle, text)
 		}
 	}
+	if strings.Contains(text, `"tolerance":5000`) {
+		t.Fatalf("fallback group must compile as ordered selector, not urltest tolerance 5000:\n%s", text)
+	}
 	instance, err := box.New(box.Options{Context: boxinclude.Context(context.Background()), Options: opts})
 	if err != nil {
 		t.Fatalf("sing-box rejected compiled TLS fragment / Hosts / Fallback options: %v", err)
+	}
+	if len(instance.Router().Rules()) != len(CompiledRuleMeta(cfg)) {
+		t.Fatalf("router rule count %d != CompiledRuleMeta count %d", len(instance.Router().Rules()), len(CompiledRuleMeta(cfg)))
 	}
 	_ = instance.Close()
 }

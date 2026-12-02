@@ -20,6 +20,7 @@ type Storage interface {
 type savedSubscription struct {
 	View     Subscription `json:"view"`
 	NodeIDs  []string     `json:"nodeIds"`
+	RawNodes []spec.Node  `json:"rawNodes,omitempty"`
 	GroupIDs []string     `json:"groupIds,omitempty"`
 	URL      string       `json:"url,omitempty"`
 	CustomUA string       `json:"customUa,omitempty"`
@@ -70,7 +71,10 @@ func (s *Session) snapshot() savedSession {
 	state.Settings.DNS.Rules = cloneDNSRules(s.settings.DNS.Rules)
 	state.Settings.DNS.Hosts = cloneDNSHosts(s.settings.DNS.Hosts)
 	for _, sub := range s.subs {
-		state.Subs = append(state.Subs, savedSubscription{View: sub.view, NodeIDs: slices.Clone(sub.nodeIDs), GroupIDs: slices.Clone(sub.groupIDs), URL: sub.url, CustomUA: sub.customUA, Filter: sub.filter})
+		state.Subs = append(state.Subs, savedSubscription{
+			View: sub.view, NodeIDs: slices.Clone(sub.nodeIDs), RawNodes: cloneSpecNodes(sub.rawNodes),
+			GroupIDs: slices.Clone(sub.groupIDs), URL: sub.url, CustomUA: sub.customUA, Filter: sub.filter,
+		})
 	}
 	return state
 }
@@ -103,7 +107,10 @@ func (s *Session) apply(state savedSession) {
 	for _, sub := range state.Subs {
 		view := sub.View
 		view.Filter = sub.Filter
-		s.subs = append(s.subs, subscription{view: view, nodeIDs: sub.NodeIDs, groupIDs: sub.GroupIDs, url: sub.URL, customUA: sub.CustomUA, filter: sub.Filter})
+		s.subs = append(s.subs, subscription{
+			view: view, nodeIDs: sub.NodeIDs, rawNodes: cloneSpecNodes(sub.RawNodes),
+			groupIDs: sub.GroupIDs, url: sub.URL, customUA: sub.CustomUA, filter: sub.Filter,
+		})
 	}
 }
 

@@ -2,6 +2,8 @@ package rulesets
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -75,5 +77,82 @@ func TestSEC2CustomRedirectBlocksLocalhostAndMetadataIP(t *testing.T) {
 		if err := checkCustomRedirect(req, []*http.Request{prev}); err == nil {
 			t.Fatalf("expected custom redirect to %s to be blocked", target)
 		}
+	}
+}
+
+func TestNEWP01ProxyFetchBlocksDNSRebindingToLoopbackOrPrivate(t *testing.T) {
+	origLookup := lookupPublicNetIPs
+	t.Cleanup(func() { lookupPublicNetIPs = origLookup })
+	lookupPublicNetIPs = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "rebind.evil.com":
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		case "meta.evil.com":
+			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		case "public.example.com":
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		default:
+			return nil, context.DeadlineExceeded
+		}
+	}
+
+	proxyHit := false
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxySrv.Close()
+
+	var port uint16
+	if ap, err := netip.ParseAddrPort(proxySrv.Listener.Addr().String()); err == nil {
+		port = ap.Port()
+	}
+
+	m := New(t.TempDir())
+	m.SetLocalProxyPort(port)
+	if _, err := m.fetch(context.Background(), "https://rebind.evil.com/evil.srs", true); err == nil {
+		t.Fatal("expected DNS rebinding to 127.0.0.1 via local proxy to be blocked")
+	}
+	if proxyHit {
+		t.Fatal("local proxy must never be contacted for custom rule-set resolving to loopback")
+	}
+	if err := verifyPublicHostForProxy(context.Background(), "meta.evil.com"); err == nil {
+		t.Fatal("expected link-local metadata IP to be blocked")
+	}
+	if err := verifyPublicHostForProxy(context.Background(), "public.example.com"); err != nil {
+		t.Fatalf("expected public host to pass proxy DNS check, got: %v", err)
+	}
+}
+
+func TestNEWP01ProxyDialerEnforcesSSRFAndBypassesLocalMixedRouter(t *testing.T) {
+	origLookup := lookupPublicNetIPs
+	t.Cleanup(func() { lookupPublicNetIPs = origLookup })
+	lookupPublicNetIPs = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "rebind.evil.com":
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		case "public.example.com":
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		default:
+			return nil, context.DeadlineExceeded
+		}
+	}
+
+	dialCalled := false
+	m := New(t.TempDir())
+	m.SetProxyDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialCalled = true
+		return nil, errors.New("stub proxy dial failed")
+	})
+	if _, err := m.fetch(context.Background(), "https://rebind.evil.com/evil.srs", true); err == nil {
+		t.Fatal("expected DNS rebinding to 127.0.0.1 via proxy dialer to be blocked")
+	}
+	if dialCalled {
+		t.Fatal("proxy dialer must not be invoked when host resolves to loopback")
+	}
+	// Public host invokes proxy dialer (not MixedPort).
+	_, _ = m.fetch(context.Background(), "https://public.example.com/ok.srs", true)
+	if !dialCalled {
+		t.Fatal("expected SetProxyDialer to be invoked for verified public custom rule-set")
 	}
 }

@@ -5,35 +5,22 @@ import (
 	"errors"
 	"ferry/internal/core/policy"
 	"ferry/internal/spec"
+	specpolicy "ferry/internal/spec/policy"
 )
 
-func compileOutbounds(s spec.RunSpec) ([]any, []any, error) {
+func compileOutbounds(s spec.RunSpec, bridges map[string]BridgeEndpoint) ([]any, []any, error) {
 	result := make([]any, 0, len(s.Nodes)+len(s.Groups)+2)
 	endpoints := make([]any, 0)
 	ids := make([]string, 0, len(s.Nodes))
 	for _, node := range s.Nodes {
-		data, err := policy.SanitizeOutbound(node.Outbound)
+		item, isEndpoint, err := compileNodeOutbound(node, bridges)
 		if err != nil {
 			return nil, nil, err
 		}
-		var outbound map[string]any
-		if json.Unmarshal(data, &outbound) != nil {
-			return nil, nil, errors.New("节点配置无效")
-		}
-		detour, err := node.EffectiveDetour()
-		if err != nil {
-			return nil, nil, err
-		}
-		if outbound["type"] == "wireguard" {
-			endpoints = append(endpoints, compileWireGuardEndpoint(node.ID, outbound, detour))
+		if isEndpoint {
+			endpoints = append(endpoints, item)
 		} else {
-			outbound["tag"] = node.ID
-			if detour != "" {
-				outbound["detour"] = detour
-			} else {
-				delete(outbound, "detour")
-			}
-			result = append(result, outbound)
+			result = append(result, item)
 		}
 		ids = append(ids, node.ID)
 	}
@@ -48,6 +35,61 @@ func compileOutbounds(s spec.RunSpec) ([]any, []any, error) {
 		result = append(result, map[string]any{"type": "block", "tag": "__block"})
 	}
 	return result, endpoints, nil
+}
+
+func compileNodeOutbound(node spec.Node, bridges map[string]BridgeEndpoint) (any, bool, error) {
+	data, err := policy.SanitizeOutbound(node.Outbound)
+	if err != nil {
+		return nil, false, err
+	}
+	var outbound map[string]any
+	if json.Unmarshal(data, &outbound) != nil {
+		return nil, false, errors.New("节点配置无效")
+	}
+	detour, err := node.EffectiveDetour()
+	if err != nil {
+		return nil, false, err
+	}
+	if specpolicy.OutboundNeedsXrayBridge(outbound) {
+		if ep, ok := bridges[node.ID]; ok {
+			bridged := map[string]any{
+				"type": "socks", "tag": node.ID, "version": "5",
+				"server": "127.0.0.1", "server_port": ep.Port,
+				"username": ep.Username, "password": ep.Password,
+			}
+			if detour != "" {
+				bridged["detour"] = detour
+			}
+			return bridged, false, nil
+		}
+		return map[string]any{"type": "block", "tag": node.ID}, false, nil
+	}
+	if outbound["type"] == "wireguard" {
+		return compileWireGuardEndpoint(node.ID, outbound, detour), true, nil
+	}
+	outbound["tag"] = node.ID
+	migrateLegacyDomainStrategy(outbound)
+	if detour != "" {
+		outbound["detour"] = detour
+	} else {
+		delete(outbound, "detour")
+	}
+	return outbound, false, nil
+}
+
+func migrateLegacyDomainStrategy(o map[string]any) {
+	raw, exists := o["domain_strategy"]
+	if !exists {
+		return
+	}
+	delete(o, "domain_strategy")
+	strategy, _ := raw.(string)
+	if strategy != "" {
+		o["domain_resolver"] = map[string]any{
+			"server":   "__dns_direct",
+			"strategy": strategy,
+		}
+	}
 }
 
 func usesBlockOutbound(groups []spec.Group) bool {
@@ -115,6 +157,13 @@ func compileGroup(group spec.Group) map[string]any {
 		result["interrupt_exist_connections"] = true
 		return result
 	}
+	if group.Type == "fallback" {
+		result["default"] = group.Members[0]
+		if group.InterruptExist {
+			result["interrupt_exist_connections"] = true
+		}
+		return result
+	}
 	result["type"] = "urltest"
 	if group.TestURL != "" {
 		result["url"] = group.TestURL
@@ -122,12 +171,8 @@ func compileGroup(group spec.Group) map[string]any {
 	if group.Interval != "" {
 		result["interval"] = group.Interval
 	}
-	tol := group.Tolerance
-	if group.Type == "fallback" && tol == 0 {
-		tol = 5000
-	}
-	if tol > 0 {
-		result["tolerance"] = tol
+	if group.Tolerance > 0 {
+		result["tolerance"] = group.Tolerance
 	}
 	if group.InterruptExist {
 		result["interrupt_exist_connections"] = true

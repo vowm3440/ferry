@@ -103,8 +103,8 @@ func renameFilteredTag(tag, prefix string, findRe *regexp.Regexp, repl string) s
 	return out
 }
 
-// SetFilter saves a subscription's node cleaning pipeline and immediately
-// applies it to the subscription's currently owned nodes.
+// SetFilter saves a subscription's node cleaning pipeline and recomputes
+// active nodes losslessly from the subscription's raw node snapshot.
 func (s *Subs) SetFilter(ctx context.Context, id string, filter SubFilter) error {
 	filter = normalizeSubFilter(filter)
 	if err := validateSubFilter(filter); err != nil {
@@ -118,31 +118,23 @@ func (s *Subs) SetFilter(ctx context.Context, id string, filter SubFilter) error
 		return errors.New("订阅不存在")
 	}
 	sub := next.Subs[idx]
-	sub.Filter = filter
-	sub.View.Filter = filter
-	ownedSet := map[string]bool{}
-	for _, nid := range sub.NodeIDs {
-		ownedSet[nid] = true
+	ownedSet, owned, others := splitOwnedNodes(next.Config.Nodes, sub.NodeIDs)
+	rawSource := sub.RawNodes
+	if len(rawSource) == 0 {
+		rawSource = cloneSpecNodes(owned)
 	}
-	var owned, others []spec.Node
-	for _, n := range next.Config.Nodes {
-		if ownedSet[n.ID] {
-			owned = append(owned, n)
-		} else {
-			others = append(others, n)
-		}
-	}
-	kept, skipped, err := applySubFilter(owned, filter)
+	kept, skipped, err := applySubFilter(rawSource, filter)
 	if err != nil {
 		return err
 	}
-	if len(kept) == 0 && len(owned) > 0 {
+	kept = carryAndDedupFilteredNodes(kept, owned, others)
+	if len(kept) == 0 && len(rawSource) > 0 {
 		return errors.New("过滤规则已排除该订阅的全部节点，请放宽条件")
 	}
+	sub.Filter, sub.View.Filter = filter, filter
+	sub.RawNodes = cloneSpecNodes(rawSource)
+	sub.NodeIDs, sub.View.NodeCount, sub.View.Skipped = nodeIDs(kept), len(kept), skipped
 	next.Config.Nodes = append(others, kept...)
-	sub.NodeIDs = nodeIDs(kept)
-	sub.View.NodeCount = len(kept)
-	sub.View.Skipped = skipped
 	next.Subs[idx] = sub
 	syncDynamicGroups(&next)
 	pruneRemovedNodeRefs(&next, ownedSet, kept)
@@ -151,6 +143,46 @@ func (s *Subs) SetFilter(ctx context.Context, id string, filter SubFilter) error
 	}
 	next.Selected = filterValidSelections(next.Config, next.Selected)
 	return s.session.reconfigure(ctx, next)
+}
+
+func splitOwnedNodes(all []spec.Node, ownedIDs []string) (map[string]bool, []spec.Node, []spec.Node) {
+	ownedSet := make(map[string]bool, len(ownedIDs))
+	for _, nid := range ownedIDs {
+		ownedSet[nid] = true
+	}
+	var owned, others []spec.Node
+	for _, n := range all {
+		if ownedSet[n.ID] {
+			owned = append(owned, n)
+		} else {
+			others = append(others, n)
+		}
+	}
+	return ownedSet, owned, others
+}
+
+func carryAndDedupFilteredNodes(kept, owned, others []spec.Node) []spec.Node {
+	metaByID := make(map[string]carriedNodeMeta, len(owned))
+	for _, n := range owned {
+		if n.Alias != "" || n.Detour != "" {
+			metaByID[n.ID] = carriedNodeMeta{detour: n.Detour, alias: n.Alias}
+		}
+	}
+	otherIDs := make(map[string]bool, len(others))
+	for _, n := range others {
+		otherIDs[n.ID] = true
+	}
+	out := make([]spec.Node, 0, len(kept))
+	for _, n := range kept {
+		if otherIDs[n.ID] {
+			continue
+		}
+		if m, ok := metaByID[n.ID]; ok {
+			n.Alias, n.Detour = m.alias, m.detour
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 func pruneRemovedNodeRefs(state *savedSession, oldOwned map[string]bool, kept []spec.Node) {
@@ -168,12 +200,45 @@ func pruneRemovedNodeRefs(state *savedSession, oldOwned map[string]bool, kept []
 	if len(removed) == 0 {
 		return
 	}
-	for i := range state.Config.Groups {
-		g := &state.Config.Groups[i]
+	pruneRemovedGroupMembers(&state.Config, removed)
+	healDanglingNodeRefs(state, removed)
+}
+
+func pruneRemovedGroupMembers(cfg *spec.RunSpec, removed map[string]bool) {
+	for i := range cfg.Groups {
+		g := &cfg.Groups[i]
 		filtered := slices.DeleteFunc(slices.Clone(g.Members), func(m string) bool { return removed[m] })
 		if len(filtered) == 0 {
 			filtered = []string{"__direct"}
 		}
 		g.Members = filtered
 	}
+}
+
+func healDanglingNodeRefs(state *savedSession, removed map[string]bool) []string {
+	var warnings []string
+	for i := range state.Config.Nodes {
+		if removed[state.Config.Nodes[i].Detour] {
+			state.Config.Nodes[i].Detour = ""
+			warnings = append(warnings, "部分节点的前置中转已下线或被过滤，已自动清空失效前置引用")
+		}
+	}
+	for i := range state.Config.Rules {
+		if removed[state.Config.Rules[i].TargetID] {
+			state.Config.Rules[i].TargetID = "proxy"
+			warnings = append(warnings, "部分路由规则指向的旧订阅节点已下线，已自动回退为默认代理")
+		}
+	}
+	for i := range state.Config.Inbound.ExtraInbounds {
+		if removed[state.Config.Inbound.ExtraInbounds[i].Target] {
+			state.Config.Inbound.ExtraInbounds[i].Target = "direct"
+			warnings = append(warnings, "部分额外入站绑定的旧订阅节点已下线，已自动回退为直连")
+		}
+	}
+	for i := range state.Settings.Scenes {
+		if removed[state.Settings.Scenes[i].PrimaryOutbound] {
+			state.Settings.Scenes[i].PrimaryOutbound = ""
+		}
+	}
+	return warnings
 }

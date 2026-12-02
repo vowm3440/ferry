@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 )
 
-const MaxBodySize = 1 << 20
+const MaxBodySize = 4 << 20
 
 type State struct {
 	Status       string `json:"status"`
@@ -23,15 +23,22 @@ type State struct {
 	Error        string `json:"error,omitempty"`
 }
 
+type AppUsage struct {
+	Name       string `json:"name"`
+	TotalBytes int64  `json:"totalBytes"`
+	Conns      int    `json:"conns"`
+}
+
 type Traffic struct {
-	Up          int64   `json:"up"`
-	Down        int64   `json:"down"`
-	ActiveConns int64   `json:"activeConns"`
-	TotalUp     int64   `json:"totalUp"`
-	TotalDown   int64   `json:"totalDown"`
-	MemoryBytes int64   `json:"memoryBytes"`
-	UpHistory   []int64 `json:"upHistory"`
-	DownHistory []int64 `json:"downHistory"`
+	Up          int64      `json:"up"`
+	Down        int64      `json:"down"`
+	ActiveConns int64      `json:"activeConns"`
+	TotalUp     int64      `json:"totalUp"`
+	TotalDown   int64      `json:"totalDown"`
+	MemoryBytes int64      `json:"memoryBytes"`
+	UpHistory   []int64    `json:"upHistory"`
+	DownHistory []int64    `json:"downHistory"`
+	TopApps     []AppUsage `json:"topApps,omitempty"`
 }
 
 type Credentials struct {

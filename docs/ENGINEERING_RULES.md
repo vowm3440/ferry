@@ -47,6 +47,16 @@
 
 ---
 
+## 铁律五：跨页运行态契约、代理通道零 SSRF 与 `sing-box` 零废弃门禁（`v0.5.1` 增补）
+
+- **背景教训**：`v0.5.0` 虽然 215 项前端纯函数单测全绿，但仍出现概览页 Top 5 卡片依赖仅在连接页挂载的 `conns.list` 导致实机恒空、本地代理拉取通道绕过 `Dialer.Control` 引发 SSRF、`Subs.SetFilter` 原地物理删节点与前缀叠加、以及写入 `sing-box 1.14` 已废弃的 `independent_cache` / `StoreRDRC` 字段等问题。
+- **强制规范**：
+  1. **跨页面运行态契约**：概览页等常驻组件禁止依赖仅在其它互斥页面挂载时才激活的 Store；跨页统计（如 Top 5 活跃应用）统一由后端 `Traffic` 快照直接供给，并在无头 Chromium 冒烟测试中验证“不访问连接页也能直接渲染非空排行”。
+  2. **本地代理转发与无损派生视图**：凡内部组件经本地 `MixedPort` 拉取外部 URL（自定义规则集、公网订阅），必须在 `direct` 模式下禁用本地代理通道，并在首跳与每次重定向前校验主机 DNS 不解析至环回/私网/链路本地/CGNAT 地址；凡用户可随时编辑的过滤与重命名规则（`SubFilter`），必须保留不可变的原始节点快照（Immutable Source + Derived View）。
+  3. **`sing-box` 零废弃警告门禁**：[deprecated_gate_test.go](file:///d:/do/singbox-gui/internal/core/compile/deprecated_gate_test.go) 在 `box.New` 挂载自定义 `deprecated.Manager` 收集器，凡触发上游废弃警告单测即红灯失败；任何配置项变更均不得引入新的上游废弃字段。
+
+---
+
 ## 基础仓库不变量（CI 强制门禁）
 
 - **进程与依赖隔离**：`cmd/ferry`、`internal/app`、`internal/spec`、`internal/ipc` 严禁引入任何 `github.com/sagernet/sing-box` 依赖；纯 Go 构建 `CGO_ENABLED=0`。

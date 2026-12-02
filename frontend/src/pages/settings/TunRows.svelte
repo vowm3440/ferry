@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CAP_SERVICE, CAP_TUN, CAP_TUN_SELFHEAL, messageOfError, type SettingsValue, type VirtualAdapter } from '../../lib/api';
+  import { CAP_SERVICE, CAP_TUN, CAP_TUN_SELFHEAL, messageOfError, type LanInterface, type SettingsValue, type VirtualAdapter } from '../../lib/api';
   import ConfirmDialog from '../../lib/components/ConfirmDialog.svelte';
   import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
@@ -18,9 +18,10 @@
     value: SettingsValue;
     disabled?: boolean;
     onChange?: (next: SettingsValue) => void;
+    onCommit?: (next: SettingsValue) => Promise<boolean>;
   }
 
-  let { value, disabled = false, onChange }: Props = $props();
+  let { value, disabled = false, onChange, onCommit }: Props = $props();
 
   let cidrDialogOpen = $state(false);
   let cidrInput = $state('');
@@ -28,6 +29,8 @@
   let scanningAdapters = $state(false);
   let detectedAdapters = $state.raw<VirtualAdapter[]>([]);
   let scanAttempted = $state(false);
+  let loadingNics = $state(false);
+  let physicalNics = $state.raw<LanInterface[]>([]);
   let confirmUninstall = $state(false);
   let confirmClearCidrs = $state(false);
   const mtuError = $derived(isValidMtu(value.tun.mtu) ? '' : tr('MTU 须为 1280 到 65535 之间的整数', 'MTU must be an integer between 1280 and 65535'));
@@ -102,6 +105,22 @@
       cidrError = messageOfError(cause);
     } finally {
       scanningAdapters = false;
+    }
+  }
+
+  async function refreshPhysicalNics(): Promise<void> {
+    const backend = connection.backend;
+    if (backend === null || loadingNics) return;
+    loadingNics = true;
+    try {
+      physicalNics = await backend.physicalInterfaces();
+      if (physicalNics.length === 0) {
+        toasts.info(tr('未检测到活跃的物理网卡', 'No active physical interfaces found'));
+      }
+    } catch (cause: unknown) {
+      toasts.error(messageOfError(cause));
+    } finally {
+      loadingNics = false;
     }
   }
 
@@ -202,6 +221,47 @@
       onchange={(next: boolean) => updateTun({ strictRoute: next })}
     />
   </SettingRow>
+  <SettingRow
+    title={tr('TUN DNS 模式', 'TUN DNS Mode')}
+    desc={tr('hijack（默认）由内核劫持 53 端口；与企业 VPN 共存时可尝试 native 或 disabled', 'hijack (default) intercepts port 53; try native or disabled when coexisting with corporate VPNs')}
+  >
+    <select
+      class="select"
+      aria-label={tr('TUN DNS 模式', 'TUN DNS Mode')}
+      value={value.tun.dnsMode || 'hijack'}
+      disabled={!canTun || disabled}
+      onchange={(event) => updateTun({ dnsMode: event.currentTarget.value === 'hijack' ? '' : event.currentTarget.value })}
+    >
+      <option value="hijack">{tr('hijack（默认 · 强制接管）', 'hijack (Default)')}</option>
+      <option value="native">{tr('native（系统原生 DNS）', 'native (OS Native)')}</option>
+      <option value="disabled">{tr('disabled（不劫持 DNS）', 'disabled (No Hijack)')}</option>
+    </select>
+  </SettingRow>
+  <SettingRow
+    title={tr('物理出口网卡绑定', 'Default Outbound Interface')}
+    desc={tr('留空则自动探测。运行企业 VPN（AnyConnect / EasyConnect / WireGuard）导致路由环路时，可显式锁定物理 WLAN / 以太网卡', 'Leave blank for auto-detect. Bind your physical WLAN/Ethernet NIC to avoid routing loops with corporate VPNs')}
+  >
+    <div class="svc-actions">
+      <select
+        class="select"
+        aria-label={tr('物理出口网卡绑定', 'Default Outbound Interface')}
+        value={value.defaultInterface ?? ''}
+        disabled={!canTun || disabled}
+        onchange={(event) => onChange?.({ ...value, defaultInterface: event.currentTarget.value })}
+      >
+        <option value="">{tr('自动探测（推荐）', 'Auto-detect (Recommended)')}</option>
+        {#if (value.defaultInterface ?? '') !== '' && !physicalNics.some((n) => n.name === value.defaultInterface)}
+          <option value={value.defaultInterface}>{value.defaultInterface}</option>
+        {/if}
+        {#each physicalNics as nic (nic.name)}
+          <option value={nic.name}>{nic.name}{nic.ip ? ` (${nic.ip})` : ''}</option>
+        {/each}
+      </select>
+      <button type="button" class="btn sm" disabled={!canTun || disabled || loadingNics} onclick={() => void refreshPhysicalNics()}>
+        <Icon name="refresh" size={14} />{loadingNics ? tr('检测中…', 'Scanning…') : tr('刷新网卡', 'Refresh NICs')}
+      </button>
+    </div>
+  </SettingRow>
   <SettingRow title={tr('排除网段', 'Excluded CIDRs')} desc={tr('局域网、Docker / WSL 虚拟网卡或自定义网段不进入 TUN', 'LAN, Docker/WSL adapters, and custom CIDRs bypassing TUN')}>
     <div class="svc-actions">
       <span class="chip num">{tr(`${value.tun.excludes.length} 条`, `${value.tun.excludes.length} CIDRs`)}</span>
@@ -292,7 +352,16 @@
       {/if}
     </div>
     {#snippet footer()}
-      <button type="button" class="btn primary" onclick={() => (cidrDialogOpen = false)}>{tr('完成', 'Done')}</button>
+      <button
+        type="button"
+        class="btn primary"
+        {disabled}
+        onclick={async () => {
+          if (onCommit === undefined || (await onCommit(value))) cidrDialogOpen = false;
+        }}
+      >
+        {disabled ? tr('保存中…', 'Saving…') : tr('保存并应用', 'Save & Apply')}
+      </button>
     {/snippet}
   </Dialog>
   <SettingRow title="MTU" error={mtuError}>

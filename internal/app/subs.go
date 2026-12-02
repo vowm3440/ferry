@@ -43,16 +43,32 @@ type Subscription struct {
 	Skipped       []convert.Skipped `json:"skipped,omitempty"`
 	Warnings      []string          `json:"warnings,omitempty"`
 	Filter        SubFilter         `json:"filter,omitempty"`
+	WebPageURL    string            `json:"webPageUrl,omitempty"`
+	SupportURL    string            `json:"supportUrl,omitempty"`
+	Announce      string            `json:"announce,omitempty"`
 }
 
 // subscription is the session record: the public value plus the nodes it owns.
 type subscription struct {
 	view     Subscription
 	nodeIDs  []string
+	rawNodes []spec.Node
 	groupIDs []string
 	url      string
 	customUA string
 	filter   SubFilter
+}
+
+func cloneSpecNodes(nodes []spec.Node) []spec.Node {
+	if len(nodes) == 0 {
+		return nil
+	}
+	out := make([]spec.Node, len(nodes))
+	for i, n := range nodes {
+		n.Outbound = slices.Clone(n.Outbound)
+		out[i] = n
+	}
+	return out
 }
 
 type Subs struct{ session *Session }
@@ -117,7 +133,10 @@ func (s *Subs) add(ctx context.Context, name string, parsed convert.Result, sour
 	view.LastUpdatedAt, view.Status = time.Now().UnixMilli(), "ok"
 	next := s.session.snapshot()
 	next.Config = config
-	next.Subs = append(next.Subs, savedSubscription{View: view, NodeIDs: nodeIDs(fresh), GroupIDs: groupIDs, URL: source, CustomUA: customUA, Filter: view.Filter})
+	next.Subs = append(next.Subs, savedSubscription{
+		View: view, NodeIDs: nodeIDs(fresh), RawNodes: cloneSpecNodes(fresh),
+		GroupIDs: groupIDs, URL: source, CustomUA: customUA, Filter: view.Filter,
+	})
 	syncDynamicGroups(&next)
 	next.Selected = filterValidSelections(next.Config, next.Selected)
 	if err := s.session.reconfigure(ctx, next); err != nil {
@@ -169,7 +188,7 @@ func validateImportedConfig(config spec.RunSpec) error {
 		return errors.New("无法生成内核配置")
 	}
 	if len(data) > spec.MaxBytes {
-		return errors.New("导入后的总配置超过 1 MiB 限制，请减少节点数量")
+		return errors.New("导入后的总配置超过 4 MiB 限制，请减少节点数量")
 	}
 	return nil
 }

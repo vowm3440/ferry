@@ -37,3 +37,64 @@ export function virtualRange(
     bottomPx: Math.max(0, (total - end) * rowHeight),
   };
 }
+
+/**
+ * 变高虚拟列表窗口计算（用于可能换行的多行日志等列表），基于前缀和二分定位区间。
+ */
+export function variableVirtualRange(
+  heights: readonly number[],
+  scrollTop: number,
+  viewportHeight: number,
+  overscan = 16,
+  threshold = 120,
+): VirtualRange {
+  const total = heights.length;
+  if (total <= 0) return { start: 0, end: 0, topPx: 0, bottomPx: 0 };
+  if (total <= threshold || viewportHeight <= 0) {
+    return { start: 0, end: total, topPx: 0, bottomPx: 0 };
+  }
+  const offsets = new Float64Array(total + 1);
+  for (let i = 0; i < total; i += 1) {
+    offsets[i + 1] = offsets[i] + Math.max(1, heights[i] ?? 1);
+  }
+  const totalPx = offsets[total];
+  const safeTop = Math.max(0, scrollTop);
+  const bottomEdge = safeTop + viewportHeight;
+
+  let lo = 0;
+  let hi = total;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid + 1] <= safeTop) lo = mid + 1;
+    else hi = mid;
+  }
+  const first = lo;
+
+  lo = first;
+  hi = total;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid] < bottomEdge) lo = mid + 1;
+    else hi = mid;
+  }
+  const last = lo;
+
+  const start = Math.max(0, first - overscan);
+  const end = Math.min(total, last + overscan);
+  return {
+    start,
+    end,
+    topPx: offsets[start],
+    bottomPx: Math.max(0, totalPx - offsets[end]),
+  };
+}
+
+/** 根据消息内容与当前列宽估算等宽多行日志条目的渲染高度。 */
+export function estimateLogRowHeight(message: string, charsPerLine: number, lineHeight = 22): number {
+  const width = Math.max(24, Math.floor(charsPerLine));
+  let lines = 0;
+  for (const part of message.split('\n')) {
+    lines += Math.max(1, Math.ceil(part.length / width));
+  }
+  return Math.max(1, lines) * lineHeight;
+}

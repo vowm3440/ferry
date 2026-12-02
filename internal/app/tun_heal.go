@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"ferry/internal/netmon"
+	"ferry/internal/spec"
 )
 
 const (
@@ -99,7 +100,7 @@ func (s *Session) restartTunCoreLocked(ctx context.Context) error {
 	if err := s.startConfig(ctx, s.config); err != nil {
 		return err
 	}
-	return s.restoreSelections(ctx, s.selected)
+	return s.restoreSelections(ctx, s.config, s.selected)
 }
 
 func (h *tunHealer) allowAttempt(now time.Time) bool {
@@ -132,8 +133,7 @@ func (s *Session) isCoreResponsive(ctx context.Context) bool {
 	if st.Status != "running" {
 		return !desired
 	}
-	_, err = remote.Snapshot(probeCtx)
-	return err == nil
+	return true
 }
 
 func (s *Session) TunHealCount() int {
@@ -178,4 +178,28 @@ func (s *System) DetectVirtualAdapters(context.Context) ([]netmon.VirtualAdapter
 // TunExcludePresets returns built-in categorized TUN route exclude presets.
 func (s *System) TunExcludePresets(context.Context) ([]netmon.ExcludePreset, error) {
 	return netmon.ExcludePresets(), nil
+}
+
+// PhysicalInterfaces returns active non-virtual physical network interfaces
+// (excluding FerryTun and detected VPN/VM virtual adapters) for explicit binding.
+func (s *System) PhysicalInterfaces(context.Context) ([]netmon.LANInterface, error) {
+	raw, err := netmon.ListPhysicalLANInterfaces()
+	if err != nil {
+		return []netmon.LANInterface{}, err
+	}
+	out := make([]netmon.LANInterface, 0, len(raw))
+	seen := map[string]bool{}
+	for _, it := range raw {
+		if it.Name == "" || seen[it.Name] {
+			continue
+		}
+		seen[it.Name] = true
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+// DefaultFakeIPFilter returns curated domains that bypass FakeIP under Windows Dnscache.
+func (s *System) DefaultFakeIPFilter(context.Context) []string {
+	return spec.DefaultFakeIPFilter()
 }

@@ -105,7 +105,8 @@ async function connsSection(page, fake, tick) {
   check('I2 启动后列出全部连接', await page.waitFor(`${ROWS} === 4`), String(await page.eval(ROWS)));
   const first = await page.text('main');
   check('I2 显示应用、目标、规则与出站', ['4 个活动连接', 'chrome.exe', 'www.example.invalid:443', '默认规则', '节点甲', '开发工具', '192.168.1.20:445', '直连', '拦截', '未知应用'].every((item) => first.includes(item)), first.slice(0, 300));
-  check('I2 第一次快照没有速率，显示「—」而不是 0', (await page.eval(`[...document.querySelectorAll('table[aria-label="活动连接"] td.r')].every((cell) => cell.innerText.trim() === '—')`)) === true);
+  check('I2 第一次快照没有速率，显示「—」而不是 0', (await page.eval(`[...document.querySelectorAll('table[aria-label="活动连接"] td.r:not(.total)')].every((cell) => cell.innerText.trim() === '—')`)) === true);
+  check('I2 显示可排序的总流量列', (await page.eval(`document.querySelector('button[aria-label="总流量"]') !== null && document.querySelectorAll('table[aria-label="活动连接"] td.total').length === 4`)) === true);
   check('I2 完整路径放在 title 里', (await page.eval(`document.querySelector('table[aria-label="活动连接"] .app')?.getAttribute('title') ?? ''`)).includes('\\'));
   check('I2 超过一小时的时长带小时', first.includes('1:02:'), first.slice(0, 300));
 
@@ -146,7 +147,7 @@ async function connsSection(page, fake, tick) {
 
   await page.clickText('继续', '.page-head button');
   check('I3 继续走 Connections.Pause(false)', JSON.stringify(lastCall('Connections.Pause')?.args) === '[false]');
-  check('I3 继续后速率重新取样', await page.waitFor(`[...document.querySelectorAll('table[aria-label="活动连接"] td.r')].every((cell) => cell.innerText.trim() === '—')`));
+  check('I3 继续后速率重新取样', await page.waitFor(`[...document.querySelectorAll('table[aria-label="活动连接"] td.r:not(.total)')].every((cell) => cell.innerText.trim() === '—')`));
 
   await page.clickText('关闭全部', '.page-head button');
   check('I3 关闭全部先确认', (await page.waitFor(`${DIALOG}.includes('3 个活动连接')`)) && countCalls('Connections.CloseAll') === 0, await page.eval(DIALOG));

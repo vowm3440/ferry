@@ -5,18 +5,21 @@ import "ferry/internal/spec"
 type TunSettings struct {
 	Stack       string   `json:"stack"`
 	StrictRoute bool     `json:"strictRoute"`
+	DNSMode     string   `json:"dnsMode,omitempty"`
 	Excludes    []string `json:"excludes"`
 	MTU         uint32   `json:"mtu"`
 	FakeIP      bool     `json:"fakeIp"`
 }
 
 type DNSSettings struct {
-	Remote   string           `json:"remote"`
-	Direct   string           `json:"direct"`
-	Strategy string           `json:"strategy"`
-	Servers  []spec.DNSServer `json:"servers,omitempty"`
-	Rules    []spec.DNSRule   `json:"rules,omitempty"`
-	Hosts    []spec.HostEntry `json:"hosts,omitempty"`
+	Remote       string           `json:"remote"`
+	Direct       string           `json:"direct"`
+	Strategy     string           `json:"strategy"`
+	Servers      []spec.DNSServer `json:"servers,omitempty"`
+	Rules        []spec.DNSRule   `json:"rules,omitempty"`
+	Hosts        []spec.HostEntry `json:"hosts,omitempty"`
+	FakeIPFilter []string         `json:"fakeIpFilter,omitempty"`
+	AutoDHCPDNS  bool             `json:"autoDhcpDns,omitempty"`
 }
 
 type NetworkScene struct {
@@ -45,6 +48,10 @@ type SettingsValue struct {
 	SysProxyOnStart         bool               `json:"sysProxyOnStart"`
 	Tun                     TunSettings        `json:"tun"`
 	DNS                     DNSSettings        `json:"dns"`
+	BlockQUIC               bool                  `json:"blockQuic,omitempty"`
+	BlockWebRTC             bool                  `json:"blockWebRtc,omitempty"`
+	DefaultInterface        string                `json:"defaultInterface,omitempty"`
+	XrayBridge              spec.XrayBridgeConfig `json:"xrayBridge,omitempty"`
 	AutoSceneEnabled        bool               `json:"autoSceneEnabled,omitempty"`
 	Scenes                  []NetworkScene     `json:"scenes,omitempty"`
 	RuleSetAutoUpdate       bool               `json:"ruleSetAutoUpdate"`

@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { virtualRange } from '../src/lib/virtual.ts';
+import { estimateLogRowHeight, variableVirtualRange, virtualRange } from '../src/lib/virtual.ts';
 import { buildGroupViews, regionCode } from '../src/lib/nodes-view.ts';
 import { actionLabel } from '../src/lib/rules-view.ts';
-import { parseSettings, parseSubscription } from '../src/lib/api/parse.ts';
+import { parseCoreState, parseGroup, parseNode, parsePruneResult, parseSettings, parseSubscription, parseTraffic } from '../src/lib/api/parse.ts';
+import { parseDHCPIntranetInfo, parseExitInfo, parseLanInterfaces, parseLeakReport, parseUWPApps, parseXrayBinaryInfo } from '../src/lib/api/parse-inspect.ts';
+import { parseLazyPresetOptions, parsePackImportResult, parsePackPreview } from '../src/lib/api/parse-rules.ts';
 import { sortConnections } from '../src/lib/conns-view.ts';
 import { isValidMtu, sameSettings } from '../src/lib/settings-view.ts';
 import { createDefaultSettings } from '../src/lib/api/defaults.ts';
@@ -144,4 +146,139 @@ test('Part 3-4 workshop helpers: fallback & dynamic regex groups, direct_fragmen
     filter: { excludeRegex: '剩余流量', renamePrefix: '[主力] ' },
   });
   assert.deepEqual(parsedSub.filter, { excludeRegex: '剩余流量', renamePrefix: '[主力] ' });
+});
+
+test('v0.5.1 runtime parsers preserve restartCount, region, latencySource, topApps, and pack/exit payloads', () => {
+  const st = parseCoreState({ status: 'running', mode: 'rule', restartCount: 2 });
+  assert.equal(st.restartCount, 2);
+
+  const node = parseNode({ id: 'n1', tag: 'HK', region: 'HK', latencyMs: -1, latencyStatus: 'timeout', latencySource: 'tcp' });
+  assert.equal(node.region, 'HK');
+  assert.equal(node.latencySource, 'tcp');
+
+  const tr = parseTraffic({
+    up: 10,
+    down: 20,
+    topApps: [{ name: 'chrome.exe', totalBytes: 4096, conns: 3 }],
+  });
+  assert.deepEqual(tr.topApps, [{ name: 'chrome.exe', totalBytes: 4096, conns: 3 }]);
+
+  assert.deepEqual(parsePruneResult({ removed: 3, skipped: 1 }), { removed: 3, skipped: 1 });
+  assert.equal(parseExitInfo({ nodeId: 'n1', ip: '1.1.1.1', asn: 'AS13335', latencyMs: 50 }).asn, 'AS13335');
+  assert.equal(parsePackPreview({ name: 'Dev', preRuleCount: 2, warnings: ['w1'] }).preRuleCount, 2);
+  assert.equal(parsePackImportResult({ addedRules: 4, addedHosts: 2 }).addedHosts, 2);
+});
+
+test('v0.6.0 variableVirtualRange, stickyFallback, and airport subscription metadata parsers', () => {
+  assert.equal(estimateLogRowHeight('short', 60, 22), 22);
+  assert.equal(estimateLogRowHeight('line1\nline2', 60, 22), 44);
+  assert.equal(estimateLogRowHeight('a'.repeat(125), 60, 22), 66);
+
+  const heights = Array.from({ length: 200 }, (_, i) => (i % 5 === 0 ? 66 : 22));
+  const r = variableVirtualRange(heights, 1500, 400, 10, 120);
+  assert.ok(r.start > 0 && r.end < 200);
+  assert.ok(r.topPx > 0 && r.bottomPx > 0);
+
+  const grp = parseGroup({ id: 'g1', name: 'AI', type: 'fallback', members: ['n1', 'n2'], stickyFallback: true });
+  assert.equal(grp.stickyFallback, true);
+
+  const sub = parseSubscription({
+    id: 's1',
+    name: 'Airport',
+    webPageUrl: 'https://portal.example.com',
+    supportUrl: 'javascript:alert(1)',
+    announce: '今晚维护',
+  });
+  assert.equal(sub.webPageUrl, 'https://portal.example.com');
+  assert.equal(sub.supportUrl, undefined);
+  assert.equal(sub.announce, '今晚维护');
+});
+
+test('v0.7.0 parsers preserve privacy shield, DNS/TUN options, LeakReport, UWPApp, LanInterface, and LazyPresetOptions', () => {
+  const settings = parseSettings({
+    mixedPort: 7890,
+    blockQuic: true,
+    blockWebRtc: true,
+    defaultInterface: 'WLAN',
+    tun: { stack: 'mixed', strictRoute: true, excludes: [], mtu: 1500, fakeIp: true, dnsMode: 'native' },
+    dns: {
+      remote: 'https://1.1.1.1/dns-query',
+      direct: 'https://223.5.5.5/dns-query',
+      strategy: 'prefer_ipv4',
+      fakeIpFilter: ['*.lan', 'time.windows.com'],
+    },
+  });
+  assert.equal(settings.blockQuic, true);
+  assert.equal(settings.blockWebRtc, true);
+  assert.equal(settings.defaultInterface, 'WLAN');
+  assert.equal(settings.tun.dnsMode, 'native');
+  assert.deepEqual(settings.dns.fakeIpFilter, ['*.lan', 'time.windows.com']);
+
+  const leak = parseLeakReport({
+    checkedAt: 1700000000000,
+    coreRunning: true,
+    mode: 'rule',
+    directIpv4: { ok: true, ip: '203.0.113.1', country: 'CN', latencyMs: 20 },
+    proxyIpv4: { ok: true, ip: '198.51.100.2', country: 'US', latencyMs: 80 },
+    directIpv6: { ok: false, error: 'disabled' },
+    proxyIpv6: { ok: false, error: 'disabled' },
+    overall: 'safe',
+    findings: [{ level: 'ok', title: 'IPv4 OK', detail: 'Isolated' }],
+  });
+  assert.equal(leak.overall, 'safe');
+  assert.equal(leak.proxyIpv4.country, 'US');
+  assert.equal(leak.findings.length, 1);
+
+  const uwp = parseUWPApps([
+    { sid: 'S-1-15-2-1', name: 'Microsoft.WindowsStore', displayName: 'Store', exempt: true, common: true },
+    { sid: '', name: 'Invalid' },
+  ]);
+  assert.equal(uwp.length, 1);
+  assert.equal(uwp[0].exempt, true);
+  assert.equal(uwp[0].common, true);
+
+  const nics = parseLanInterfaces([
+    { name: 'WLAN', ip: '192.168.1.5', primary: true },
+    { name: '', ip: '0.0.0.0' },
+  ]);
+  assert.deepEqual(nics, [{ name: 'WLAN', ip: '192.168.1.5', primary: true }]);
+
+  const preset = parseLazyPresetOptions({
+    replaceExisting: true,
+    enableAds: true,
+    enableAi: true,
+    createAiGroup: true,
+    enableAppleSteam: true,
+    enableCnSplit: true,
+    enableSplitDns: true,
+    enableFakeIpFilter: true,
+    intranetDns: '',
+    intranetDomains: ['*.corp'],
+  });
+  assert.equal(preset.createAiGroup, true);
+  assert.equal(preset.enableFakeIpFilter, true);
+});
+
+test('v0.8.0 parsers preserve xrayBridge, autoDhcpDns, needsBridge, XrayBinaryInfo, and DHCPIntranetInfo', () => {
+  const hash = 'a'.repeat(64);
+  const settings = parseSettings({
+    mixedPort: 7890,
+    dns: { remote: 'https://1.1.1.1/dns-query', direct: 'https://223.5.5.5/dns-query', strategy: 'prefer_ipv4', autoDhcpDns: true },
+    xrayBridge: { enabled: true, binaryPath: 'C:\\Tools\\xray.exe', sha256: hash },
+  });
+  assert.equal(settings.dns.autoDhcpDns, true);
+  assert.deepEqual(settings.xrayBridge, { enabled: true, binaryPath: 'C:\\Tools\\xray.exe', sha256: hash });
+
+  const node = parseNode({ id: 'nx', tag: 'XHTTP', type: 'vless', needsBridge: 'xray' });
+  assert.equal(node.needsBridge, 'xray');
+
+  const bin = parseXrayBinaryInfo({ exists: true, path: 'C:\\Tools\\xray.exe', size: 12345, sha256: hash });
+  assert.equal(bin.exists, true);
+  assert.equal(bin.sha256, hash);
+
+  const dhcp = parseDHCPIntranetInfo([
+    { interface: 'WLAN', serverIp: '10.0.0.53', suffixes: ['corp.internal'] },
+    { interface: 'Bad', serverIp: '', suffixes: ['x'] },
+  ]);
+  assert.deepEqual(dhcp, [{ interface: 'WLAN', serverIp: '10.0.0.53', suffixes: ['corp.internal'] }]);
 });

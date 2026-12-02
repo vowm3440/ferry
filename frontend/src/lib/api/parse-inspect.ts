@@ -8,16 +8,24 @@ import {
   LATENCY_IDLE,
   type BackupInfo,
   type Connection,
+  type DHCPIntranetInfo,
   type ExcludePreset,
+  type ExitInfo,
+  type LanInterface,
   type LanShare,
   type LatencyMap,
   type LatencyUpdate,
+  type LeakEndpointResult,
+  type LeakFinding,
+  type LeakReport,
   type LogEntry,
   type NetworkFingerprint,
   type SceneStatus,
   type SubsProgress,
   type SysProxyStatus,
+  type UWPApp,
   type VirtualAdapter,
+  type XrayBinaryInfo,
 } from './types-inspect';
 
 function parseConnection(value: unknown): Connection {
@@ -71,9 +79,34 @@ export function parseLogEntries(value: unknown): LogEntry[] {
 }
 
 function parseLatencyUpdate(value: Record<string, unknown>): LatencyUpdate {
+  const source = readString(value, 'source');
   return {
     latencyMs: readNumber(value, 'latencyMs', -1),
     status: readString(value, 'status', LATENCY_IDLE),
+    ...(source === '' ? {} : { source }),
+  };
+}
+
+export function parseExitInfo(value: unknown): ExitInfo {
+  const source = asRecord(value);
+  const country = readString(source, 'country');
+  const countryCode = readString(source, 'countryCode');
+  const region = readString(source, 'region');
+  const city = readString(source, 'city');
+  const asn = readString(source, 'asn');
+  const org = readString(source, 'org');
+  const src = readString(source, 'source');
+  return {
+    nodeId: readString(source, 'nodeId'),
+    ip: readString(source, 'ip'),
+    ...(country === '' ? {} : { country }),
+    ...(countryCode === '' ? {} : { countryCode }),
+    ...(region === '' ? {} : { region }),
+    ...(city === '' ? {} : { city }),
+    ...(asn === '' ? {} : { asn }),
+    ...(org === '' ? {} : { org }),
+    latencyMs: readNumber(source, 'latencyMs'),
+    ...(src === '' ? {} : { source: src }),
   };
 }
 
@@ -173,4 +206,90 @@ export function parseSceneStatus(value: unknown): SceneStatus {
     ...(activeSceneName === '' ? {} : { activeSceneName }),
     network: parseNetworkFingerprint(readArray(source, 'network').length === 0 ? source.network : {}),
   };
+}
+
+function parseLeakEndpoint(value: unknown): LeakEndpointResult {
+  const source = asRecord(value);
+  const ip = readString(source, 'ip');
+  const country = readString(source, 'country');
+  const org = readString(source, 'org');
+  const latencyMs = readNumber(source, 'latencyMs', 0);
+  const error = readString(source, 'error');
+  return {
+    ok: readBool(source, 'ok'),
+    ...(ip === '' ? {} : { ip }),
+    ...(country === '' ? {} : { country }),
+    ...(org === '' ? {} : { org }),
+    ...(latencyMs > 0 ? { latencyMs } : {}),
+    ...(error === '' ? {} : { error }),
+  };
+}
+
+function parseLeakFinding(value: Record<string, unknown>): LeakFinding {
+  return {
+    level: readString(value, 'level', 'ok'),
+    title: readString(value, 'title'),
+    detail: readString(value, 'detail'),
+  };
+}
+
+export function parseLeakReport(value: unknown): LeakReport {
+  const source = asRecord(value);
+  const findings = readArray(source, 'findings').filter(isRecord).map(parseLeakFinding);
+  return {
+    checkedAt: readNumber(source, 'checkedAt'),
+    coreRunning: readBool(source, 'coreRunning'),
+    mode: readString(source, 'mode', 'rule'),
+    directIpv4: parseLeakEndpoint(source.directIpv4),
+    proxyIpv4: parseLeakEndpoint(source.proxyIpv4),
+    directIpv6: parseLeakEndpoint(source.directIpv6),
+    proxyIpv6: parseLeakEndpoint(source.proxyIpv6),
+    overall: readString(source, 'overall', 'warn'),
+    findings,
+  };
+}
+
+export function parseUWPApps(value: unknown): UWPApp[] {
+  return (Array.isArray(value) ? value : [])
+    .filter(isRecord)
+    .map((item) => ({
+      sid: readString(item, 'sid'),
+      name: readString(item, 'name'),
+      displayName: readString(item, 'displayName'),
+      exempt: readBool(item, 'exempt'),
+      ...(readBool(item, 'common') ? { common: true } : {}),
+    }))
+    .filter((item) => item.sid !== '');
+}
+
+export function parseLanInterfaces(value: unknown): LanInterface[] {
+  return (Array.isArray(value) ? value : [])
+    .filter(isRecord)
+    .map((item) => ({
+      name: readString(item, 'name'),
+      ip: readString(item, 'ip'),
+      primary: readBool(item, 'primary'),
+    }))
+    .filter((item) => item.name !== '');
+}
+
+export function parseXrayBinaryInfo(value: unknown): XrayBinaryInfo {
+  const source = asRecord(value);
+  return {
+    exists: readBool(source, 'exists'),
+    path: readString(source, 'path'),
+    size: readNumber(source, 'size'),
+    sha256: readString(source, 'sha256'),
+  };
+}
+
+export function parseDHCPIntranetInfo(value: unknown): DHCPIntranetInfo[] {
+  return (Array.isArray(value) ? value : [])
+    .filter(isRecord)
+    .map((item) => ({
+      interface: readString(item, 'interface'),
+      serverIp: readString(item, 'serverIp'),
+      suffixes: readStringArray(item, 'suffixes'),
+    }))
+    .filter((item) => item.serverIp !== '' && item.suffixes.length > 0);
 }

@@ -136,7 +136,7 @@ func TestSkipsWithReasonsAndNoSecrets(t *testing.T) {
 		"vless://" + testUUID + "@a.example.com:443?security=reality&pbk=KEYKEY":                                   "支持的范围",
 		"vless://" + testUUID + "@a.example.com:443?security=tls&fp=unsupported":                                   "支持的范围",
 		"vless://" + testUUID + "@a.example.com:443?type=unsupported":                                              "传输方式",
-		"vless://" + testUUID + "@a.example.com:443?encryption=aes-128-gcm":                                        "加密",
+		"vless://" + testUUID + "@a.example.com:443?security=xtls":                                                 "传输安全",
 		"vless://not-a-uuid@a.example.com:443":                                                                     "支持的范围",
 		"vless://" + testUUID + "@a.example.com":                                                                   "端口",
 		"vless://" + testUUID + "@a.example.com:443?headerType=http":                                               "headerType",

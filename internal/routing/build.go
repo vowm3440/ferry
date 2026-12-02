@@ -31,6 +31,7 @@ func Build(s spec.RunSpec, r spec.Rule) (map[string]any, error) {
 	case "direct_fragment":
 		result["outbound"] = "__direct"
 		result["tls_fragment"] = true
+		result["tls_record_fragment"] = true
 	case "proxy":
 		result["outbound"] = OutboundTag(s, r.TargetID)
 		if r.ID == spec.BuiltinDefaultRuleID {

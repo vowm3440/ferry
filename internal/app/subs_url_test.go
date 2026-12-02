@@ -78,10 +78,28 @@ func TestFailedURLUpdateKeepsPreviousNodes(t *testing.T) {
 func TestURLImportRejectsUnsafeOrOversizedInput(t *testing.T) {
 	session, _ := emptySession()
 	subs, ctx := session.Subs(), context.Background()
-	for _, raw := range []string{"file:///secret", "https://user:password@example.com", "ftp://example.com", "https://example.com/#secret"} {
+	for _, raw := range []string{"file:///secret", "https://user:password@example.com", "ftp://example.com", "https://example.com/#bad\nname"} {
 		if _, err := subs.AddFromURL(ctx, "", raw, false); err == nil {
 			t.Fatal("unsafe URL accepted")
 		}
+	}
+	// Fragment #name is allowed, stripped before request, and used as default subscription name.
+	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.RequestURI, "#") {
+			t.Errorf("fragment leaked into HTTP request URI: %q", r.RequestURI)
+		}
+		fmt.Fprint(w, "socks5://127.0.0.1:1099#frag-node")
+	}))
+	defer fragSrv.Close()
+	fragSub, err := subs.AddFromURL(ctx, "", fragSrv.URL+"/subscribe?token=abc#%E6%B5%8B%E8%AF%95%E6%9C%BA%E5%9C%BA", false)
+	if err != nil {
+		t.Fatalf("expected #fragment subscription URL to succeed, got: %v", err)
+	}
+	if fragSub.Name != "测试机场" {
+		t.Fatalf("expected decoded fragment as default sub name, got %q", fragSub.Name)
+	}
+	if err := subs.Remove(ctx, fragSub.ID); err != nil {
+		t.Fatalf("Remove fragSub: %v", err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, strings.Repeat("x", (1<<20)+1))

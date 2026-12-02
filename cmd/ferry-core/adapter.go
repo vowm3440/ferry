@@ -30,5 +30,13 @@ func (a *adapter) SelectNode(ctx context.Context, group, node string) error {
 }
 func (a *adapter) Snapshot(ctx context.Context) (ipc.Traffic, error) {
 	s, err := a.core.Snapshot(ctx)
-	return ipc.Traffic{Up: s.Up, Down: s.Down, ActiveConns: s.ActiveConns, TotalUp: s.TotalUp, TotalDown: s.TotalDown, MemoryBytes: s.MemoryBytes, UpHistory: s.UpHistory, DownHistory: s.DownHistory}, err
+	top := make([]ipc.AppUsage, len(s.TopApps))
+	for i, app := range s.TopApps {
+		top[i] = ipc.AppUsage{Name: app.Name, TotalBytes: app.TotalBytes, Conns: app.Conns}
+	}
+	return ipc.Traffic{
+		Up: s.Up, Down: s.Down, ActiveConns: s.ActiveConns, TotalUp: s.TotalUp,
+		TotalDown: s.TotalDown, MemoryBytes: s.MemoryBytes, UpHistory: s.UpHistory,
+		DownHistory: s.DownHistory, TopApps: top,
+	}, err
 }

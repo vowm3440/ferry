@@ -147,23 +147,35 @@
     void refocusSection();
   }
 
-  async function save(): Promise<void> {
-    const value = next;
-    if (value === null || settings.saving || uaError !== '') return;
+  async function commitDraft(candidateValue?: SettingsValue): Promise<boolean> {
+    const base = candidateValue ?? next;
+    if (base === null || settings.saving || uaError !== '' || !isValidMtu(base.tun.mtu)) return false;
+    const resolvedPort = port ?? base.mixedPort;
+    if (!Number.isInteger(resolvedPort) || resolvedPort < 1 || resolvedPort > 65535) return false;
+    if (settings.value !== null && sameSettings({ ...base, mixedPort: resolvedPort }, settings.value)) {
+      return true;
+    }
     saveError = '';
-    const candidate: SettingsValue = { ...value, theme: theme.choice, language: i18n.locale };
+    const candidate: SettingsValue = { ...base, mixedPort: resolvedPort, theme: theme.choice, language: i18n.locale };
     const payload = caps.has(CAP_AUTOMATION) ? candidate : withAutomationOff(candidate);
     const result = await settings.save(payload);
     if (!result.ok) {
       saveError = result.message;
-      return;
+      toasts.error(result.message);
+      return false;
     }
     if (settings.error !== '') {
       saveError = tr(`设置已提交，但重新读取失败：${settings.error}`, `Settings saved, but reload failed: ${settings.error}`);
-      return;
+      return false;
     }
     toasts.ok(tr('设置已保存', 'Settings saved'));
-    await refocusSection();
+    return true;
+  }
+
+  async function save(): Promise<void> {
+    if (await commitDraft()) {
+      await refocusSection();
+    }
   }
 </script>
 
@@ -221,16 +233,17 @@
             disabled={settings.saving}
             onChange={setDraft}
             onPortText={setPortText}
+            onCommit={commitDraft}
           />
         </SettingSection>
         <SettingSection id="set-dns" title={tr('DNS 与分流', 'DNS & Split Resolution')}>
-          <DnsRows {value} disabled={settings.saving} onChange={setDraft} />
+          <DnsRows {value} disabled={settings.saving} onChange={setDraft} onCommit={commitDraft} />
         </SettingSection>
         <SettingSection id="set-tun" title={tr('TUN 与系统服务', 'TUN & System Service')}>
-          <TunRows {value} disabled={settings.saving} onChange={setDraft} />
+          <TunRows {value} disabled={settings.saving} onChange={setDraft} onCommit={commitDraft} />
         </SettingSection>
         <SettingSection id="set-subs" title={tr('网络场景与订阅', 'Network Scenes & Subscriptions')}>
-          <ScenesRows {value} disabled={settings.saving} onChange={setDraft} />
+          <ScenesRows {value} disabled={settings.saving} onChange={setDraft} onCommit={commitDraft} />
           <SubsRows {value} {uaError} disabled={settings.saving} onChange={setDraft} />
         </SettingSection>
         <SettingSection id="set-backup" title={tr('备份、诊断与关于', 'Backup, Diagnostics & About')}>

@@ -32,6 +32,9 @@ func parseVersion(raw string) (semanticVersion, bool) {
 	return v, true
 }
 
+// NewerVersion reports whether next is a valid SemVer strictly newer than current.
+func NewerVersion(next, current string) bool { return newerVersion(next, current) }
+
 func newerVersion(next, current string) bool {
 	a, validA := parseVersion(next)
 	b, validB := parseVersion(current)

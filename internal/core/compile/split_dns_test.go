@@ -48,8 +48,8 @@ func TestCompileSplitDNSWithIntranetAndRuleSetsBeforeFakeIP(t *testing.T) {
 	if len(parsed) != 6 || parsed[0]["clash_mode"] != "direct" || parsed[1]["clash_mode"] != "global" || parsed[2]["clash_mode"] != "global" || parsed[3]["server"] != "__dns_custom_corp-dns" || parsed[4]["server"] != "__dns_direct" || parsed[5]["server"] != "__dns_fakeip" {
 		t.Fatalf("unexpected DNS rule order (global & intranet/CN must precede catch-all fakeip): %v", parsed)
 	}
-	if !options.DNS.IndependentCache {
-		t.Fatal("expected independent_cache: true on compiled DNS options")
+	if options.DNS.IndependentCache {
+		t.Fatal("independent_cache is deprecated in sing-box 1.14 and must not be set")
 	}
 	ctx := service.ExtendContext(include.Context(context.Background()))
 	instance, err := box.New(box.Options{Context: ctx, Options: options})
@@ -62,11 +62,11 @@ func TestCompileSplitDNSWithIntranetAndRuleSetsBeforeFakeIP(t *testing.T) {
 	_ = instance.Close()
 }
 
-func TestCompileIPv4OnlyOmitsTunAndFakeIPv6(t *testing.T) {
+func TestCompileIPv4OnlyCapturesAndRejectsPublicIPv6AndOmitsFakeIPv6(t *testing.T) {
 	s := fixture()
 	s.DNS.Mode = "fakeip"
 	s.DNS.Strategy = "ipv4_only"
-	s.Inbound.Tun = spec.Tun{Enabled: true, Stack: "mixed", StrictRoute: true, MTU: 9000}
+	s.Inbound.Tun = spec.Tun{Enabled: true, Stack: "mixed", StrictRoute: true, MTU: 1500}
 	options, err := Compile(s)
 	if err != nil {
 		t.Fatalf("Compile failed: %v", err)
@@ -81,8 +81,20 @@ func TestCompileIPv4OnlyOmitsTunAndFakeIPv6(t *testing.T) {
 	}
 	inbounds := parsed["inbounds"].([]any)
 	tun := inbounds[1].(map[string]any)
-	if tun["address"] != "172.19.0.1/30" {
-		t.Fatalf("expected IPv4-only TUN address, got %v", tun["address"])
+	addrs, ok := tun["address"].([]any)
+	if !ok || len(addrs) != 2 || addrs[0] != "172.19.0.1/30" || addrs[1] != "fdfe:dcba:9876::1/126" {
+		t.Fatalf("expected dual-stack TUN address to capture IPv6 leaks under ipv4_only, got %#v", tun["address"])
+	}
+	routeRules := parsed["route"].(map[string]any)["rules"].([]any)
+	foundIPv6Reject := false
+	for _, item := range routeRules {
+		m := item.(map[string]any)
+		if m["ip_version"] == float64(6) && m["action"] == "reject" {
+			foundIPv6Reject = true
+		}
+	}
+	if !foundIPv6Reject {
+		t.Fatalf("expected ip_version=6 reject rule in ipv4_only TUN mode, got %v", routeRules)
 	}
 	dns := parsed["dns"].(map[string]any)
 	servers := dns["servers"].([]any)
@@ -94,6 +106,9 @@ func TestCompileIPv4OnlyOmitsTunAndFakeIPv6(t *testing.T) {
 	instance, err := box.New(box.Options{Context: ctx, Options: options})
 	if err != nil {
 		t.Fatalf("sing-box rejected ipv4_only TUN config: %v", err)
+	}
+	if len(instance.Router().Rules()) != len(CompiledRuleMeta(s)) {
+		t.Fatalf("router rule count %d != CompiledRuleMeta count %d", len(instance.Router().Rules()), len(CompiledRuleMeta(s)))
 	}
 	_ = instance.Close()
 }

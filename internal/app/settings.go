@@ -68,19 +68,35 @@ func fromSpec(v SettingsValue, s spec.RunSpec) SettingsValue {
 	v.MixedPort = int(s.Inbound.MixedPort)
 	v.AllowLAN = s.Inbound.AllowLAN
 	v.ExtraInbounds = cloneExtraInbounds(s.Inbound.ExtraInbounds)
-	v.Tun = TunSettings{Stack: s.Inbound.Tun.Stack, StrictRoute: s.Inbound.Tun.StrictRoute, Excludes: slices.Clone(s.Inbound.Tun.Excludes), MTU: s.Inbound.Tun.MTU, FakeIP: s.DNS.Mode == "fakeip"}
+	v.Tun = TunSettings{
+		Stack: s.Inbound.Tun.Stack, StrictRoute: s.Inbound.Tun.StrictRoute, DNSMode: s.Inbound.Tun.DNSMode,
+		Excludes: slices.Clone(s.Inbound.Tun.Excludes), MTU: s.Inbound.Tun.MTU, FakeIP: s.DNS.Mode == "fakeip",
+	}
 	if v.Tun.Excludes == nil {
 		v.Tun.Excludes = []string{}
 	}
 	v.DNS = DNSSettings{
 		Remote: s.DNS.Remote, Direct: s.DNS.Direct, Strategy: s.DNS.Strategy,
-		Servers: cloneDNSServers(s.DNS.Servers), Rules: cloneDNSRules(s.DNS.Rules), Hosts: cloneDNSHosts(s.DNS.Hosts),
+		Servers: cloneDNSServers(s.DNS.Servers), Rules: cloneDNSRules(s.DNS.Rules),
+		Hosts: cloneDNSHosts(s.DNS.Hosts), FakeIPFilter: cloneStrings(s.DNS.FakeIPFilter),
+		AutoDHCPDNS: s.DNS.AutoDHCPDNS,
 	}
+	v.BlockQUIC = s.Route.BlockQUIC
+	v.BlockWebRTC = s.Route.BlockWebRTC
+	v.DefaultInterface = s.Route.DefaultInterface
+	v.XrayBridge = s.XrayBridge
 	if v.RuleSetUpdateHours == 0 {
 		v.RuleSetUpdateHours = 24
 	}
 	v.LogLevel = s.Log.Level
 	return v
+}
+
+func cloneStrings(items []string) []string {
+	if len(items) == 0 {
+		return []string{}
+	}
+	return slices.Clone(items)
 }
 
 func (s *Settings) Get(context.Context) (SettingsValue, error) {
@@ -93,6 +109,7 @@ func (s *Settings) Get(context.Context) (SettingsValue, error) {
 	v.DNS.Servers = cloneDNSServers(v.DNS.Servers)
 	v.DNS.Rules = cloneDNSRules(v.DNS.Rules)
 	v.DNS.Hosts = cloneDNSHosts(v.DNS.Hosts)
+	v.DNS.FakeIPFilter = cloneStrings(v.DNS.FakeIPFilter)
 	if v.RuleSetUpdateHours == 0 {
 		v.RuleSetUpdateHours = 24
 	}
@@ -197,6 +214,10 @@ func normalizeSettingsInput(v SettingsValue) SettingsValue {
 	v.DNS.Servers = cloneDNSServers(v.DNS.Servers)
 	v.DNS.Rules = cloneDNSRules(v.DNS.Rules)
 	v.DNS.Hosts = cloneDNSHosts(v.DNS.Hosts)
+	v.DNS.FakeIPFilter = cloneStrings(v.DNS.FakeIPFilter)
+	v.DefaultInterface = strings.TrimSpace(v.DefaultInterface)
+	v.XrayBridge.BinaryPath = strings.TrimSpace(v.XrayBridge.BinaryPath)
+	v.XrayBridge.SHA256 = strings.ToLower(strings.TrimSpace(v.XrayBridge.SHA256))
 	if v.RuleSetUpdateHours == 0 {
 		v.RuleSetUpdateHours = 24
 	}
@@ -211,16 +232,30 @@ func applySettingsToConfig(config spec.RunSpec, v SettingsValue) spec.RunSpec {
 	tun := config.Inbound.Tun
 	tun.Stack = v.Tun.Stack
 	tun.StrictRoute = v.Tun.StrictRoute
+	tun.DNSMode = v.Tun.DNSMode
 	tun.Excludes = slices.Clone(v.Tun.Excludes)
 	tun.MTU = v.Tun.MTU
 	config.Inbound.Tun = tun
-	config.DNS = spec.DNS{
-		Mode: "redirhost", Remote: v.DNS.Remote, Direct: v.DNS.Direct, Strategy: v.DNS.Strategy,
-		Servers: cloneDNSServers(v.DNS.Servers), Rules: cloneDNSRules(v.DNS.Rules), Hosts: cloneDNSHosts(v.DNS.Hosts),
-	}
+	route := config.Route
+	route.BlockQUIC = v.BlockQUIC
+	route.BlockWebRTC = v.BlockWebRTC
+	route.DefaultInterface = strings.TrimSpace(v.DefaultInterface)
+	config.Route = route
+	config.XrayBridge = v.XrayBridge
+	dns := config.DNS
+	dns.Mode = "redirhost"
+	dns.Remote = v.DNS.Remote
+	dns.Direct = v.DNS.Direct
+	dns.Strategy = v.DNS.Strategy
+	dns.Servers = cloneDNSServers(v.DNS.Servers)
+	dns.Rules = cloneDNSRules(v.DNS.Rules)
+	dns.Hosts = cloneDNSHosts(v.DNS.Hosts)
+	dns.FakeIPFilter = cloneStrings(v.DNS.FakeIPFilter)
+	dns.AutoDHCPDNS = v.DNS.AutoDHCPDNS
 	if v.Tun.FakeIP {
-		config.DNS.Mode = "fakeip"
+		dns.Mode = "fakeip"
 	}
+	config.DNS = dns
 	config.Log.Level = v.LogLevel
 	return config
 }

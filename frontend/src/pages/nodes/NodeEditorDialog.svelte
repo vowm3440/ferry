@@ -6,7 +6,7 @@
   import Icon from '../../lib/components/Icon.svelte';
   import Segmented from '../../lib/components/Segmented.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
-  import { nodeDisplayName } from '../../lib/nodes-view';
+  import { nodeDisplayName, validDetourCandidates } from '../../lib/nodes-view';
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
 
@@ -43,11 +43,15 @@
     { value: 'form' as const, label: tr('向导表单', 'Wizard Form') },
     { value: 'json' as const, label: tr('安全 JSON', 'Safe JSON') },
   ]);
-  const detourChoices = $derived(
-    list.nodes
-      .filter((n) => n.id !== (cloneMode ? '' : target?.id))
-      .map((n) => ({ id: n.id, label: nodeDisplayName(n) })),
-  );
+  const detourCandidates = $derived.by(() => {
+    if (!cloneMode && target !== null) {
+      return validDetourCandidates(list, target.id);
+    }
+    return {
+      groups: list.groups.filter((g) => g.id !== 'proxy'),
+      nodes: list.nodes,
+    };
+  });
 
   function buildWizardJson(): string {
     const p = Number.parseInt(portText.trim(), 10) || 443;
@@ -191,9 +195,20 @@
       <span class="label">{tr('前置中转代理（可选，实现链式落地）', 'Upstream Pre-Proxy (Optional Chain)')}</span>
       <select class="select" bind:value={detour}>
         <option value="">{tr('无（直连服务器）', 'None (Direct to server)')}</option>
-        {#each detourChoices as opt (opt.id)}
-          <option value={opt.id}>{opt.label}</option>
-        {/each}
+        {#if detourCandidates.groups.length > 0}
+          <optgroup label={tr('策略组', 'Proxy Groups')}>
+            {#each detourCandidates.groups as grp (grp.id)}
+              <option value={grp.id}>[{tr('组', 'GRP')}] {grp.name}</option>
+            {/each}
+          </optgroup>
+        {/if}
+        {#if detourCandidates.nodes.length > 0}
+          <optgroup label={tr('代理节点', 'Proxy Nodes')}>
+            {#each detourCandidates.nodes as opt (opt.id)}
+              <option value={opt.id}>{nodeDisplayName(opt)}</option>
+            {/each}
+          </optgroup>
+        {/if}
       </select>
     </label>
 

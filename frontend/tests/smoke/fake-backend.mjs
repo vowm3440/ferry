@@ -114,6 +114,10 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
       memoryBytes: 41_943_040,
       upHistory: history,
       downHistory: history.map((value) => value * 40),
+      topApps: [
+        { name: 'chrome.exe', totalBytes: 1_048_576 * s.ticks, conns: 2 },
+        { name: 'cursor.exe', totalBytes: 524_288 * s.ticks, conns: 1 },
+      ],
     };
   };
 

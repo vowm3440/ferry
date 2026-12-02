@@ -136,6 +136,78 @@ export function createDemoSystem(world: DemoWorld): SystemApi & ScenesApi {
       ];
     },
 
+    async physicalInterfaces() {
+      return [
+        { name: 'WLAN', ip: '192.168.1.24', primary: true },
+        { name: 'Ethernet', ip: '192.168.10.8', primary: false },
+      ];
+    },
+
+    async defaultFakeIpFilter() {
+      return [
+        '*.lan',
+        '*.local',
+        'time.windows.com',
+        'dns.msftncsi.com',
+        '*.msftconnecttest.com',
+        'localhost.ptlogin2.qq.com',
+        '*.weixin.qq.com',
+        'stun.*',
+      ];
+    },
+
+    async inspectLeaks() {
+      return {
+        checkedAt: Date.now(),
+        coreRunning: world.running,
+        mode: world.mode,
+        directIpv4: { ok: true, ip: '203.0.113.10', country: 'CN', org: 'Demo ISP', latencyMs: 28 },
+        proxyIpv4: world.running
+          ? { ok: true, ip: '198.51.100.42', country: 'JP', org: 'Demo Edge', latencyMs: 64 }
+          : { ok: false, error: '内核未运行' },
+        directIpv6: { ok: false, error: '无 IPv6 连通性' },
+        proxyIpv6: { ok: false, error: 'IPv6 已禁用' },
+        overall: world.running ? 'safe' : 'warn',
+        findings: [
+          {
+            level: world.running ? 'ok' : 'warn',
+            title: world.running ? 'IPv4 出口已隔离' : '内核未运行',
+            detail: world.running ? '代理出口 IP 与本地公网 IP 不一致，代理链路生效。' : '请先启动内核后再检测代理出口隔离。',
+          },
+          {
+            level: 'ok',
+            title: '远程 DNS 已加密',
+            detail: `当前远程 DNS：${world.settings.dns.remote}`,
+          },
+        ],
+      };
+    },
+
+    async listUwpApps() {
+      return [
+        { sid: 'S-1-15-2-1001', name: 'Microsoft.WindowsStore_8wekyb3d8bbwe', displayName: 'Microsoft Store', exempt: true, common: true },
+        { sid: 'S-1-15-2-1002', name: 'Microsoft.Copilot_8wekyb3d8bbwe', displayName: 'Microsoft Copilot', exempt: false, common: true },
+        { sid: 'S-1-15-2-1003', name: 'Microsoft.GamingApp_8wekyb3d8bbwe', displayName: 'Xbox', exempt: false, common: true },
+      ];
+    },
+
+    async setUwpLoopback() {
+      return;
+    },
+
+    async inspectXrayBinary(path) {
+      return {
+        exists: true,
+        path,
+        size: 18_432_000,
+        sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      };
+    },
+
+    async dhcpIntranetInfo() {
+      return [{ interface: 'WLAN', serverIp: '10.0.0.53', suffixes: ['corp.internal'] }];
+    },
+
     async testInbound() {
       return world.running ? 1 : 0;
     },

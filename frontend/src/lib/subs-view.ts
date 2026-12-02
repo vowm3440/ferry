@@ -15,14 +15,14 @@ const QR_MAX_BYTES = 4096;
 /** 二维码图片在交给后端前的大小上限，与后端一致。 */
 export const QR_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 
-export const MSG_URL_INVALID = '订阅地址须为有效的 HTTP 或 HTTPS 地址，且不能包含用户信息或片段';
+export const MSG_URL_INVALID = '订阅地址须为有效的 HTTP 或 HTTPS 地址，且不能包含用户信息';
 export const MSG_HTTP_WARNING = '此订阅使用未加密的 HTTP，地址与节点内容可能被网络中的第三方读取';
 export const MSG_NAME_INVALID = '名称无效：最多 64 个字符，且不能包含控制字符';
 export const MSG_HOURS = '订阅更新间隔须在 1 到 720 小时之间';
 export const MSG_QR_TOO_LARGE = '内容超过二维码容量，请使用文件分享';
 
 export function msgUrlInvalid(): string {
-  return t(MSG_URL_INVALID, 'Subscription URL must be a valid HTTP/HTTPS URL without userinfo or fragment');
+  return t(MSG_URL_INVALID, 'Subscription URL must be a valid HTTP/HTTPS URL without userinfo');
 }
 
 export function msgHttpWarning(): string {
@@ -65,7 +65,7 @@ export function checkSubUrl(raw: string): string {
   const web = url.protocol === 'http:' || url.protocol === 'https:';
   // WHATWG 解析会把 https:///a 修正成主机 a；后端按 RFC 解析时主机为空，这里按原文再挡一次。
   const emptyHost = url.hostname === '' || /^[a-z]+:\/\/\//i.test(text);
-  if (!web || emptyHost || url.username !== '' || url.password !== '' || text.includes('#')) return msgUrlInvalid();
+  if (!web || emptyHost || url.username !== '' || url.password !== '' || CONTROL_CHARS.test(url.hash)) return msgUrlInvalid();
   return '';
 }
 

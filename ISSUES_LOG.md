@@ -192,3 +192,73 @@
   无（查看 Actions 失败日志后一次性定位全部 3 处根因并修复）。
 - **预防措施（Prevention）**：
   所有涉及 Windows `GetFinalPathNameByHandle`、`QueryFullProcessImageName` 与 `t.TempDir()` 的路径比对必须经 `GetLongPathName` 规范化；涉及命名管道 ACL 阻塞行为的测试必须自带超时退出保护，避免在提权 CI runner 上挂死。
+
+
+## 2026-12-02 — `v0.5.1` 审计复验 P0/P1 缺陷紧急止血修复
+
+- **症状（Symptom）**：
+  1. `[NEW-P0-1]` `LocalSystem` 规则集下载器与公网订阅拉取经本地 `MixedPort` 通道及首跳直连（`!redirected.Load()`）绕过 `Dialer.Control`，存在本机/内网 SSRF 风险。
+  2. `[NEW-P0-3]` TCP 握手测速将 `Hysteria2` / `TUIC` / `WireGuard` 与链式 `Detour` 节点全部标为 `timeout`，点「清理超时」会永久误删主力节点。
+  3. `[NEW-P0-4]` `Subs.SetFilter` 直接原地覆写删节点并叠加改名前缀，且漏清理规则/前置/额外入站引用；`Subs.Update` 遇上游下线被引用节点时报错阻塞更新。
+  4. `[NEW-P0-5]` 概览页「活跃应用 Top 5」卡片读取仅在连接页挂载的 `conns.list`，实机恒空。
+  5. `[NEW-P0-6]` Clash HTTP 数组型 `headers`、多 Peer WireGuard、带 `#订阅名` 片段的订阅 URL、`AnyTLS` 会话池参数及同订阅重名节点导入被拒或丢配置。
+  6. `[NEW-P1-3..11]` NSIS `IfFileExists ... +2` 跨 `nsExec` 插件宏跳转错误且卸载漏删 `cache.db`；`cache.db` `LoadSelected` 覆盖默认组首节点；Beta 更新通道收不到正式版；设置页子弹窗点「完成」不自动落盘且漏 `isIntranet` 勾选框；连接页缺「总流量」排序列；`GroupDialog` 漏 `sourceSubIds`、`NodeEditorDialog` 抹除策略组 `detour`、`Nodes.SetAlias` 漏调 `reconfigure`；`independent_cache` / `StoreRDRC` 触发 `sing-box 1.14` 废弃警告；`spec.MaxBytes` / `ipc.MaxBodySize` 卡在 1 MiB。
+- **根因（Root Cause）**：
+  `v0.4.0`–`v0.5.0` 大体量特性叠加期缺少跨页面 Store 挂载契约测试、代理转发路径 SSRF 复核、不可变原始快照模型及 `sing-box` `deprecated.Manager` 门禁。
+- **解决方案（Solution）**：
+  1. 安全与 CI：封堵 `rulesets/download.go`、`rulesets/ssrf.go` 与 `app/subs_fetch.go` 本地代理通道与首跳 SSRF（`direct` 模式停用本地代理 + 公网主机 DNS 安全校验）；锁定 `.github/workflows/ci.yml` 全量 Action 40 位 SHA。
+  2. 数据无损与兼容性：区分 `latencyValue.Source`（`http` vs `tcp`），TCP 测速跳过纯 UDP 与链式节点，限制 `PruneTimedOut` 仅清理 HTTP 实测超时节点；`savedSubscription` 持久化 `RawNodes` 快照实现无损可逆 `Subs.SetFilter` 与原始 `Tag` 迁移；`subs_migrate.go` 自动回退失效引用并记录 `Warnings`；`Nodes.SetAlias` 动态组变更时触发 `reconfigure`；打通数组 HTTP `headers`、Clash 多 Peer WireGuard、`#fragment` 订阅名、AnyTLS/Hy2 1.14 字段与同订阅重名去重；扩容 `MaxBytes` / `MaxBodySize` 至 4 MiB；清理 `independent_cache` 与 `StoreRDRC` 并新增 `deprecated_gate_test.go`。
+  3. 运行态与 UI/安装器：由 `host.Snapshot` 直接聚合 `TopApps` 推给概览页 `TopAppsCard.svelte`；启动/热重载全量同步 `select` 分组覆盖 `cache.db` 旧选；Beta 更新并发比对 stable/beta 双清单取高 SemVer；`RestoreSystemProxy` 改用独立 `proxyMu` 免抢大锁；`netmon` 缓存 `FerryTun` LUID 并简化 `isCoreResponsive`；修复 `build/installer.nsi` 具名标签跳转、`--quit` 等待与卸载清 `cache.db`；设置页子弹窗改「保存并应用」自动落盘并补齐 `isIntranet`；补齐连接页「总流量」排序、`GroupDialog` `sourceSubIds`、`NodeEditorDialog` 策略组 `detour`、虚拟网格 `--grid-cols` 与虚拟规则表定位滚动及 `wails.ts` 运行时解析。
+- **失败尝试（Failed Attempts）**：
+  1. 初版 `#fragment` 订阅名提取被 `profileTitle` 对空头返回默认名 `"手动导入"` 掩盖，以及前端 `subs-view.ts` 预检仍拦截 `#`，已双端同步修正并补测。
+  2. 扩容 `spec.MaxBytes` 至 4 MiB 后旧单测 `TestSubsRejectsCombinedConfigurationTooLargeWithoutChangingState` 批量节点大小低于 4 MiB，已同步提升测试批量至超过 4 MiB 验证上限边界。
+- **预防措施（Prevention）**：
+  已将上述三条教训沉淀为 `docs/ENGINEERING_RULES.md` 铁律五，并纳入 `deprecated_gate_test.go`、Go 回归单测与无头 Chromium 冒烟测试常绿门禁。
+
+## 2026-12-02 — 安全权限与稳定性兼容性深度加固（SSRF 重绑定根除、加密 DNS 引导、IPv6 防漏、`sing-box 1.14` 零废弃、真有序 Fallback、实网 `direct_fragment` 与 IPC 孤儿 TUN 防护）
+
+- **症状（Symptom）**：
+  1. `[NEW-P0-1 深化]` `rulesets.Manager` 走 `127.0.0.1:MixedPort` 拉取自定义规则集仍经由 `sing-box` 路由表（含 `ip_is_private -> __direct`），遭遇 0-TTL DNS 重绑定时可令 `LocalSystem` 直连本机/内网；`subs_fetch.go` 在存在 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量时跳过 `Dialer.Control` 且未校验目标主机公网 DNS。
+  2. `[NEW-P1-9]` 域名型远程 DoH 引导仍退化为明文 `udp://223.5.5.5` 易遭污染；`ipv4_only` 模式省略 TUN IPv6 捕获导致双栈网络下 WebRTC/BT 裸 IPv6 旁路泄漏。
+  3. `[NEW-P1-8]` 出站节点携带 `"domain_strategy"` 触发 `sing-box 1.14` `legacy-domain-strategy-options` 废弃警告；自定义纯 IP `.srs` 规则集用于 FakeIP 模式 `DNS.Rules` 时缺乏前置友好拦截。
+  4. `[NEW-P1-1]` `fallback` 组编译为 `urltest (tolerance: 5000)` 违背主备优先级顺序且无法在主节点恢复后平滑回切。
+  5. `[NEW-P1-2]` `direct_fragment` 缺少 `tls_record_fragment: true`、漏拦 `UDP 443` QUIC 且直连拨号走 `__dns_direct` 拿到 GFW 污染假 IP。
+  6. `[STB-2..3 / STB-9 / 兼容性]` 瞬时 SCM 查询失败触发 `dropServiceClient` 清零 `svcActive`，导致退出时 `Router.Close` 漏停运行中的服务态内核并遗留孤儿 `FerryTun`；`host/inspection.go` 参数校验返回普通 `error` 未透传 `ipc.UserError`；`netmon.ClassifyVirtualAdapter` 缺少 Cisco AnyConnect / 深信服 EasyConnect & aTrust / GlobalProtect / FortiClient 企业 VPN 识别；含 `xhttp-opts` 的 Clash `xhttp` 节点被外层未知字段校验提前截胡，未能提示 XHTTP 专属跳过说明。
+- **解决方案（Solution）**：
+  1. `internal/core/rulesets/{manager,download}.go`、`internal/core/host/{rulesets,instance,lifecycle,api}.go`、`internal/app/subs_fetch.go`：为 `rulesets.Manager` 引入 `SetProxyDialer`，由 `Host` 直接解包 `adapter.OutboundGroup` 拨号至活跃远端代理出站并显式拒绝 `direct`/`block`/`dns` 叶子出站，彻底绕过 `__mixed` 路由表杜绝 `LocalSystem` DNS 重绑定 SSRF；`subs_fetch.go` 在 `Transport.Proxy` 钩子内对显式代理与环境变量代理全路径执行 `verifyPublicSubHostDNS`。
+  2. `internal/core/compile/{dns,compile,routing}.go`：当 `DNS.Direct` 为 IP 型服务器时直接复用 `__dns_direct` 作为域名型 DNS 引导解析器，需额外 `__dns_bootstrap` 时亦采用加密 DoH `https://223.5.5.5/dns-query`；`ipv4_only` + TUN 保留 `fdfe:dcba:9876::1/126` 接管路由并在 `BuiltinLANRuleID` 后注入 `ip_version: 6 -> reject`（同步对齐 `CompiledRuleMeta`），阻断双栈公网 IPv6 旁路泄漏且保持 FakeIP 纯 IPv4。
+  3. `internal/core/compile/outbound.go` & `internal/core/host/rulesets.go`：将出站遗留 `domain_strategy` 迁移为 `sing-box 1.14` `domain_resolver` 结构并扩充 `deprecated_gate_test.go` 零废弃门禁；在 `loadRuleSets` 递归检查 `.srs` 编译态 `IPSet`/`SourceIPSet`/`DomainMatcher`/`AdGuardDomainMatcher`，启动前以清晰 `userError` 拦截含 IP 条件的规则集用于 `DNS.Rules`。
+  4. `internal/core/compile/outbound.go` & `internal/core/host/{fallback,instance}.go`：将 `fallback` 编译为 `selector`（默认 `Members[0]`），新增 `fallbackState` 有序健康探针监督器，严格按序故障递补并以 2 次连续健康滞回防抖回切高优先级节点。
+  5. `internal/routing/{build,resolve}.go` & `internal/core/compile/routing.go`：`direct_fragment` 同时启用 `tls_fragment` 与 `tls_record_fragment`，自动前置同条件 `UDP 443 -> reject`（屏蔽 QUIC 秒回退 TCP）与 `__dns_remote` 干净解析规则，并保持 `CompiledRuleMeta` 1:1 对齐。
+  6. `internal/ipc/router{,_lifecycle}_windows.go`、`internal/core/host/inspection.go`、`internal/netmon/types.go`、`internal/convert/clash.go`：新增 `svcOwned` 追踪防止瞬时 SCM 抖动后 `Router.Close` 遗留孤儿服务 TUN；将 `host/inspection.go` 校验错误封装为 `userError`；补齐主流政企 VPN 虚拟网卡分类；提前拦截 Clash `xhttp`/`splithttp`（含 `xhttp-opts`）给出精准中文跳过提示。
+- **失败尝试（Failed Attempts）**：
+  1. 初版 `ruleSetAllowedForDNS` 仅检查 `DefaultHeadlessRule.Domain`/`IPCIDR` 字符串字段，误拒了合法二进制 `.srs` 域名规则集；查验 `option.DefaultHeadlessRule` 源码后补齐检查编译态 `DomainMatcher`/`AdGuardDomainMatcher`/`IPSet`/`SourceIPSet`，正反用例全部通过。
+  2. `check-source.go` 检出 `startInstanceOnce`（51 行）与 `clashDraft`（52 行）超 50 行上限，分别抽取 `defaultProxyTagForSpec` 与 `validateClashKeys` 后清零。
+- **预防措施（Prevention）**：
+  新增 `TestNEWP01ProxyDialerEnforcesSSRFAndBypassesLocalMixedRouter`、`TestNEWP01EnvProxyStillBlocksNonPublicDNS`、`TestResolveSafeProxyOutboundRefusesDirectAndBlock`、`TestCompileDomainRemoteDNSReusesEncryptedIPDirectAsBootstrap`、`TestCompileIPv4OnlyCapturesAndRejectsPublicIPv6AndOmitsFakeIPv6`、`TestDNSRuleRejectsPureIPCustomRuleSetBeforeBoxStart`、`TestNEWP11OrderedFallbackFailoverAndHysteresisRecovery`、`TestRouterCloseStillStopsServiceAfterTransientSCMDrop`、`TestClassifyVirtualAdapterIncludesEnterpriseVPNs` 与 `TestClashXHTTPWithOptsProducesClearSkipReason` 回归门禁。
+
+## 2026-12-02 — `v0.6.0` 迭代交付（`sing-box 1.14` 乐观 DNS、ShadowTLS/Snell 协议、强粘性 Fallback 切换、机场订阅元信息与列表/配置包收尾）
+
+- **交付内容（Summary）**：
+  1. **`sing-box 1.14` 乐观 DNS 与新协议注册**：`compile/dns.go` 开启 `"optimistic": true` 零延迟乐观 DNS 缓存（经 `deprecated_gate_test.go` 验证零废弃警告）；`boxinclude/registry.go`、`spec/policy` 与 `convert` 完整打通 `ShadowTLS`（v1/v2/v3）与 `Snell`（v4/v6，含 `obfs-opts`）导入、净化校验、Clash 导出与真实 `box.New` 编译。
+  2. **真·有序故障转移策略双模式**：为 `spec.Group` / `app.Group` / `GroupDialog.svelte` 增加 `stickyFallback` 开关，支持在「主节点连续 2 次健康自动回切」与「强粘性保持直至当前备份节点断连（防 AI 会话中途换 IP）」间自由切换。
+  3. **机场订阅完整元信息**：`subs_fetch.go` / `subs_url.go` / `SubCard.svelte` 新增 `Content-Disposition` UTF-8 文件名回退、`profile-web-page-url`（官网/续费）、`support-url`（客服支持）公网安全校验链接与 `announce`（兼容 `base64:`）公告展示。
+  4. **剩余体验与虚拟列表缺陷收尾**：`pack.go` `PreviewPack` 补充同 ID 自定义 DNS 服务器合并提示；`virtual.ts` 新增 `variableVirtualRange` 与 `estimateLogRowHeight` 修复多行日志虚拟滚动高度漂移；`RulesTable.svelte` 在 >80 条虚拟滚动拖拽时保留隐藏锚点防止滚出视窗中断拖拽；`ImportTiles.svelte` 补齐 `:active` 按压缩放微交互。
+  5. **版本迭代至 `v0.6.0`**：同步升级 `internal/release/version.go`、`scripts/{build,test,package}.ps1`、`build/installer.nsi`、`.github/workflows/ci.yml` 与 `docs/plan/api.md`（按用户要求暂不更换 `.keys/release-ed25519.key`）。
+
+## 2026-12-02 — `v0.7.0` 迭代交付（隐私防护盾、AI/开发者专属分流、纯 Go UWP 回环豁免、企业 VPN 物理网卡绑定与 FakeIP 排除列表）
+
+- **交付内容（Summary）**：
+  1. **Schema 与 `sing-box` 编译器扩展**：在 `spec` 与 `compile` 落地 `RouteOptions`（`BlockQUIC`、`BlockWebRTC`、`DefaultInterface`）、`Tun.DNSMode`（`hijack/native/disabled`）、`DNS.FakeIPFilter`（在 FakeIP 捕获前直连返回真实 IP）与目录通配符自动归一（`D:\SteamLibrary\` -> `D:\SteamLibrary\*`），全量通过真实 `box.New` 与零废弃警告门禁（`v070_compile_test.go`）。
+  2. **AI & 开发者专属分流包**：扩充社区规则集 `gemini` / `perplexity` / `xai` 与 `ag-ai-dev` 进程组（Cursor / Windsurf / Antigravity / Claude Code / Codex / VS Code / Git / gh）；懒人分流预设新增「AI 专属固定地区粘性分组（排除 HK/CN）」与「推荐 FakeIP 排除列表」开关。
+  3. **隐私泄漏自检与零 CGO UWP 回环豁免**：新增 `internal/uwp` 纯 Go 调用 `firewallapi.dll` 管理 UWP AppContainer 回环豁免，并在 `internal/app/leak_inspector.go` 实现并发直连/代理 IPv4 & IPv6 出口比对与 DNS/TUN/QUIC/WebRTC 态势自检（`PrivacyLeakDialog.svelte`、`UwpLoopbackDialog.svelte`）。
+  4. **企业 VPN 共存与前端设置完善**：新增 `System.PhysicalInterfaces` 与 `System.DefaultFakeIPFilter`；在设置页 `NetworkRows`、`TunRows`、`DnsRows` 与规则页 `LazyPresetDialog`、`RuleEditor`、`AppGroupDialog` 全量接入 `v0.7.0` 能力并保持无未公布系统调用（全部用户点击触发）。
+  5. **版本迭代至 `v0.7.0`**：同步升级 `internal/release/version.go`、`scripts/{build,test,package}.ps1`、`build/installer.nsi`、`.github/workflows/ci.yml` 与 `docs/plan/api.md`（按用户要求继续保留现有 `.keys/release-ed25519.key`）。
+
+## 2026-12-02 — `v0.8.0` 迭代交付（`sing-box 1.14.7`、Windows TLS 引擎、自动 DHCP 内网分流 DNS 与沙箱化 SHA-256 锁定 `xray-core` 桥接辅核）
+
+- **交付内容（Summary）**：
+  1. **内核升级与原生 TLS 引擎**：升级 `github.com/sagernet/sing-box` 至最新稳定版 **`v1.14.7`**（`v1.15.0` 上游尚处 alpha 阶段，稳定版继续零废弃警告通过 `deprecated_gate_test.go`）；在 `spec/policy` 开放 `tls.engine: "go" | "windows"`。
+  2. **沙箱化 + SHA-256 锁定 `xray-core` 桥接辅核**：新增零依赖 [verify.go](internal/xraypin/verify.go) 与 [internal/core/xraybridge](internal/core/xraybridge/manager.go)，全面支持 `XHTTP / SplitHTTP`（URI 与 Clash YAML `xhttp-opts`）与 `VLESS-Encryption` 节点导入、导出、节点 `Xray` 徽标提示及运行时自动桥接；安全边界包含：强制 64 位 SHA-256 常时比对、禁止 UNC/相对路径/符号链接、配置与随机 24 字节回环 SOCKS5 凭据仅走 `stdin` 不落盘、Windows Job Object `ACTIVE_PROCESS=1` 禁止派生子进程 + `KILL_ON_JOB_CLOSE` + UI 隔离，未启用桥接时混合订阅安全降级不阻塞启动。
+  3. **自动 DHCP 内网分流 DNS**：新增纯 Go [dhcp_windows.go](internal/netmon/dhcp_windows.go) 枚举活跃非 Ferry 网卡的私有 DHCP/VPN DNS 服务器与搜索后缀，开启 `autoDhcpDns` 后在启动/热重载时自动注入 `__dns_dhcp_<n>` 分流规则于 FakeIP 之前，并提供设置页按需检测按钮。
+  4. **前端 UI 与版本发布**：新增 [XrayBridgeDialog.svelte](frontend/src/pages/settings/XrayBridgeDialog.svelte)、更新 [NetworkRows.svelte](frontend/src/pages/settings/NetworkRows.svelte) / [DnsRows.svelte](frontend/src/pages/settings/DnsRows.svelte) / [NodeCard.svelte](frontend/src/pages/nodes/NodeCard.svelte)，升级版本至 **`0.8.0`** 并同步更新 `README.md`、`docs/plan/api.md` 与 GitHub Release。

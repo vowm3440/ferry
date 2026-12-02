@@ -47,6 +47,7 @@ export const LATENCY_TIMEOUT = 'timeout';
 export interface LatencyUpdate {
   latencyMs: number;
   status: string;
+  source?: string;
 }
 
 export interface ExitInfo {
@@ -187,6 +188,54 @@ export interface SceneStatus {
   activeSceneId?: string;
   activeSceneName?: string;
   network: NetworkFingerprint;
+}
+
+export interface LeakEndpointResult {
+  ok: boolean;
+  ip?: string;
+  country?: string;
+  org?: string;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface LeakFinding {
+  level: string;
+  title: string;
+  detail: string;
+}
+
+export interface LeakReport {
+  checkedAt: number;
+  coreRunning: boolean;
+  mode: string;
+  directIpv4: LeakEndpointResult;
+  proxyIpv4: LeakEndpointResult;
+  directIpv6: LeakEndpointResult;
+  proxyIpv6: LeakEndpointResult;
+  overall: string;
+  findings: LeakFinding[];
+}
+
+export interface UWPApp {
+  sid: string;
+  name: string;
+  displayName: string;
+  exempt: boolean;
+  common?: boolean;
+}
+
+export interface XrayBinaryInfo {
+  exists: boolean;
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+export interface DHCPIntranetInfo {
+  interface: string;
+  serverIp: string;
+  suffixes: string[];
 }
 
 /**

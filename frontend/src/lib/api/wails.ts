@@ -10,19 +10,36 @@
 
 import type { Backend, EventHandler, Unsubscribe } from './backend';
 import { toBackendError } from './errors';
-import { parseCoreState, parseGroup, parseNode, parseNodeDetail, parseNodeList, parseSettings, parseSubscription, parseSubscriptions, parseTraffic } from './parse';
+import {
+  parseCoreState,
+  parseGroup,
+  parseNode,
+  parseNodeDetail,
+  parseNodeList,
+  parsePruneResult,
+  parseSettings,
+  parseSubscription,
+  parseSubscriptions,
+  parseTraffic,
+} from './parse';
 import {
   parseBackupInfo,
   parseCapabilities,
   parseConnections,
+  parseDHCPIntranetInfo,
   parseExcludePresets,
+  parseExitInfo,
+  parseLanInterfaces,
   parseLanShare,
   parseLatencyResult,
+  parseLeakReport,
   parseLogEntries,
   parseNetworkFingerprint,
   parseSceneStatus,
   parseSysProxyStatus,
+  parseUWPApps,
   parseVirtualAdapters,
+  parseXrayBinaryInfo,
 } from './parse-inspect';
 import {
   parseAppGroup,
@@ -32,6 +49,8 @@ import {
   parseCustomRuleSets,
   parseImportPreview,
   parseLazyPresetOptions,
+  parsePackImportResult,
+  parsePackPreview,
   parseRule,
   parseRuleSets,
   parseRuleTestResult,
@@ -44,10 +63,12 @@ import type {
   Connection,
   DeepLink,
   DeepLinkPreview,
+  DHCPIntranetInfo,
   ExcludePreset,
   ExitInfo,
   LanInterface,
   LanShare,
+  LeakReport,
   LogEntry,
   NetworkFingerprint,
   SceneStatus,
@@ -56,7 +77,9 @@ import type {
   TunStatus,
   UpdateInfo,
   UpdateState,
+  UWPApp,
   VirtualAdapter,
+  XrayBinaryInfo,
 } from './types-inspect';
 import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackImportResult, PackPreview, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
 
@@ -163,6 +186,13 @@ export const METHODS = {
   exportDiagnostics: method('System.ExportDiagnostics'),
   detectVirtualAdapters: method('System.DetectVirtualAdapters'),
   tunExcludePresets: method('System.TunExcludePresets'),
+  physicalInterfaces: method('System.PhysicalInterfaces'),
+  defaultFakeIpFilter: method('System.DefaultFakeIPFilter'),
+  inspectLeaks: method('System.InspectLeaks'),
+  listUwpApps: method('System.ListUWPApps'),
+  setUwpLoopback: method('System.SetUWPLoopback'),
+  inspectXrayBinary: method('System.InspectXrayBinary'),
+  dhcpIntranetInfo: method('System.DHCPIntranetInfo'),
   testInbound: method('System.TestInbound'),
   openConfigDir: method('System.OpenConfigDir'),
   openLogDir: method('System.OpenLogDir'),
@@ -301,11 +331,11 @@ class WailsBackend implements Backend {
   }
 
   async nodesPruneTimedOut(): Promise<PruneResult> {
-    return (await this.#invoke(METHODS.nodesPruneTimedOut)) as PruneResult;
+    return parsePruneResult(await this.#invoke(METHODS.nodesPruneTimedOut));
   }
 
   async nodesInspectExit(nodeId: string): Promise<ExitInfo> {
-    return (await this.#invoke(METHODS.nodesInspectExit, nodeId)) as ExitInfo;
+    return parseExitInfo(await this.#invoke(METHODS.nodesInspectExit, nodeId));
   }
 
   // ---- Subs ----
@@ -497,11 +527,11 @@ class WailsBackend implements Backend {
   }
 
   async rulesPreviewPack(content: string): Promise<PackPreview> {
-    return (await this.#invoke(METHODS.rulesPreviewPack, content)) as PackPreview;
+    return parsePackPreview(await this.#invoke(METHODS.rulesPreviewPack, content));
   }
 
   async rulesImportPack(content: string, mode: string): Promise<PackImportResult> {
-    return (await this.#invoke(METHODS.rulesImportPack, content, mode)) as PackImportResult;
+    return parsePackImportResult(await this.#invoke(METHODS.rulesImportPack, content, mode));
   }
 
   async appGroupsList(): Promise<AppGroup[]> {
@@ -622,6 +652,35 @@ class WailsBackend implements Backend {
 
   async tunExcludePresets(): Promise<ExcludePreset[]> {
     return parseExcludePresets(await this.#invoke(METHODS.tunExcludePresets));
+  }
+
+  async physicalInterfaces(): Promise<LanInterface[]> {
+    return parseLanInterfaces(await this.#invoke(METHODS.physicalInterfaces));
+  }
+
+  async defaultFakeIpFilter(): Promise<string[]> {
+    const raw = await this.#invoke(METHODS.defaultFakeIpFilter);
+    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string' && item !== '') : [];
+  }
+
+  async inspectLeaks(): Promise<LeakReport> {
+    return parseLeakReport(await this.#invoke(METHODS.inspectLeaks));
+  }
+
+  async listUwpApps(): Promise<UWPApp[]> {
+    return parseUWPApps(await this.#invoke(METHODS.listUwpApps));
+  }
+
+  setUwpLoopback(sids: string[]): Promise<void> {
+    return this.#run(METHODS.setUwpLoopback, sids);
+  }
+
+  async inspectXrayBinary(path: string): Promise<XrayBinaryInfo> {
+    return parseXrayBinaryInfo(await this.#invoke(METHODS.inspectXrayBinary, path));
+  }
+
+  async dhcpIntranetInfo(): Promise<DHCPIntranetInfo[]> {
+    return parseDHCPIntranetInfo(await this.#invoke(METHODS.dhcpIntranetInfo));
   }
 
   async testInbound(): Promise<number> {

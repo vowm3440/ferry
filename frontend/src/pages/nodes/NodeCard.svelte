@@ -81,6 +81,9 @@
         {#if member.selected}
           <span class="pill proxy"><Icon name="check" size={11} />{tr('当前', 'Active')}</span>
         {/if}
+        {#if member.needsBridge === 'xray'}
+          <span class="pill" title={tr('此节点使用 Xray 专属协议（XHTTP / VLESS-Encryption），需启用 Xray 辅核桥接', 'Uses Xray-only protocol (XHTTP / VLESS-Encryption); requires Xray auxiliary bridge')}>Xray</span>
+        {/if}
         {#if member.detour !== ''}
           <button
             type="button"

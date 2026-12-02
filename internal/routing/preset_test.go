@@ -68,3 +68,28 @@ func TestBuildLazyPresetMergePreservesUserRules(t *testing.T) {
 		t.Fatal("merge mode dropped existing user rule")
 	}
 }
+
+func TestV070LazyPresetAIGroupAndExpandedAIRuleSets(t *testing.T) {
+	base := spec.Default()
+	opts := DefaultLazyPresetOptions()
+	opts.CreateAIGroup = true
+	next, err := BuildLazyPreset(base, opts)
+	if err != nil {
+		t.Fatalf("BuildLazyPreset(CreateAIGroup=true) failed: %v", err)
+	}
+	if len(next.Groups) != 1 || next.Groups[0].ID != "g-ai-fixed" || !next.Groups[0].StickyFallback {
+		t.Fatalf("expected AI fixed sticky fallback group, got %+v", next.Groups)
+	}
+	if len(next.DNS.FakeIPFilter) == 0 {
+		t.Fatal("expected default FakeIPFilter populated by lazy preset")
+	}
+	hasGemini := false
+	for _, rs := range next.RuleSets {
+		if rs.ID == "gemini" {
+			hasGemini = true
+		}
+	}
+	if !hasGemini {
+		t.Fatalf("expected gemini SRS in AI preset, got %+v", next.RuleSets)
+	}
+}

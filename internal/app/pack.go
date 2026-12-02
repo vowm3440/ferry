@@ -99,6 +99,9 @@ func (r *Rules) PreviewPack(_ context.Context, content string) (PackPreview, err
 	if len(pack.RuleSets) > 0 {
 		warnings = append(warnings, "包含自定义远程规则集，导入后请在「规则集」页更新下载")
 	}
+	if len(pack.DNSServers) > 0 && r.hasDuplicateDNSServerID(pack.DNSServers) {
+		warnings = append(warnings, "包含与本地同 ID 的自定义 DNS 服务器，导入时将保留本地配置")
+	}
 	return PackPreview{
 		Name: pack.Name, Description: pack.Description,
 		RuleSetCount: len(pack.RuleSets), AppGroupCount: len(pack.AppGroups),
@@ -107,6 +110,18 @@ func (r *Rules) PreviewPack(_ context.Context, content string) (PackPreview, err
 		DNSServerCount: len(pack.DNSServers), DNSRuleCount: len(pack.DNSRules),
 		Warnings: warnings,
 	}, nil
+}
+
+func (r *Rules) hasDuplicateDNSServerID(incoming []spec.DNSServer) bool {
+	r.session.mu.Lock()
+	existing := r.session.config.DNS.Servers
+	r.session.mu.Unlock()
+	for _, srv := range incoming {
+		if slices.ContainsFunc(existing, func(e spec.DNSServer) bool { return e.ID == srv.ID }) {
+			return true
+		}
+	}
+	return false
 }
 
 // ImportPack safely merges a validated .ferry-pack.json into the current RunSpec.

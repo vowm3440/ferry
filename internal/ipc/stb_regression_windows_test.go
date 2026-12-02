@@ -97,6 +97,46 @@ func TestRouterStatusSyncsActiveFlagForReconnectedService(t *testing.T) {
 	}
 }
 
+func TestRouterCloseStillStopsServiceAfterTransientSCMDrop(t *testing.T) {
+	tok := strings.Repeat("f", 64)
+	b := newFakeSvcBackend()
+	pipe, stop := serveFakeService(t, tok, b)
+	defer stop()
+
+	var scmAvailable atomic.Bool
+	scmAvailable.Store(true)
+	r := NewRouter(filepath.Join(t.TempDir(), "ferry-core.exe"))
+	r.findService = func() (ServiceInfo, InstallPaths, ClientAuth, bool) {
+		if !scmAvailable.Load() {
+			return ServiceInfo{}, InstallPaths{}, ClientAuth{}, false
+		}
+		return ServiceInfo{Installed: true, Running: true, StartType: "auto", PID: uint32(os.Getpid())},
+			InstallPaths{ServiceCorePath: `C:\ProgramData\Ferry\service\ferry-core.exe`},
+			ClientAuth{CoreExeSHA256: tok, Token: tok}, true
+	}
+	r.dialService = func(expectedPID uint32, _ InstallPaths, auth ClientAuth) (*Client, error) {
+		v := &fakeVerifier{allowClient: true, allowServer: true}
+		return NewClientWithDialer(auth.Token, func(ctx context.Context) (net.Conn, error) {
+			return DialServicePipe(ctx, pipe, expectedPID, v)
+		}), nil
+	}
+
+	if err := r.Start(context.Background(), json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	// Simulate transient SCM glitch dropping cached service client during background poll.
+	scmAvailable.Store(false)
+	_, _ = r.Status(context.Background())
+	// SCM recovers before shutdown.
+	scmAvailable.Store(true)
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if b.stops.Load() != 1 {
+		t.Fatalf("expected Router.Close to stop service after transient SCM drop (avoiding orphan TUN), got stops=%d", b.stops.Load())
+	}
+}
+
 type userErrBackend struct{ testBackend }
 
 func (userErrBackend) SetMode(context.Context, string) error {

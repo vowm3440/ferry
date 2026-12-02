@@ -25,9 +25,11 @@
   let replaceExisting = $state(true);
   let enableAds = $state(true);
   let enableAi = $state(true);
+  let createAiGroup = $state(false);
   let enableAppleSteam = $state(true);
   let enableCnSplit = $state(true);
   let enableSplitDns = $state(true);
+  let enableFakeIpFilter = $state(true);
   let intranetDns = $state('');
   let intranetDomainsText = $state('*.corp, *.local, *.lan, *.internal, *.home.arpa');
   let downloadAfter = $state(true);
@@ -41,9 +43,11 @@
       replaceExisting = d.replaceExisting;
       enableAds = d.enableAds;
       enableAi = d.enableAi;
+      createAiGroup = d.createAiGroup === true;
       enableAppleSteam = d.enableAppleSteam;
       enableCnSplit = d.enableCnSplit;
       enableSplitDns = d.enableSplitDns;
+      enableFakeIpFilter = d.enableFakeIpFilter !== false;
       intranetDns = d.intranetDns;
       if (d.intranetDomains.length > 0) intranetDomainsText = d.intranetDomains.join(', ');
     });
@@ -65,9 +69,11 @@
       replaceExisting,
       enableAds,
       enableAi,
+      createAiGroup: enableAi && createAiGroup,
       enableAppleSteam,
       enableCnSplit,
       enableSplitDns,
+      enableFakeIpFilter,
       intranetDns: dnsAddr,
       intranetDomains: parseTokens(intranetDomainsText),
     };
@@ -122,8 +128,14 @@
       </label>
       <label class="opt">
         <Switch checked={enableAi} label={tr('AI 与开发工具', 'AI & Dev Tools')} onchange={(v) => (enableAi = v)} />
-        <span><b>{tr('AI 服务与开发工具代理', 'AI Services & Dev Tools')}</b><small class="muted">{tr('接入 openai / anthropic SRS + Cursor / VS Code / git 应用组走代理', 'Routes openai/anthropic + Cursor/Code/git group via proxy')}</small></span>
+        <span><b>{tr('AI 服务与开发工具代理', 'AI Services & Dev Tools')}</b><small class="muted">{tr('接入 OpenAI / Anthropic / Gemini / Perplexity / xAI SRS + Cursor / Windsurf / Claude Code / VS Code / git 应用组', 'Routes OpenAI/Anthropic/Gemini/Perplexity/xAI + Cursor/Windsurf/Claude Code/VS Code/git via proxy')}</small></span>
       </label>
+      {#if enableAi}
+        <label class="opt sub-opt">
+          <Switch checked={createAiGroup} label={tr('AI 专属固定地区分组', 'Dedicated AI Region Group')} onchange={(v) => (createAiGroup = v)} />
+          <span><b>{tr('创建 AI 专属固定地区粘性分组（排除香港 / 中国）', 'Create Dedicated AI Sticky-Fallback Group (Exclude HK/CN)')}</b><small class="muted">{tr('自动按节点名正则过滤出非 HK/CN 节点并启用粘性故障转移，降低 AI 账号风控', 'Auto-filters non-HK/CN nodes with sticky fallback to prevent AI session/IP ban issues')}</small></span>
+        </label>
+      {/if}
       <label class="opt">
         <Switch checked={enableAppleSteam} label={tr('Apple / Steam 国内直连', 'Apple / Steam CN Direct')} onchange={(v) => (enableAppleSteam = v)} />
         <span><b>{tr('Apple / Steam 国内直连', 'Apple & Steam CN Direct')}</b><small class="muted">{tr('接入 apple-cn / steam-cn SRS + 游戏平台应用组，下载满速直连', 'Direct routing for apple-cn & steam-cn CDNs')}</small></span>
@@ -135,6 +147,10 @@
       <label class="opt">
         <Switch checked={enableSplitDns} label={tr('分流 DNS', 'Split DNS')} onchange={(v) => (enableSplitDns = v)} />
         <span><b>{tr('防泄露分流 DNS', 'Anti-Leak Split DNS')}</b><small class="muted">{tr('内网域名定向解析、国内域名走 DoH、海外走远程加密 DNS', 'Intranet DNS for internal domains, DoH for CN, encrypted remote DNS for global')}</small></span>
+      </label>
+      <label class="opt">
+        <Switch checked={enableFakeIpFilter} label={tr('免 FakeIP 排除列表', 'FakeIP Filter')} onchange={(v) => (enableFakeIpFilter = v)} />
+        <span><b>{tr('写入推荐 FakeIP 排除列表', 'Populate Recommended FakeIP Filter')}</b><small class="muted">{tr('微信/QQ/游戏联机、NTP 校时、Windows 连通性检测域名始终返回真实 IP', 'Always returns real IPs for WeChat/QQ/gaming, NTP, and Windows connectivity checks')}</small></span>
       </label>
     </div>
 
@@ -205,6 +221,10 @@
     display: flex;
     align-items: flex-start;
     gap: 10px;
+  }
+
+  .sub-opt {
+    padding-left: 24px;
   }
 
   .opt b {

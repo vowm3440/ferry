@@ -54,6 +54,9 @@ func hostConditions(s spec.RunSpec, hosts []string) []map[string]any {
 
 func processPattern(app string) string {
 	app = strings.ReplaceAll(app, "/", `\`)
+	if strings.HasSuffix(app, `\`) {
+		app += "*"
+	}
 	start := "(?i)^"
 	if !strings.Contains(app, `\`) {
 		start = `(?i)(?:^|\\)`

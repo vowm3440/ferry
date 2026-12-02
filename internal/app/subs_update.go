@@ -59,32 +59,33 @@ func (s *Subs) applyUpdate(ctx context.Context, id string, revision uint64, rawB
 		return errors.New("订阅已删除")
 	}
 	sub := next.Subs[i]
-	filteredNodes, filterSkipped, err := applySubFilter(parsed.Nodes, sub.Filter)
+	oldNodes := slices.Clone(next.Config.Nodes)
+	other := slices.DeleteFunc(slices.Clone(next.Config.Nodes), func(node spec.Node) bool { return slices.Contains(sub.NodeIDs, node.ID) })
+	rawFresh, baseSkipped := withoutExisting(parsed, other)
+	fresh, filterSkipped, err := applySubFilter(rawFresh, sub.Filter)
 	if err != nil {
 		return err
 	}
-	parsed.Nodes = filteredNodes
-	parsed.Skipped = append(slices.Clone(parsed.Skipped), filterSkipped...)
-	oldNodes := slices.Clone(next.Config.Nodes)
-	other := slices.DeleteFunc(slices.Clone(next.Config.Nodes), func(node spec.Node) bool { return slices.Contains(sub.NodeIDs, node.ID) })
-	fresh, skipped := withoutExisting(parsed, other)
+	skipped := append(baseSkipped, filterSkipped...)
 	if len(fresh) == 0 {
 		return noNodesError(skipped)
 	}
-	idMap, carried := buildNodeMigrationMap(oldNodes, sub.NodeIDs, fresh)
+	idMap, carried := buildNodeMigrationMap(oldNodes, sub.RawNodes, sub.NodeIDs, rawFresh, fresh)
 	next.Config.Nodes = append(other, fresh...)
 	next.Config.Groups = slices.DeleteFunc(slices.Clone(next.Config.Groups), func(group spec.Group) bool { return slices.Contains(sub.GroupIDs, group.ID) })
 	groupIDs := mergeImportedGroups(&next.Config, parsed.Groups)
-	migrateSubscriptionRefs(&next, sub.NodeIDs, fresh, idMap, carried)
+	healWarnings := migrateSubscriptionRefs(&next, sub.NodeIDs, fresh, idMap, carried)
 	ua := effectiveSubUA(sub.CustomUA, next.Settings.SubscriptionUA)
 	view := subscriptionMetadata(headers, sub.URL, ua, sub.View.AutoUpdate, sub.View.IntervalHours)
-	applyDetectedUsage(&view, rawBody, parsed.Nodes)
+	applyDetectedUsage(&view, rawBody, rawFresh)
 	view.ID, view.Name, view.NodeCount, view.GroupCount = id, sub.View.Name, len(fresh), len(groupIDs)
-	view.Warnings = mergeSubWarnings(view.Warnings, parsed.Warnings)
-	view.Skipped = skipped
-	view.Filter = sub.Filter
+	view.Warnings = mergeSubWarnings(mergeSubWarnings(view.Warnings, parsed.Warnings), healWarnings)
+	view.Skipped, view.Filter = skipped, sub.Filter
 	view.LastUpdatedAt, view.Status = time.Now().UnixMilli(), "ok"
-	next.Subs[i] = savedSubscription{View: view, NodeIDs: nodeIDs(fresh), GroupIDs: groupIDs, URL: sub.URL, CustomUA: sub.CustomUA, Filter: sub.Filter}
+	next.Subs[i] = savedSubscription{
+		View: view, NodeIDs: nodeIDs(fresh), RawNodes: cloneSpecNodes(rawFresh),
+		GroupIDs: groupIDs, URL: sub.URL, CustomUA: sub.CustomUA, Filter: sub.Filter,
+	}
 	syncDynamicGroups(&next)
 	if err := validateImportedConfig(next.Config); err != nil {
 		return err

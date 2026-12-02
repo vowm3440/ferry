@@ -38,6 +38,7 @@ export interface MemberView {
   /** 前置代理目标 ID 与展示名（链式代理），无则为空串。 */
   readonly detour: string;
   readonly detourName: string;
+  readonly needsBridge?: string;
   readonly latencyMs: number;
   /** idle / testing / ok / timeout；分组与未知成员恒为 idle。 */
   readonly latencyStatus: string;
@@ -156,6 +157,7 @@ function nodeMember(node: Node, selected: boolean): MemberView {
     address: formatAddress(node.server, node.port),
     detour: node.detour ?? '',
     detourName: node.detourName ?? '',
+    ...(node.needsBridge ? { needsBridge: node.needsBridge } : {}),
     latencyMs: node.latencyMs,
     latencyStatus: node.latencyStatus,
     favorite: node.favorite,
@@ -328,7 +330,8 @@ export function mergeLatency(list: NodeList, updates: LatencyMap): NodeList {
     changed = true;
     // 测速中保留上一次的数值，列表按延迟排序时才不会来回跳。
     const latencyMs = update.status === LATENCY_TESTING ? node.latencyMs : update.latencyMs;
-    return { ...node, latencyMs, latencyStatus: update.status };
+    const latencySource = update.source ?? node.latencySource;
+    return { ...node, latencyMs, latencyStatus: update.status, ...(latencySource === undefined ? {} : { latencySource }) };
   });
   return changed ? { ...list, nodes } : list;
 }

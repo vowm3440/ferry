@@ -14,10 +14,14 @@ func (r *Router) Close() error {
 	var stopErr error
 	r.mu.Lock()
 	svc := r.service
-	active := r.svcActive
+	active := r.svcActive || r.svcOwned
 	r.svcActive = false
+	r.svcOwned = false
 	r.svcReplaced = false
 	r.mu.Unlock()
+	if svc == nil && active {
+		svc = r.serviceClient(false)
+	}
 	if svc != nil && active {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		stopErr = svc.Stop(ctx)
@@ -54,12 +58,14 @@ func (r *Router) Start(ctx context.Context, config json.RawMessage) error {
 		}
 		r.mu.Lock()
 		r.svcActive = true
+		r.svcOwned = true
 		r.svcReplaced = false
 		r.mu.Unlock()
 		return nil
 	}
 	r.mu.Lock()
 	r.svcActive = false
+	r.svcOwned = false
 	r.svcReplaced = false
 	r.mu.Unlock()
 	return r.process.Start(ctx, config)
@@ -68,6 +74,7 @@ func (r *Router) Start(ctx context.Context, config json.RawMessage) error {
 func (r *Router) Stop(ctx context.Context) error {
 	r.mu.Lock()
 	r.svcActive = false
+	r.svcOwned = false
 	r.svcReplaced = false
 	r.mu.Unlock()
 	if svc := r.serviceClient(false); svc != nil {

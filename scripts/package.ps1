@@ -1,4 +1,4 @@
-param([string]$Version = '0.5.0', [string]$BinDir = 'bin', [switch]$SkipBuild, [switch]$SkipSmoke, [switch]$Force)
+param([string]$Version = '0.8.0', [string]$BinDir = 'bin', [switch]$SkipBuild, [switch]$SkipSmoke, [switch]$Force)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid package version.' }
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -45,7 +45,7 @@ try {
     )
     Write-Archive $binaryPath $binaryEntries
     $sourceEntries = [System.Collections.Generic.List[object]]::new()
-    $sourceFiles = @('go.mod','go.sum','LICENSE','NOTICE','README.md','.gitignore')
+    $sourceFiles = @('go.mod','go.sum','LICENSE','NOTICE','README.md','.gitignore','docs\ENGINEERING_RULES.md')
     $sourceRoots = @('build','cmd','internal','scripts','testdata','docs\plan','docs\presets','docs\research','frontend\src','frontend\tests','frontend\public')
     if (Test-Path -LiteralPath '.github') { $sourceRoots += '.github' }
     $sourceFiles += Get-ChildItem -LiteralPath frontend -File -Force | Select-Object -ExpandProperty FullName

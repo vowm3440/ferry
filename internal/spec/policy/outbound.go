@@ -13,7 +13,7 @@ var errOutbound = errors.New("节点出站配置无效或包含当前阶段不�
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 var detourIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
-// DetourSupported reports whether sing-box v1.14.4 supports DialerOptions.detour for kind.
+// DetourSupported reports whether sing-box v1.14.7 supports DialerOptions.detour for kind.
 func DetourSupported(kind string) bool {
 	_, ok := protocolFields[kind]
 	return ok
@@ -52,7 +52,7 @@ func validOutbound(o map[string]any) bool {
 	if !validDetourField(o) || !validDialerFlags(o) {
 		return false
 	}
-	if !optionalStrings(o, "username password method version uuid flow network security congestion_control udp_relay_mode packet_encoding plugin plugin_opts", 8192) {
+	if !optionalStrings(o, "username password method uuid flow encryption network security congestion_control udp_relay_mode packet_encoding plugin plugin_opts psk userkey obfs_mode obfs_host", 8192) {
 		return false
 	}
 	if network, ok := o["network"]; ok && network != "tcp" && network != "udp" {
@@ -109,11 +109,13 @@ var protocolFields = map[string]string{
 	"http":        "username password tls",
 	"shadowsocks": "method password network udp_over_tcp plugin plugin_opts multiplex",
 	"trojan":      "password tls transport network multiplex",
-	"vless":       "uuid flow packet_encoding tls transport network multiplex",
+	"vless":       "uuid flow encryption packet_encoding tls transport network multiplex",
 	"vmess":       "uuid security alter_id packet_encoding tls transport network multiplex",
-	"hysteria2":   "password tls obfs up_mbps down_mbps server_ports hop_interval network",
+	"hysteria2":   "password tls obfs up_mbps down_mbps server_ports hop_interval hop_interval_max bbr_profile disable_chrome_parrot network",
 	"tuic":        "uuid password tls congestion_control udp_relay_mode zero_rtt_handshake heartbeat network",
-	"anytls":      "password tls",
+	"anytls":      "password tls idle_session_check_interval idle_session_timeout min_idle_session client_metadata",
+	"shadowtls":   "version password tls",
+	"snell":       "version psk userkey reuse obfs_mode obfs_host network",
 	"wireguard":   "local_address private_key peer_public_key pre_shared_key reserved mtu persistent_keepalive_interval workers peers network",
 }
 
@@ -136,8 +138,12 @@ func validProtocol(kind string, o map[string]any) bool {
 	case "vless":
 		uuid, _ := o["uuid"].(string)
 		flow, _ := o["flow"].(string)
-		return uuidPattern.MatchString(uuid) && (flow == "" || flow == "xtls-rprx-vision") && optionalChoice(o, "packet_encoding", "", "packetaddr", "xudp")
-	case "vmess", "hysteria2", "tuic", "anytls":
+		enc, _ := o["encryption"].(string)
+		return uuidPattern.MatchString(uuid) &&
+			(flow == "" || flow == "xtls-rprx-vision") &&
+			len(enc) <= 512 &&
+			optionalChoice(o, "packet_encoding", "", "packetaddr", "xudp")
+	case "vmess", "hysteria2", "tuic", "anytls", "shadowtls", "snell":
 		return validModernProtocol(kind, o)
 	case "wireguard":
 		return validWireGuard(o)

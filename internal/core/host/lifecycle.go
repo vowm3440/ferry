@@ -3,7 +3,9 @@ package host
 import (
 	"context"
 	"ferry/internal/core/compile"
+	"ferry/internal/core/xraybridge"
 	"ferry/internal/spec"
+	"github.com/sagernet/sing-box/option"
 	"time"
 )
 
@@ -22,23 +24,23 @@ func (h *Host) start(ctx context.Context, s spec.RunSpec) error {
 		return h.fail(userError("用户态内核不支持 TUN，请安装并启用系统服务"))
 	}
 	effective := h.effectiveSpec(s)
-	options, err := compile.Compile(effective)
+	options, bridge, err := h.prepareOptions(ctx, effective)
 	if err != nil {
-		return h.fail(userError(err.Error()))
-	}
-	if err := h.loadRuleSets(effective, &options); err != nil {
 		return h.fail(err)
 	}
 	if !hasClashAPI {
+		_ = bridge.Close()
 		return h.fail(userError("当前内核构建未启用 Clash API"))
 	}
 	running, err := newInstance(options, effective, h.logs, h.cachePath)
 	if err != nil {
+		_ = bridge.Close()
 		if s.Inbound.Tun.Enabled {
 			return h.fail(userError("TUN 启动失败，请检查网络适配器冲突或系统服务权限，可退回系统代理模式"))
 		}
 		return h.fail(err)
 	}
+	running.bridge = bridge
 	if ctx.Err() != nil {
 		if err := running.close(); err != nil {
 			return h.fail(err)
@@ -47,6 +49,30 @@ func (h *Host) start(ctx context.Context, s spec.RunSpec) error {
 	}
 	h.attachRunning(running, s)
 	return nil
+}
+
+func (h *Host) prepareOptions(ctx context.Context, effective spec.RunSpec) (option.Options, *xraybridge.Process, error) {
+	bridge, endpoints, err := xraybridge.Start(ctx, effective.XrayBridge, effective.Nodes)
+	if err != nil {
+		return option.Options{}, nil, userError(err.Error())
+	}
+	var compileBridges map[string]compile.BridgeEndpoint
+	if len(endpoints) > 0 {
+		compileBridges = make(map[string]compile.BridgeEndpoint, len(endpoints))
+		for id, ep := range endpoints {
+			compileBridges[id] = compile.BridgeEndpoint{Port: ep.Port, Username: ep.Username, Password: ep.Password}
+		}
+	}
+	options, err := compile.CompileWithBridge(effective, compileBridges)
+	if err != nil {
+		_ = bridge.Close()
+		return option.Options{}, nil, userError(err.Error())
+	}
+	if err := h.loadRuleSets(effective, &options); err != nil {
+		_ = bridge.Close()
+		return option.Options{}, nil, err
+	}
+	return options, bridge, nil
 }
 
 func (h *Host) attachRunning(running *instance, s spec.RunSpec) {
@@ -64,7 +90,12 @@ func (h *Host) attachRunning(running *instance, s spec.RunSpec) {
 	}
 	h.state.Status, h.state.Mode, h.state.Error = "running", s.Mode, ""
 	if h.ruleSets != nil {
-		h.ruleSets.SetLocalProxyPort(s.Inbound.MixedPort)
+		h.ruleSets.SetLocalProxyPort(0)
+		if s.Mode == "direct" {
+			h.ruleSets.SetProxyDialer(nil)
+		} else {
+			h.ruleSets.SetProxyDialer(safeRuleSetProxyDialer(running))
+		}
 	}
 }
 
@@ -98,6 +129,7 @@ func (h *Host) detach() {
 	h.connCacheAt = time.Time{}
 	if h.ruleSets != nil {
 		h.ruleSets.SetLocalProxyPort(0)
+		h.ruleSets.SetProxyDialer(nil)
 	}
 }
 

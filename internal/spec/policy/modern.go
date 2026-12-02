@@ -15,7 +15,13 @@ func validModernProtocol(kind string, o map[string]any) bool {
 			optionalInteger(o, "alter_id", 0, 65535) &&
 			optionalChoice(o, "packet_encoding", "", "packetaddr", "xudp")
 	}
+	if kind == "snell" {
+		return validSnell(o)
+	}
 	tls, _ := o["tls"].(map[string]any)
+	if kind == "shadowtls" {
+		return validShadowTLS(o, tls)
+	}
 	if !requiredString(o, "password") || tls["enabled"] != true {
 		return false
 	}
@@ -25,7 +31,48 @@ func validModernProtocol(kind string, o map[string]any) bool {
 	if kind == "hysteria2" {
 		return validHysteria2(o)
 	}
+	if kind == "anytls" {
+		return validAnyTLS(o)
+	}
 	return true
+}
+
+func validShadowTLS(o, tls map[string]any) bool {
+	if tls["enabled"] != true || !optionalInteger(o, "version", 1, 3) {
+		return false
+	}
+	if ver, ok := o["version"].(float64); ok && ver >= 2 && !requiredString(o, "password") {
+		return false
+	}
+	return true
+}
+
+func validSnell(o map[string]any) bool {
+	if !requiredString(o, "psk") {
+		return false
+	}
+	if !integer(o["version"], 4, 4) && !integer(o["version"], 6, 6) {
+		return false
+	}
+	if v, exists := o["reuse"]; exists {
+		if _, ok := v.(bool); !ok {
+			return false
+		}
+	}
+	return optionalChoice(o, "obfs_mode", "", "none", "http", "tls")
+}
+
+func validAnyTLS(o map[string]any) bool {
+	if value, exists := o["idle_session_check_interval"]; exists && !validDuration(value, time.Second, 24*time.Hour) {
+		return false
+	}
+	if value, exists := o["idle_session_timeout"]; exists && !validDuration(value, time.Second, 24*time.Hour) {
+		return false
+	}
+	if !optionalInteger(o, "min_idle_session", 0, 1024) {
+		return false
+	}
+	return optionalStrings(o, "client_metadata", 256)
 }
 
 func validTUIC(o map[string]any, uuid string) bool {
@@ -52,6 +99,17 @@ func validHysteria2(o map[string]any) bool {
 	}
 	if value, exists := o["hop_interval"]; exists && !validDuration(value, 5*time.Second, 24*time.Hour) {
 		return false
+	}
+	if value, exists := o["hop_interval_max"]; exists && !validDuration(value, 5*time.Second, 24*time.Hour) {
+		return false
+	}
+	if !optionalChoice(o, "bbr_profile", "", "standard", "conservative", "aggressive") {
+		return false
+	}
+	if value, exists := o["disable_chrome_parrot"]; exists {
+		if _, ok := value.(bool); !ok {
+			return false
+		}
 	}
 	if value, exists := o["obfs"]; exists {
 		obfs, ok := value.(map[string]any)

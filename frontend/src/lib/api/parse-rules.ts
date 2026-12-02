@@ -4,7 +4,18 @@
  */
 
 import { asRecord, isRecord, readArray, readBool, readNumber, readString, readStringArray } from '../guard';
-import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
+import type {
+  AppGroup,
+  ApplyPresetResult,
+  CustomRuleSet,
+  ImportPreview,
+  LazyPresetOptions,
+  PackImportResult,
+  PackPreview,
+  Rule,
+  RuleSetInfo,
+  RuleTestResult,
+} from './types-rules';
 
 /** 动作缺失时保持空串：界面把它显示成「未知」，不会冒充成代理或直连。 */
 export function parseRule(value: unknown): Rule {
@@ -110,9 +121,11 @@ export function parseLazyPresetOptions(value: unknown): LazyPresetOptions {
     replaceExisting: readBool(source, 'replaceExisting', true),
     enableAds: readBool(source, 'enableAds', true),
     enableAi: readBool(source, 'enableAi', true),
+    createAiGroup: readBool(source, 'createAiGroup', false),
     enableAppleSteam: readBool(source, 'enableAppleSteam', true),
     enableCnSplit: readBool(source, 'enableCnSplit', true),
     enableSplitDns: readBool(source, 'enableSplitDns', true),
+    enableFakeIpFilter: readBool(source, 'enableFakeIpFilter', true),
     intranetDns: readString(source, 'intranetDns'),
     intranetDomains: readStringArray(source, 'intranetDomains'),
   };
@@ -126,5 +139,37 @@ export function parseApplyPresetResult(value: unknown): ApplyPresetResult {
     appGroupCount: readNumber(source, 'appGroupCount'),
     dnsRuleCount: readNumber(source, 'dnsRuleCount'),
     missingRuleSets: readStringArray(source, 'missingRuleSets'),
+  };
+}
+
+export function parsePackPreview(value: unknown): PackPreview {
+  const source = asRecord(value);
+  const description = readString(source, 'description');
+  const warnings = readStringArray(source, 'warnings').filter((item) => item !== '');
+  return {
+    name: readString(source, 'name'),
+    ...(description === '' ? {} : { description }),
+    ruleSetCount: readNumber(source, 'ruleSetCount'),
+    appGroupCount: readNumber(source, 'appGroupCount'),
+    preRuleCount: readNumber(source, 'preRuleCount'),
+    postRuleCount: readNumber(source, 'postRuleCount'),
+    groupCount: readNumber(source, 'groupCount'),
+    hostCount: readNumber(source, 'hostCount'),
+    dnsServerCount: readNumber(source, 'dnsServerCount'),
+    dnsRuleCount: readNumber(source, 'dnsRuleCount'),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
+}
+
+export function parsePackImportResult(value: unknown): PackImportResult {
+  const source = asRecord(value);
+  return {
+    addedRules: readNumber(source, 'addedRules'),
+    addedRuleSets: readNumber(source, 'addedRuleSets'),
+    addedAppGroups: readNumber(source, 'addedAppGroups'),
+    addedGroups: readNumber(source, 'addedGroups'),
+    addedHosts: readNumber(source, 'addedHosts'),
+    addedDnsServers: readNumber(source, 'addedDnsServers'),
+    addedDnsRules: readNumber(source, 'addedDnsRules'),
   };
 }

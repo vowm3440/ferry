@@ -34,37 +34,50 @@ func compileDNS(s spec.RunSpec) map[string]any {
 			rules = append(rules, compileDNSRule(s, rule))
 		}
 	}
+	dhcpServers, dhcpRules := compileDHCPIntranetDNS(s.DNS)
+	servers = append(servers, dhcpServers...)
+	rules = append(rules, dhcpRules...)
 	if s.DNS.Mode == "fakeip" {
+		if len(s.DNS.FakeIPFilter) > 0 {
+			bypass := routing.BuildDNSDomains(s, s.DNS.FakeIPFilter)
+			bypass["action"] = "route"
+			bypass["server"] = "__dns_direct"
+			rules = append(rules, bypass)
+		}
 		servers = append(servers, compileFakeIPServer(s.DNS.Strategy))
 		rules = append(rules, map[string]any{"inbound": inbounds, "query_type": qtypes, "action": "route", "server": "__dns_fakeip"})
 	}
 	return map[string]any{
-		"servers":           servers,
-		"rules":             rules,
-		"final":             "__dns_remote",
-		"strategy":          s.DNS.Strategy,
-		"independent_cache": true,
+		"servers":    servers,
+		"rules":      rules,
+		"final":      "__dns_remote",
+		"strategy":   s.DNS.Strategy,
+		"optimistic": true,
 	}
 }
 
 func compileDNSServers(s spec.RunSpec) []any {
-	remoteSrv, remoteNeeds := dnsServer(s.DNS.Remote, "__dns_remote", defaultProxy(s))
-	directSrv, directNeeds := dnsServer(s.DNS.Direct, "__dns_direct", "__direct")
-	needsBootstrap := remoteNeeds || directNeeds
+	directSrv, directNeeds := dnsServer(s.DNS.Direct, "__dns_direct", "__direct", "__dns_bootstrap")
+	bootstrapTag := "__dns_bootstrap"
+	if !directNeeds && s.DNS.Direct != "local" {
+		bootstrapTag = "__dns_direct"
+	}
+	remoteSrv, remoteNeeds := dnsServer(s.DNS.Remote, "__dns_remote", defaultProxy(s), bootstrapTag)
+	needsBootstrap := directNeeds || (bootstrapTag == "__dns_bootstrap" && remoteNeeds)
 	servers := []any{remoteSrv, directSrv}
 	for _, srv := range s.DNS.Servers {
 		detour := "__direct"
 		if srv.Detour == "proxy" {
 			detour = defaultProxy(s)
 		}
-		compiledSrv, srvNeeds := dnsServer(srv.Address, customDNSTag(srv.ID), detour)
-		if srvNeeds {
+		compiledSrv, srvNeeds := dnsServer(srv.Address, customDNSTag(srv.ID), detour, bootstrapTag)
+		if srvNeeds && bootstrapTag == "__dns_bootstrap" {
 			needsBootstrap = true
 		}
 		servers = append(servers, compiledSrv)
 	}
 	if needsBootstrap {
-		servers = append(servers, map[string]any{"type": "udp", "tag": "__dns_bootstrap", "server": "223.5.5.5"})
+		servers = append(servers, map[string]any{"type": "https", "tag": "__dns_bootstrap", "server": "223.5.5.5", "path": "/dns-query"})
 	}
 	return servers
 }
@@ -116,6 +129,37 @@ func compileFakeIPServer(strategy string) map[string]any {
 
 func customDNSTag(id string) string { return "__dns_custom_" + id }
 
+func compileDHCPIntranetDNS(cfg spec.DNS) ([]any, []any) {
+	if !cfg.AutoDHCPDNS || len(cfg.DHCPIntranet) == 0 {
+		return nil, nil
+	}
+	servers := make([]any, 0, len(cfg.DHCPIntranet))
+	rules := make([]any, 0, len(cfg.DHCPIntranet))
+	for i, entry := range cfg.DHCPIntranet {
+		tag := "__dns_dhcp_" + strconv.Itoa(i)
+		servers = append(servers, map[string]any{
+			"type":        "udp",
+			"tag":         tag,
+			"server":      strings.TrimSpace(entry.ServerIP),
+			"server_port": 53,
+		})
+		suffixes := make([]string, 0, len(entry.Suffixes))
+		for _, raw := range entry.Suffixes {
+			if s := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "."); s != "" {
+				suffixes = append(suffixes, s)
+			}
+		}
+		if len(suffixes) > 0 {
+			rules = append(rules, map[string]any{
+				"domain_suffix": suffixes,
+				"action":        "route",
+				"server":        tag,
+			})
+		}
+	}
+	return servers, rules
+}
+
 func compileDNSRule(s spec.RunSpec, rule spec.DNSRule) map[string]any {
 	compiled := routing.BuildDNSDomains(s, rule.Domains)
 	compiled["action"] = "route"
@@ -131,8 +175,8 @@ func compileDNSRule(s spec.RunSpec, rule spec.DNSRule) map[string]any {
 }
 
 // dnsServer compiles a validated DNS URL or "local" into a sing-box DNS server object.
-// It also reports whether the server uses a domain hostname requiring __dns_bootstrap.
-func dnsServer(address, tag, detour string) (map[string]any, bool) {
+// It also reports whether the server uses a domain hostname requiring a domain_resolver.
+func dnsServer(address, tag, detour, bootstrapTag string) (map[string]any, bool) {
 	if address == "local" {
 		return map[string]any{"type": "local", "tag": tag}, false
 	}
@@ -156,7 +200,7 @@ func dnsServer(address, tag, detour string) (map[string]any, bool) {
 	_, err := netip.ParseAddr(host)
 	needsBootstrap := err != nil
 	if needsBootstrap {
-		result["domain_resolver"] = "__dns_bootstrap"
+		result["domain_resolver"] = bootstrapTag
 	}
 	return result, needsBootstrap
 }

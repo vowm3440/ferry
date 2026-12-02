@@ -1,8 +1,6 @@
 <script lang="ts">
   import { formatBytes } from '../../lib/format';
-  import { appName } from '../../lib/conns-view';
   import { tr } from '../../lib/i18n/index.svelte';
-  import { conns } from '../../lib/stores/conns.svelte';
   import { core } from '../../lib/stores/core.svelte';
   import { nav } from '../../lib/stores/nav.svelte';
 
@@ -14,28 +12,14 @@
   }
 
   const topApps = $derived.by<readonly AppTrafficRow[]>(() => {
-    if (!core.running || conns.list.length === 0) return [];
-    const map = new Map<string, { total: number; conns: number }>();
-    for (const item of conns.list) {
-      const name = appName(item);
-      const prev = map.get(name);
-      const bytes = Math.max(0, item.up) + Math.max(0, item.down);
-      if (prev === undefined) {
-        map.set(name, { total: bytes, conns: 1 });
-      } else {
-        prev.total += bytes;
-        prev.conns += 1;
-      }
-    }
-    const sorted = [...map.entries()]
-      .sort((a, b) => b[1].total - a[1].total || b[1].conns - a[1].conns)
-      .slice(0, 5);
-    const maxBytes = sorted[0]?.[1].total ?? 0;
-    return sorted.map(([name, stat]) => ({
-      name,
-      total: stat.total,
-      conns: stat.conns,
-      ratio: maxBytes > 0 ? Math.max(4, Math.round((stat.total / maxBytes) * 100)) : 0,
+    const raw = core.traffic?.topApps;
+    if (!core.running || raw === undefined || raw.length === 0) return [];
+    const maxBytes = raw[0]?.totalBytes ?? 0;
+    return raw.slice(0, 5).map((item) => ({
+      name: item.name || tr('未知应用', 'Unknown App'),
+      total: Math.max(0, item.totalBytes),
+      conns: Math.max(0, item.conns),
+      ratio: maxBytes > 0 ? Math.max(4, Math.round((Math.max(0, item.totalBytes) / maxBytes) * 100)) : 0,
     }));
   });
 </script>

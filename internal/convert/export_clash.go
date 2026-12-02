@@ -14,11 +14,12 @@ func exportClash(o map[string]any) (map[string]any, error) {
 		kind = "socks5"
 	}
 	r := map[string]any{"type": kind, "server": o["server"], "port": o["server_port"]}
-	for _, key := range []string{"uuid", "username", "password"} {
+	for _, key := range []string{"uuid", "username", "password", "psk", "userkey", "reuse"} {
 		if value, ok := o[key]; ok {
 			r[key] = value
 		}
 	}
+	exportClashProtocolExtras(kind, r, o)
 	for key, field := range map[string]string{"flow": "flow", "method": "cipher", "security": "cipher", "alter_id": "alterId", "up_mbps": "up", "down_mbps": "down", "congestion_control": "congestion-controller", "udp_relay_mode": "udp-relay-mode"} {
 		if value, ok := o[key]; ok {
 			r[field] = value
@@ -48,6 +49,22 @@ func exportClash(o map[string]any) (map[string]any, error) {
 		}
 	}
 	return r, nil
+}
+
+func exportClashProtocolExtras(kind string, r, o map[string]any) {
+	if (kind == "shadowtls" || kind == "snell") && o["version"] != nil {
+		r["version"] = o["version"]
+	}
+	if kind == "snell" && (o["obfs_mode"] != nil || o["obfs_host"] != nil) {
+		obfs := map[string]any{}
+		if v, ok := o["obfs_mode"]; ok {
+			obfs["mode"] = v
+		}
+		if v, ok := o["obfs_host"]; ok {
+			obfs["host"] = v
+		}
+		r["obfs-opts"] = obfs
+	}
 }
 
 func exportClashTLS(r, o map[string]any) error {
@@ -89,6 +106,14 @@ func exportClashTransport(r, o map[string]any) error {
 			r["ws-opts"] = opts
 		case "grpc":
 			r["grpc-opts"] = map[string]any{"grpc-service-name": transport["service_name"]}
+		case "xhttp":
+			opts := map[string]any{}
+			for _, key := range []string{"path", "host", "mode", "headers"} {
+				if value, ok := transport[key]; ok {
+					opts[key] = value
+				}
+			}
+			r["xhttp-opts"] = opts
 		default:
 			return errors.New("此传输方式尚不支持 Clash 导出")
 		}

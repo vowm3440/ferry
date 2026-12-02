@@ -138,11 +138,11 @@ interface InboundStatus { mixedPort: number; allowLan: boolean }
 
 服务全名为 `ferry/internal/app.Subs`，已支持 `List`、`AddFromText`、`AddFromURL`、`AddFromURLWithUA`、`AddFromFile`、`Update`、`UpdateAll`、`Rename`、`SetAutoUpdate`、`SetUserAgent`、`Remove`、`Export`、`ExportNode`、`LanShareStart`、`LanShareStartOn`、`LanShareStop`、`LanShareStatus`、`LanShareInterfaces`、`CaptureScreenQR`、`ShareDeepLink`。
 
-- `AddFromText` 接受逐行 URI 或 base64 包装的 URI 列表；VLESS/Trojan 支持 TCP、WS 和受限 TLS，SS 支持三种 AEAD 方法，SOCKS 固定为 v5。未知参数的非空值、重复参数、损坏的 URL 编码、冲突的 TLS 参数明确拒绝，不静默更改节点行为。
-- `skipped` 仅在导入返回值中包含；`List` 不重复保存导入报告。跳过原因不回显链接或凭据；跨订阅重复节点不新增，也不转移原订阅的所有权。
-- 导入与删除须先停止内核。首次链接导入替换开发配置的节点与分组，保留入站/DNS 等设置；后续导入追加；`Core.Configure` 则清除分享链接订阅记录。
-- 每次输入不超过 1 MiB，合并后的内核配置也不超过 1 MiB，最多 1024 个节点。失败时保留之前的订阅与配置。
-- 当前记录仅在本次会话有效；手动导入的 `urlMasked` 为空，`autoUpdate=false`，流量配额与到期时间为未知（0）。不宣称持久化或自动更新已经实现。
+- `AddFromText` / `AddFromURL` 接受逐行 URI、Base64 包装的 URI 列表、Clash YAML、sing-box JSON 与 SIP008 文档；支持 VLESS/VMess/Trojan/Shadowsocks（含 SS2022）/Hysteria2（含端口跳跃与 `1.14` 扩展字段）/TUIC/AnyTLS（含会话池参数）/ShadowTLS（v1/v2/v3）/Snell（v4/v6）/WireGuard（含多 Peer）/SOCKS/HTTP 及 TLS/uTLS/Reality/ECH/WS/gRPC/HTTPUpgrade/HTTP/QUIC/Multiplex；支持带 `#订阅名` 片段的订阅链接（发请求前剥离，自动提取为默认订阅名），以及 `Content-Disposition` 文件名、`profile-web-page-url`、`support-url` 与 `announce` 机场元信息解析。安全边界字段严格拒绝，第三方非协议元字段安全忽略或单条跳过。
+- `skipped` 仅在导入返回值中包含；`List` 不重复保存完整导入报告。跳过原因不回显链接或凭据；跨订阅重复节点不新增，也不转移原订阅的所有权；同订阅内重名节点自动加序号去重。
+- 运行中支持热重载导入、更新、过滤与删除（无需先停止内核）。首次链接导入替换开发配置的节点与分组，保留入站/DNS 等设置；后续导入追加；`Core.Configure` 则清除分享链接订阅记录。
+- 单份订阅原始输入上限 10 MiB，合并后的内核 `RunSpec` 线缆上限为 4 MiB，最多 1024 个节点。失败时保留之前的订阅与配置。
+- 订阅、过滤规则与原始节点快照均经 Windows DPAPI 加密持久化保存并支持定时自动更新；手动导入的 `urlMasked` 为空，`autoUpdate=false`，流量配额与到期时间在节点名称未包含用量提示时为未知（0）。
 
 ### 3.3 Rules
 | 方法 | 说明 |
@@ -265,9 +265,10 @@ interface Settings {
 - `Nodes.Get(ctx, id)` / `Nodes.SaveNode(ctx, NodeInput)` / `Nodes.CloneNode(ctx, id, newTag, detour)` / `Nodes.RemoveNode(ctx, id)` / `Nodes.SetAlias(ctx, id, alias)`：单节点工坊，出站 JSON 强制经 `policy.SanitizeOutbound` 净化；自定义别名在订阅更新时按原 `Tag` 自动继承。
 - `Nodes.PruneTimedOut(ctx)`：批量清理最近测速超时的未引用节点，返回 `{ removed, skipped }`。
 - `Nodes.InspectExit(ctx, nodeID)`（IPC `POST /v1/nodes/exit`）：直接经目标节点的 `sing-box` 出站 `DialContext` 探测真实落地出口 IP、国家地区、ASN 与运营商，不打断当前上网连接。
-- `Group` 扩展：`type` 支持 `select | urltest | fallback`（粘性故障转移，默认容差 `5000ms`），新增 `tolerance`、`interruptExist`、`matchRegex`、`excludeRegex`、`sourceSubIds` 动态正则策略组字段。
-- `Subs.SetFilter(ctx, id, SubFilter)`：配置并立即应用订阅级节点正则排除/保留与重命名前缀/替换流水线。
-- `Rule.Action` 新增 `direct_fragment`：编译为 `sing-box` 原生直连 + `tls_fragment: true` 抗 SNI 阻断路由规则。
+- `Group` 扩展：`type` 支持 `select | urltest | fallback`（真·有序故障转移，底层编译为 `selector` + `ferry-core` 有序健康探针控制器，支持 `stickyFallback` 切换“主节点恢复自动回切”与“强粘性保持直至当前节点断连”），新增 `tolerance`、`interruptExist`、`stickyFallback`、`matchRegex`、`excludeRegex`、`sourceSubIds` 动态正则策略组字段。
+- `Subs.SetFilter(ctx, id, SubFilter)`：配置并立即应用订阅级节点正则排除/保留与重命名前缀/替换流水线（基于持久化原始节点快照 `RawNodes` 无损可逆重算）。
+- `Rule.Action` 新增 `direct_fragment`：编译为 `sing-box` 原生直连 + `tls_fragment: true` + `tls_record_fragment: true`，并自动前置同条件 `UDP 443 -> reject`（屏蔽 QUIC 秒回退 TCP）与 `__dns_remote` 干净解析规则。
+- `Subscription` 扩展（`v0.6.0`）：新增 `webPageUrl`、`supportUrl`（经公网 HTTP/HTTPS 安全校验）与 `announce`（支持 `base64:` 解码），支持从 `Content-Disposition` 提取默认订阅名。
 - `DNS.Hosts`（`HostEntry{ domain, ips }[]`）：编译为前置 `type: "hosts"` (`__dns_hosts`) 静态映射表；`SettingsValue.GitHubMirror` 配置可选的公网 HTTPS GitHub 加速镜像前缀（经 `POST /v1/rulesets/mirror` 同步至内核规则集管理器并受 SSRF 校验）。
 - `Rules.ExportPack(ctx, name, desc)` / `Rules.PreviewPack(ctx, content)` / `Rules.ImportPack(ctx, content, mode)`：无凭据 `.ferry-pack.json`（`ferry-pack-v1`）配置包导出、校验预览与前置/后置/替换导入。
 
@@ -302,3 +303,31 @@ interface Settings {
 - **导入节点流量用量自动检测与离线切节点**：
   - `Subscription` 新增可选字段 `remainingBytes?: number`；除解析 HTTP `subscription-userinfo` 响应头（兼容大小写与浮点/科学计数法）外，对粘贴/文件/二维码/URL 导入的文本注释（`# subscription-userinfo:`、`STATUS=...`）及节点名称（如 `已用流量：... / 总量：...`、`剩余流量：...`、`套餐到期：...`）自动提取已用流量、总流量、剩余流量与到期时间，并在列表读取时为既有导入记录自动补全。
   - `Core.SelectNode(ctx, groupId, nodeId)` 支持在内核未启动时预先切换并持久化选中节点（`state.dat` `selected` 字段向后兼容），内核启动后自动应用至对应策略组。
+
+## 10. 2026-12-02 `v0.7.0` 隐私防护、AI/开发者专属分流与企业网络共存接口扩展
+
+- **隐私防漏与高级路由选项（`SettingsValue` / `RunSpec`）**：
+  - `SettingsValue` 新增 `blockQuic?: boolean`（非局域网流量拦截 `UDP 443` 强制回落 HTTP/2 TCP）、`blockWebRtc?: boolean`（拦截 `UDP 3478/5349/19302` STUN/TURN 泄漏）与 `defaultInterface?: string`（显式绑定物理出口网卡，与 `auto_detect_interface` 互斥，化解企业 VPN 路由环路）。
+  - `TunSettings` 新增 `dnsMode?: string`（`"" | "hijack" | "native" | "disabled"`，对应 `sing-box` 原生 `tun.dns_mode`）。
+  - `DnsSettings` 新增 `fakeIpFilter?: string[]`（上限 256 条，在 FakeIP 兜底规则前定向由 `__dns_direct` 返回真实 IP）。
+  - 进程路由规则与 `AppGroup` 支持目录通配符自动归一（如 `D:\SteamLibrary\` 自动归一化为 `D:\SteamLibrary\*` 并编译为不区分大小写的 `process_path_regex`）。
+- **AI & 开发者专属包（`LazyPresetOptions`）**：
+  - `CommunityRuleSets()` 扩充 `gemini`（`google-gemini.srs`）、`perplexity`（`perplexity.srs`）、`xai`（`xai.srs`）；`ag-ai-dev` 扩展覆盖 `Cursor.exe`、`Windsurf.exe`、`Antigravity.exe`、`claude.exe`、`codex.exe`、`Code.exe`、`git.exe`、`gh.exe`。
+  - `LazyPresetOptions` 新增 `createAiGroup?: boolean`（一键创建排除 HK/CN 的动态正则粘性故障转移组 `g-ai-fixed` 并将 AI 规则定向至此组）与 `enableFakeIpFilter?: boolean`（自动写入推荐 `DefaultFakeIPFilter()` 列表）。
+- **系统隐私与 Windows 实用工具（`System` 服务）**：
+  - `System.InspectLeaks(ctx) (LeakReport, error)`：并发检测直连与代理 IPv4/IPv6 出口，并审计加密 DNS、TUN 严格路由、QUIC 与 WebRTC 防护状态，返回分级诊断结论（`safe | warn | leak`）。
+  - `System.ListUWPApps(ctx) ([]uwp.App, error)` 与 `System.SetUWPLoopback(ctx, sids []string) error`：纯 Go 零 CGO 调用 Windows 原生 `firewallapi.dll`（`NetworkIsolationEnumAppContainers` / `GetAppContainerConfig` / `SetAppContainerConfig`）管理 Microsoft Store / Copilot / Xbox 等 UWP 应用本机回环豁免。
+  - `System.PhysicalInterfaces(ctx) ([]LanInterface, error)`：枚举活跃物理网卡供企业 VPN 场景显式绑定 `defaultInterface`。
+  - `System.DefaultFakeIPFilter(ctx) ([]string, error)`：返回内置推荐的免 FakeIP 域名列表（微信/QQ/游戏联机、NTP 校时、Windows 连通性检测与内网后缀）。
+
+## 11. 2026-12-02 `v0.8.0` 内核升级、自动 DHCP 内网分流与沙箱化 `xray-core` 桥接辅核
+
+- **内核与 TLS 升级**：升级内嵌 `sing-box` 至稳定版 **`v1.14.7`**；`policy` 开放 `tls.engine`（`"go" | "windows"`）支持 Windows 原生系统 TLS 引擎。
+- **可选沙箱化 `xray-core` 桥接辅核（`XHTTP / SplitHTTP` & `VLESS-Encryption`）**：
+  - `SettingsValue` / `RunSpec` 新增 `xrayBridge: { enabled, binaryPath, sha256 }`；`Node` 新增 `needsBridge?: "xray"`。
+  - `convert` 全面支持 VLESS/VMess/Trojan `XHTTP / SplitHTTP`（URI `type=xhttp|splithttp`、Clash `network: xhttp|splithttp` + `xhttp-opts`）与 `VLESS-Encryption` 导入导出；未启用桥接时混合订阅中的 Xray 节点安全编译为 `block` 不阻塞主核启动。
+  - `internal/xraypin` 与 `internal/core/xraybridge` 实施强制常时 SHA-256 锁定、禁止 UNC/相对路径/符号链接、配置与每次随机生成的 24 字节 SOCKS5 账号密码仅通过 `stdin` 管道传入（不写盘）、仅监听 `127.0.0.1`、并通过 Windows Job Object（`KILL_ON_JOB_CLOSE` + `ACTIVE_PROCESS=1` 禁止派生子进程 + UI 隔离）沙箱托管；`sing-box` 保留全部 TUN/FakeIP/规则分流控制权。
+  - `System.InspectXrayBinary(ctx, path) (BinaryInfo, error)`：零执行纯字节流校验本地 `xray.exe` 路径与 SHA-256 供用户核对锁定。
+- **自动 DHCP 内网分流 DNS**：
+  - `DnsSettings` 新增 `autoDhcpDns?: boolean`；内核启动/热重载时自动调用纯 Go `netmon.DiscoverDHCPIntranet()` 枚举活跃非 Ferry 网卡的私有 DHCP DNS 服务器与搜索后缀，在 FakeIP 规则前注入 `__dns_dhcp_<n>` 定向解析。
+  - `System.DHCPIntranetInfo(ctx) ([]DHCPIntranetInfo, error)`：按需探测并展示当前网络发现的 DHCP 内网 DNS 与域名后缀。

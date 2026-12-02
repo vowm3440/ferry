@@ -18,6 +18,12 @@ func (s RunSpec) validateSettings() error {
 	if err := validateTun(s.Inbound.Tun); err != nil {
 		return err
 	}
+	if s.Route.DefaultInterface != "" && (len(s.Route.DefaultInterface) > 128 || strings.ContainsFunc(s.Route.DefaultInterface, unicode.IsControl)) {
+		return errors.New("物理出口网卡名称无效")
+	}
+	if err := validateXrayBridge(s.XrayBridge); err != nil {
+		return err
+	}
 	if s.Inbound.MixedPort == 0 {
 		return errors.New("混合代理端口必须在 1 到 65535 之间")
 	}
@@ -39,6 +45,9 @@ func (s RunSpec) validateSettings() error {
 func validateTun(t Tun) error {
 	if t.Stack != "" && !oneOf(t.Stack, "mixed", "system", "gvisor") {
 		return errors.New("TUN 协议栈无效")
+	}
+	if t.DNSMode != "" && !oneOf(t.DNSMode, "hijack", "native", "disabled") {
+		return errors.New("TUN DNS 模式仅支持 hijack、native 或 disabled")
 	}
 	if t.MTU != 0 && (t.MTU < 1280 || t.MTU > 65535) {
 		return errors.New("TUN MTU 必须在 1280 到 65535 之间")

@@ -15,6 +15,9 @@ func CommunityRuleSets() []spec.RuleSet {
 	return []spec.RuleSet{
 		{ID: "openai", Name: "OpenAI / ChatGPT", URL: communityBase + "openai.srs", AutoUpdate: true, UpdateHours: 24},
 		{ID: "anthropic", Name: "Claude / Anthropic", URL: communityBase + "anthropic.srs", AutoUpdate: true, UpdateHours: 24},
+		{ID: "gemini", Name: "Google Gemini / AI Studio", URL: communityBase + "google-gemini.srs", AutoUpdate: true, UpdateHours: 24},
+		{ID: "perplexity", Name: "Perplexity AI", URL: communityBase + "perplexity.srs", AutoUpdate: true, UpdateHours: 24},
+		{ID: "xai", Name: "xAI / Grok", URL: communityBase + "xai.srs", AutoUpdate: true, UpdateHours: 24},
 		{ID: "apple-cn", Name: "Apple 国内直连", URL: communityBase + "apple-cn.srs", AutoUpdate: true, UpdateHours: 24},
 		{ID: "steam-cn", Name: "Steam 国内直连", URL: communityBase + "steam@cn.srs", AutoUpdate: true, UpdateHours: 24},
 		{ID: "ads", Name: "广告与跟踪拦截", URL: communityBase + "category-ads-all.srs", AutoUpdate: true, UpdateHours: 24},
@@ -25,36 +28,45 @@ func CommunityRuleSets() []spec.RuleSet {
 
 // LazyPresetOptions configures the one-click lazy split-routing preset.
 type LazyPresetOptions struct {
-	ReplaceExisting bool     `json:"replaceExisting"`
-	EnableAds       bool     `json:"enableAds"`
-	EnableAI        bool     `json:"enableAi"`
-	EnableAppleSteam bool    `json:"enableAppleSteam"`
-	EnableCNSplit   bool     `json:"enableCnSplit"`
-	EnableSplitDNS  bool     `json:"enableSplitDns"`
-	IntranetDNS     string   `json:"intranetDns"`
-	IntranetDomains []string `json:"intranetDomains"`
+	ReplaceExisting    bool     `json:"replaceExisting"`
+	EnableAds          bool     `json:"enableAds"`
+	EnableAI           bool     `json:"enableAi"`
+	CreateAIGroup      bool     `json:"createAiGroup,omitempty"`
+	EnableAppleSteam   bool     `json:"enableAppleSteam"`
+	EnableCNSplit      bool     `json:"enableCnSplit"`
+	EnableSplitDNS     bool     `json:"enableSplitDns"`
+	EnableFakeIPFilter bool     `json:"enableFakeIpFilter,omitempty"`
+	IntranetDNS        string   `json:"intranetDns"`
+	IntranetDomains    []string `json:"intranetDomains"`
 }
 
 func DefaultLazyPresetOptions() LazyPresetOptions {
 	return LazyPresetOptions{
-		ReplaceExisting:  true,
-		EnableAds:        true,
-		EnableAI:         true,
-		EnableAppleSteam: true,
-		EnableCNSplit:    true,
-		EnableSplitDNS:   true,
-		IntranetDomains:  []string{"*.corp", "*.local", "*.lan", "*.internal", "*.home.arpa"},
+		ReplaceExisting:    true,
+		EnableAds:          true,
+		EnableAI:           true,
+		CreateAIGroup:      false,
+		EnableAppleSteam:   true,
+		EnableCNSplit:      true,
+		EnableSplitDNS:     true,
+		EnableFakeIPFilter: true,
+		IntranetDomains:    []string{"*.corp", "*.local", "*.lan", "*.internal", "*.home.arpa"},
 	}
 }
 
 // BuildLazyPreset produces a validated RunSpec with curated SRS sets, app groups,
-// split routing rules, and anti-leak split DNS.
+// split routing rules, optional AI fixed-region group, and anti-leak split DNS.
 func BuildLazyPreset(base spec.RunSpec, opts LazyPresetOptions) (spec.RunSpec, error) {
 	next := base
 	next.RuleSets = mergeRuleSets(base.RuleSets, presetRuleSets(opts))
 	next.AppGroups = mergeAppGroups(base.AppGroups, presetAppGroups(opts))
 	proxyTarget := presetProxyTarget(base)
-	presetRules := buildPresetRules(opts, proxyTarget)
+	aiTarget := proxyTarget
+	if opts.EnableAI && opts.CreateAIGroup {
+		next.Groups = mergeAIFixedGroup(base.Groups)
+		aiTarget = aiFixedGroupID
+	}
+	presetRules := buildPresetRules(opts, proxyTarget, aiTarget)
 	next.Rules = assemblePresetRules(base.Rules, presetRules, opts.ReplaceExisting)
 	if opts.EnableSplitDNS {
 		next.DNS = buildPresetDNS(base.DNS, opts)
@@ -63,6 +75,29 @@ func BuildLazyPreset(base spec.RunSpec, opts LazyPresetOptions) (spec.RunSpec, e
 		return spec.RunSpec{}, err
 	}
 	return next, nil
+}
+
+const aiFixedGroupID = "g-ai-fixed"
+
+func mergeAIFixedGroup(existing []spec.Group) []spec.Group {
+	grp := spec.Group{
+		ID:             aiFixedGroupID,
+		Name:           "AI 专属固定地区",
+		Type:           "fallback",
+		Members:        []string{"__direct"},
+		TestURL:        "https://cp.cloudflare.com/generate_204",
+		Interval:       "3m",
+		InterruptExist: true,
+		StickyFallback: true,
+		MatchRegex:     `(?i)US|美国|JP|日本|SG|新加坡|TW|台湾|UK|英国|DE|德国|NL|荷兰`,
+		ExcludeRegex:   `(?i)HK|香港|CN|中国|剩余|到期|官网|倍率`,
+	}
+	out := slices.Clone(existing)
+	if idx := slices.IndexFunc(out, func(g spec.Group) bool { return g.ID == aiFixedGroupID }); idx >= 0 {
+		out[idx] = grp
+		return out
+	}
+	return append(out, grp)
 }
 
 func presetProxyTarget(s spec.RunSpec) string {
@@ -82,7 +117,7 @@ func presetRuleSets(opts LazyPresetOptions) []spec.RuleSet {
 		ids = append(ids, "ads")
 	}
 	if opts.EnableAI {
-		ids = append(ids, "openai", "anthropic")
+		ids = append(ids, "openai", "anthropic", "gemini", "perplexity", "xai")
 	}
 	if opts.EnableAppleSteam {
 		ids = append(ids, "apple-cn", "steam-cn")
@@ -101,7 +136,7 @@ func presetAppGroups(opts LazyPresetOptions) []spec.AppGroup {
 	if opts.EnableAI {
 		groups = append(groups, spec.AppGroup{
 			ID: "ag-ai-dev", Name: "AI 与开发工具",
-			Apps: []string{"Cursor.exe", "Code.exe", "Antigravity.exe", "git.exe", "gh.exe"},
+			Apps: []string{"Cursor.exe", "Windsurf.exe", "Antigravity.exe", "claude.exe", "codex.exe", "Code.exe", "git.exe", "gh.exe"},
 		})
 	}
 	if opts.EnableAppleSteam {
@@ -113,7 +148,7 @@ func presetAppGroups(opts LazyPresetOptions) []spec.AppGroup {
 	return groups
 }
 
-func buildPresetRules(opts LazyPresetOptions, proxyTarget string) []spec.Rule {
+func buildPresetRules(opts LazyPresetOptions, proxyTarget, aiTarget string) []spec.Rule {
 	var rules []spec.Rule
 	if opts.EnableAds {
 		rules = append(rules, spec.Rule{
@@ -129,23 +164,29 @@ func buildPresetRules(opts LazyPresetOptions, proxyTarget string) []spec.Rule {
 			Network: "any", Action: "direct", ResolveBefore: false,
 		})
 	}
-	rules = append(rules, buildServicePresetRules(opts, proxyTarget)...)
+	rules = append(rules, buildServicePresetRules(opts, proxyTarget, aiTarget)...)
 	return rules
 }
 
-func buildServicePresetRules(opts LazyPresetOptions, proxyTarget string) []spec.Rule {
+func buildServicePresetRules(opts LazyPresetOptions, proxyTarget, aiTarget string) []spec.Rule {
 	var rules []spec.Rule
 	if opts.EnableAI {
 		rules = append(rules,
 			spec.Rule{
 				ID: "preset-ai-apps", Name: "AI 与开发工具代理", Enabled: true,
 				Apps: []string{spec.AppGroupPrefix + "ag-ai-dev"}, Hosts: []string{}, Ports: []string{},
-				Network: "any", Action: "proxy", TargetID: proxyTarget, ResolveBefore: false,
+				Network: "any", Action: "proxy", TargetID: aiTarget, ResolveBefore: false,
 			},
 			spec.Rule{
-				ID: "preset-ai-domains", Name: "AI 服务分流 (OpenAI / Claude)", Enabled: true,
-				Apps: []string{}, Hosts: []string{"ruleset:openai", "ruleset:anthropic"}, Ports: []string{},
-				Network: "any", Action: "proxy", TargetID: proxyTarget, ResolveBefore: false,
+				ID: "preset-ai-domains", Name: "AI 服务分流 (OpenAI / Claude / Gemini / AI IDE)", Enabled: true,
+				Apps: []string{},
+				Hosts: []string{
+					"ruleset:openai", "ruleset:anthropic", "ruleset:gemini", "ruleset:perplexity", "ruleset:xai",
+					"*.cursor.sh", "*.cursor.com", "*.codeium.com", "*.windsurf.com",
+					"generativelanguage.googleapis.com", "aistudio.google.com",
+				},
+				Ports:   []string{},
+				Network: "any", Action: "proxy", TargetID: aiTarget, ResolveBefore: false,
 			},
 		)
 	}
@@ -217,6 +258,9 @@ func buildPresetDNS(base spec.DNS, opts LazyPresetOptions) spec.DNS {
 		})
 	}
 	dns.Rules = rules
+	if opts.EnableFakeIPFilter && len(dns.FakeIPFilter) == 0 {
+		dns.FakeIPFilter = spec.DefaultFakeIPFilter()
+	}
 	return dns
 }
 

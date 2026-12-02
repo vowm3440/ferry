@@ -28,7 +28,7 @@ func TestLifecycleModeSelectionAndProxyEgress(t *testing.T) {
 	if err := h.Start(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
-	if state := h.Status(); state.Status != "running" || state.CoreVersion != "1.14.4" {
+	if state := h.Status(); state.Status != "running" || state.CoreVersion != "1.14.7" {
 		t.Fatalf("错误运行状态: %+v", state)
 	}
 	if err := h.SetMode(context.Background(), "global"); err != nil {

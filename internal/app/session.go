@@ -33,6 +33,7 @@ type Session struct {
 	emitMu     sync.RWMutex
 	emitter    func(string, any)
 	inspection inspectionState
+	proxyMu         sync.RWMutex
 	proxy           ProxyController
 	serviceCtrl     ServiceController
 	lan             lanState
@@ -67,7 +68,7 @@ func (s *Session) state(ctx context.Context) ipc.State {
 	state.Mode = s.config.Mode
 	state.Version = release.Version
 	if state.CoreVersion == "" {
-		state.CoreVersion = "1.14.4"
+		state.CoreVersion = "1.14.7"
 	}
 	return state
 }

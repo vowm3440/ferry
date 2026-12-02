@@ -6,6 +6,7 @@ import (
 	"gopkg.in/yaml.v3"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -111,7 +112,11 @@ func documentNodes(items []any, kind string) (Result, map[string]string, []any, 
 			continue
 		}
 		if previous, exists := names[name]; exists && previous != node.ID {
-			return result, nil, nil, nil, errors.New("订阅含重复或保留的节点名称")
+			if previous == "__direct" || previous == "__block" {
+				return result, nil, nil, nil, errors.New("订阅含保留的内置节点名称")
+			}
+			name = uniqueDocumentNodeName(name, names)
+			node.Tag = name
 		}
 		names[name] = node.ID
 		if seen[node.ID] {
@@ -124,6 +129,15 @@ func documentNodes(items []any, kind string) (Result, map[string]string, []any, 
 		result.Nodes = append(result.Nodes, node)
 	}
 	return result, names, groups, pending, nil
+}
+
+func uniqueDocumentNodeName(base string, names map[string]string) string {
+	for suffix := 2; ; suffix++ {
+		candidate := base + " (" + strconv.Itoa(suffix) + ")"
+		if _, exists := names[candidate]; !exists {
+			return candidate
+		}
+	}
 }
 
 func recordBuiltinOutbound(raw map[string]any, names map[string]string) error {

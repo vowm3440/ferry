@@ -13,17 +13,29 @@ import (
 
 const ProxyTag = "proxy"
 
+// BridgeEndpoint identifies an authenticated loopback SOCKS5 bridge port for a
+// node handled by an auxiliary core (such as sandboxed xray-core).
+type BridgeEndpoint struct {
+	Port     uint16
+	Username string
+	Password string
+}
+
 // ExtraInboundTag returns the compiled sing-box inbound tag for a PortBinding.
 func ExtraInboundTag(id string) string { return "in-bind-" + id }
 
 func Compile(s spec.RunSpec) (option.Options, error) {
+	return CompileWithBridge(s, nil)
+}
+
+func CompileWithBridge(s spec.RunSpec, bridges map[string]BridgeEndpoint) (option.Options, error) {
 	if err := s.Validate(); err != nil {
 		return option.Options{}, err
 	}
 	if len(s.Nodes) == 0 {
 		return option.Options{}, errors.New("请先配置至少一个代理节点")
 	}
-	outbounds, endpoints, err := compileOutbounds(s)
+	outbounds, endpoints, err := compileOutbounds(s, bridges)
 	if err != nil {
 		return option.Options{}, err
 	}
@@ -71,24 +83,23 @@ func compileInbounds(s spec.RunSpec) []any {
 		})
 	}
 	if s.Inbound.Tun.Enabled {
-		inbounds = append(inbounds, compileTunInbound(s.Inbound.Tun, s.DNS.Strategy == "ipv4_only"))
+		inbounds = append(inbounds, compileTunInbound(s.Inbound.Tun))
 	}
 	return inbounds
 }
 
-func compileTunInbound(t spec.Tun, ipv4Only bool) map[string]any {
+func compileTunInbound(t spec.Tun) map[string]any {
 	stack := t.Stack
 	if stack == "" {
 		stack = "mixed"
 	}
 	mtu := t.MTU
 	if mtu == 0 {
-		mtu = 9000
+		mtu = 1500
 	}
+	// Always capture IPv6 on TUN (combined with ip_version=6 reject under ipv4_only)
+	// so dual-stack hosts cannot leak WebRTC/BT literal IPv6 traffic outside TUN.
 	address := []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"}
-	if ipv4Only {
-		address = []string{"172.19.0.1/30"}
-	}
 	tun := map[string]any{
 		"type":           "tun",
 		"tag":            "__tun",
@@ -98,6 +109,9 @@ func compileTunInbound(t spec.Tun, ipv4Only bool) map[string]any {
 		"auto_route":     true,
 		"strict_route":   t.StrictRoute,
 		"stack":          stack,
+	}
+	if t.DNSMode != "" {
+		tun["dns_mode"] = t.DNSMode
 	}
 	if len(t.Excludes) > 0 {
 		tun["route_exclude_address"] = t.Excludes

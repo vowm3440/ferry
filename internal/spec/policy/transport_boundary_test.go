@@ -70,6 +70,7 @@ func TestTransportsPreserveURLPathAndHeaderValues(t *testing.T) {
 	for _, transport := range []string{
 		`{"type":"ws","path":"/proxy?token=PRIVATE-SENTINEL","headers":{"Host":"cdn.example.com","X-Session":"opaque-token"}}`,
 		`{"type":"http","path":"/proxy","headers":{"User-Agent":"Ferry test"}}`,
+		`{"type":"http","path":"/proxy","headers":{"Host":["a.example.com","b.example.com"]}}`,
 		`{"type":"grpc","service_name":"proxy.Service/With-Separator"}`,
 		`{"type":"grpc"}`,
 	} {
@@ -91,7 +92,10 @@ func TestTransportsRejectUnknownOrFilesystemOptions(t *testing.T) {
 		"headers_not_object": `{"type":"http","headers":[]}`, "empty_header": `{"type":"ws","headers":{"":"value"}}`,
 		"header_name_injection":  `{"type":"ws","headers":{"X-Header\r\nInjected":"value"}}`,
 		"header_value_injection": `{"type":"ws","headers":{"X-Header":"value\r\nInjected: PRIVATE-SENTINEL"}}`,
-		"header_value_type":      `{"type":"ws","headers":{"X-Header":["a","b"]}}`,
+		"header_array_injection": `{"type":"http","headers":{"X-Header":["ok","bad\r\nInjected"]}}`,
+		"header_value_type":      `{"type":"ws","headers":{"X-Header":123}}`,
+		"header_array_elem_type": `{"type":"http","headers":{"X-Header":["a",123]}}`,
+		"header_array_empty":     `{"type":"http","headers":{"X-Header":[]}}`,
 		"header_name_too_long":   `{"type":"ws","headers":{"` + strings.Repeat("X", 129) + `":"value"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {

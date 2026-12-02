@@ -12,6 +12,7 @@ import (
 type latencyValue struct {
 	Milliseconds int    `json:"latencyMs"`
 	Status       string `json:"status"`
+	Source       string `json:"source,omitempty"`
 }
 type inspectionState struct {
 	mu                sync.Mutex
@@ -80,13 +81,16 @@ func (s *Session) markTesting(ids []string) {
 	s.setLatencies(values)
 }
 func (s *Session) markLatency(ids []string, delays map[string]int) {
+	s.markLatencyWithSource(ids, delays, "http")
+}
+func (s *Session) markLatencyWithSource(ids []string, delays map[string]int, source string) {
 	values := map[string]latencyValue{}
 	for _, id := range ids {
 		status := "ok"
 		if delays[id] < 0 {
 			status = "timeout"
 		}
-		values[id] = latencyValue{Milliseconds: delays[id], Status: status}
+		values[id] = latencyValue{Milliseconds: delays[id], Status: status, Source: source}
 	}
 	s.setLatencies(values)
 }

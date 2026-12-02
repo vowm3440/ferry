@@ -132,6 +132,24 @@
     <div><dt>{tr('自动更新', 'Auto Update')}</dt><dd class="num">{(void i18n.locale, autoUpdateText(sub))}</dd></div>
   </dl>
 
+  {#if (sub.webPageUrl !== undefined && sub.webPageUrl !== '') || (sub.supportUrl !== undefined && sub.supportUrl !== '')}
+    <div class="meta-links">
+      {#if sub.webPageUrl !== undefined && sub.webPageUrl !== ''}
+        <a class="meta-link" href={sub.webPageUrl} target="_blank" rel="noopener noreferrer">
+          <Icon name="nodes" size={13} />{tr('官网 / 续费', 'Portal / Renew')}
+        </a>
+      {/if}
+      {#if sub.supportUrl !== undefined && sub.supportUrl !== ''}
+        <a class="meta-link" href={sub.supportUrl} target="_blank" rel="noopener noreferrer">
+          <Icon name="link" size={13} />{tr('客服支持', 'Support')}
+        </a>
+      {/if}
+    </div>
+  {/if}
+  {#if sub.announce !== undefined && sub.announce !== ''}
+    <div class="inline-note announce"><Icon name="info" /><span>{sub.announce}</span></div>
+  {/if}
+
   {#if updating}
     <div class="progress" role="status">
       <span class="spin"><Icon name="refresh" size={14} /></span>
@@ -248,6 +266,34 @@
 
   .kv dd {
     margin: 0;
+  }
+
+  .meta-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .meta-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--accent);
+    text-decoration: none;
+    transition: background var(--dur), border-color var(--dur);
+  }
+
+  .meta-link:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .announce {
+    font-size: 12px;
   }
 
   .progress {

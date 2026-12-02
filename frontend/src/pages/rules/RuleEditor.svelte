@@ -119,7 +119,7 @@
 
     <label class="field">
       <span class="label">{tr('应用程序', 'Applications')}</span>
-      <textarea class="control mono" name="rule-apps" rows="3" spellcheck="false" placeholder={tr('每行一个：进程名（chrome.exe）或完整路径；留空表示任意', 'One per line: process name (chrome.exe) or full path; blank for any')} aria-invalid={problems.apps !== ''} value={form.appsText} oninput={(event) => patch({ appsText: event.currentTarget.value })}></textarea>
+      <textarea class="control mono" name="rule-apps" rows="3" spellcheck="false" placeholder={tr('每行一个：进程名（chrome.exe）、完整路径或目录通配符（D:\\SteamLibrary\\*）；留空表示任意', 'One per line: process name (chrome.exe), full path, or folder glob (D:\\SteamLibrary\\*); blank for any')} aria-invalid={problems.apps !== ''} value={form.appsText} oninput={(event) => patch({ appsText: event.currentTarget.value })}></textarea>
       {#if problems.apps !== ''}<span class="hint err" role="alert">{problems.apps}</span>{/if}
     </label>
     {#if caps.has(CAP_APP_GROUPS) && rules.groups.length > 0}
