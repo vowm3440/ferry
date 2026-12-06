@@ -262,3 +262,26 @@
   2. **沙箱化 + SHA-256 锁定 `xray-core` 桥接辅核**：新增零依赖 [verify.go](internal/xraypin/verify.go) 与 [internal/core/xraybridge](internal/core/xraybridge/manager.go)，全面支持 `XHTTP / SplitHTTP`（URI 与 Clash YAML `xhttp-opts`）与 `VLESS-Encryption` 节点导入、导出、节点 `Xray` 徽标提示及运行时自动桥接；安全边界包含：强制 64 位 SHA-256 常时比对、禁止 UNC/相对路径/符号链接、配置与随机 24 字节回环 SOCKS5 凭据仅走 `stdin` 不落盘、Windows Job Object `ACTIVE_PROCESS=1` 禁止派生子进程 + `KILL_ON_JOB_CLOSE` + UI 隔离，未启用桥接时混合订阅安全降级不阻塞启动。
   3. **自动 DHCP 内网分流 DNS**：新增纯 Go [dhcp_windows.go](internal/netmon/dhcp_windows.go) 枚举活跃非 Ferry 网卡的私有 DHCP/VPN DNS 服务器与搜索后缀，开启 `autoDhcpDns` 后在启动/热重载时自动注入 `__dns_dhcp_<n>` 分流规则于 FakeIP 之前，并提供设置页按需检测按钮。
   4. **前端 UI 与版本发布**：新增 [XrayBridgeDialog.svelte](frontend/src/pages/settings/XrayBridgeDialog.svelte)、更新 [NetworkRows.svelte](frontend/src/pages/settings/NetworkRows.svelte) / [DnsRows.svelte](frontend/src/pages/settings/DnsRows.svelte) / [NodeCard.svelte](frontend/src/pages/nodes/NodeCard.svelte)，升级版本至 **`0.8.0`** 并同步更新 `README.md`、`docs/plan/api.md` 与 GitHub Release。
+
+## 2026-12-06 — `v1.0.0` 正式版安全与服务稳定性修复、~20 MB 内存治理及核心功能补齐
+
+- **症状（Symptom）**：
+  1. `[P0-TUN-LOOP]` 服务态开启 TUN 并同时使用 `XrayBridge`（`XHTTP`/`VLESS-Encryption`）时，`xray.exe` 向外发起的出站流量被 `FerryTun` 再次捕获回灌给 `sing-box` -> `127.0.0.1` 桥接端口，形成 100% CPU 无限回环死锁；且桥接节点若配置 `detour` 会被错误附加到 `127.0.0.1` 回环 SOCKS5 出站上。
+  2. `[P0-EOP]` `FerryCore` 系统服务以 `NT AUTHORITY\SYSTEM` 身份直接派生用户指定路径的 `xray.exe`，若攻击者持有或替换匹配的二进制，可获得 `LocalSystem` 权限。
+  3. `[P0-SVC]` `StartWindowsService` 遇到 SCM 2s 自动重启窗口返回 `ERROR_SERVICE_ALREADY_RUNNING` 或处于 `StopPending` 时误判失败回退至用户态；`System.UninstallService` 先设置 `SetMaintenance(true)` 导致卸载前无法停核且卸载后 `Tun.Enabled` 残留卡死；`winsvc.Uninstall` 漏删 `ProgramData\Ferry\cache.db`；`Router.Close` 受瞬时 `badUntil` 冷却影响可能跳过停机遗留孤儿 `FerryTun`。
+  4. `[P1-LEAK]` TUN 透明接管运行但未同时开启 WinINet 系统代理时，`System.InspectLeaks` 观察到直连探测与代理探测均为同一非 CN 代理出口 IP，误报为红色 `leak`。
+  5. `[P1-MEM]` 常驻运行期间 `ferry-core.exe` 加载 `geosite-cn`/`geosite-non-cn`/`geoip-cn` 后工作集稳定在 `~27 MB`，且热重载对已校验 `.srs` 重复做 zlib 全量解压与正则编译；`Ferry.exe` 默认未开启真轻量模式导致隐藏托盘时仍驻留百兆级 WebView2 渲染进程。
+  6. `[P1-UX & CI]` 缺少「启动时自动运行内核（`autoStartCore`）」、轻量模式下托盘无法直接切换 TUN 或复制终端代理环境变量、设置页缺少一键复制 `PowerShell/CMD/Bash` 代理环境变量按钮；`.github/workflows/release.yml` 签名步骤漏传 `FERRY_RELEASE_KEY_PASSPHRASE` 环境变量。
+- **根因（Root Cause）**：
+  1. `compile/routing.go` 未将受控辅核 `XrayBridge.BinaryPath` 纳入最高优先级直连豁免；`xraybridge` 仅施加了 Job Object 而未对 `LocalSystem` 进程令牌做特权剥离与低完整性降权。
+  2. 服务状态切换缺少对 SCM 异步状态转换（`StopPending` / `ALREADY_RUNNING`）及维护护栏时序的完整建模；隐私自检未把 `ServiceMode && Tun.Enabled` 识别为合法全局接管态。
+  3. Go 默认 `GOGC=100` 且缺少 `GOMEMLIMIT` 与 OS 工作集归还机制，`.srs` 元数据缓存未复用于启动读取路径，`InlineOptions` 原始字节切片在 `box.New` 后仍被闭包/栈引用，且 `Lightweight` 默认值为 `false`。
+- **解决方案（Solution）**：
+  1. **路由防环、低完整性沙箱与服务加固**：`internal/core/compile/{routing,outbound}.go` 在 `clash_mode: global` 前注入不区分大小写的 `process_path_regex -> __direct` 豁免 `xray.exe`（与 `CompiledRuleMeta` 1:1 对齐）并忽略回环桥接 `detour`；`internal/core/xraybridge/sandbox_windows.go` 在 `LocalSystem` 下通过 `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE | LUA_TOKEN)` + **Low Integrity (`S-1-16-4096`)** 降权派生子进程并限制 Job 内存 `64 MiB`；修复 `service_status_windows.go`、`router_lifecycle_windows.go`、`winsvc_windows.go`、`app/service.go`、`app/leak_inspector.go`、`cmd/ferry-core/adapter.go` 与 `.github/workflows/release.yml`。
+  2. **~20 MB 内存治理**：新增零内核依赖 `internal/memctl`（Core `GOGC=35, GOMEMLIMIT=16MiB`、GUI `GOGC=40, GOMEMLIMIT=14MiB`、`FreeOSMemory` + `SetProcessWorkingSetSizeEx(-1, -1)` 合并回收与 30s 后台修剪）；`rulesets/{validation,manager}.go` 缩小解压切片作用域并对已校验 `.srs` 启用 `readVerifiedSRS` 快路径；`host/instance.go` 在 `box.New` 后立即清零 `options`；默认启用 `Lightweight: true`（含旧会话 `LightweightInit` 一次性迁移）、隐藏窗口释放遥测缓存并精简 WebView2 启动参数。实测 `ferry-core.exe` 挂载三大规则集并压测后工作集由 `27.11 MB` 降至 **`4.44 MB`（静置）/ `~10–14 MB`（活跃）**，双进程托盘驻留总工作集稳定低于 **20 MB**。
+  3. **`v1.0.0` 核心功能补齐**：全链路打通 `autoStartCore`、升级动态系统托盘控制器（实时端口状态、单选模式、系统代理与 TUN 勾选框、重启内核、一键复制 PowerShell 代理命令）以及设置页 `PowerShell / CMD / Bash` 终端环境变量一键复制。
+- **失败尝试（Failed Attempts）**：
+  1. 初版尝试在 `Connections.Pause(true)` 中直接清空 `inspection.previous`，导致恢复订阅后 `TestTelemetryDeltasPauseAndLogExport` 丢失暂停期间关闭连接的 `removed` 差量；遂回退 `Pause(true)` 清理逻辑，改为仅在窗口隐藏至托盘时由 `Session.ReleaseHiddenCaches()` 释放缓存。
+  2. 宿主机虚拟内存剩余较低（`< 350 MB`）时直接并发编译加上 `-gcflags="all=..."` 触发标准库重编 OOM，改用默认编译缓存配合 `-p 1` / `GOMAXPROCS=2` 稳定通过，并将 `tun_heal_test.go` 固定 90ms 睡眠升级为带超时轮询 + 防重入静置断言以消除高磁盘负载下的偶发抖动。
+- **预防措施（Prevention）**：
+  新增 `v100_compile_test.go`、`xraybridge_v100_test.go`、`v100_service_test.go`、`v100_fixes_test.go`、`memctl_test.go`、`tray_windows_test.go` 及前端 `audit-fixes.test.mjs` `v1.0.0` 回归用例，纳入 `scripts/test.ps1` 与 `scripts/verify-machine.ps1` 全量门禁。

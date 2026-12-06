@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"ferry/internal/memctl"
 	"ferry/internal/routing"
 	"ferry/internal/spec"
 	"ferry/internal/spec/policy"
@@ -29,6 +30,9 @@ func (h *Host) TestRule(ctx context.Context, input telemetry.RuleTestRequest) (t
 	}
 	if !policy.Host(input.Host) || input.Port < 1 || input.Port > 65535 || len(input.App) > 32768 || strings.ContainsAny(input.App, "\x00\r\n") || (input.Network != "tcp" && input.Network != "udp") {
 		return telemetry.RuleTestResult{}, errors.New("规则测试的应用、主机、端口或网络类型无效")
+	}
+	if len(input.Config.ReferencedRuleSets()) > 0 {
+		defer memctl.ReclaimAsync()
 	}
 	ctx, err := h.ruleTestContext(ctx, input.Config)
 	if err != nil {

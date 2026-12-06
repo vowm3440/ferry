@@ -5,75 +5,201 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
+	"sync"
 	"time"
 
 	"ferry/internal/app"
+	"ferry/internal/release"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
+type traySnapshot struct {
+	running    bool
+	mode       string
+	sysProxyOn bool
+	tunOn      bool
+	mixedPort  int
+	lang       string
+}
+
 type trayLabels struct {
-	show, start, stop          string
+	show, start, stop, restart string
 	rule, global, direct       string
-	proxyOn, proxyOff, quit    string
+	sysProxy, tun, copyEnv     string
+	quit                       string
+}
+
+type trayController struct {
+	mu      sync.Mutex
+	tray    *application.SystemTray
+	desktop *application.App
+	winCtrl *windowController
+	session *app.Session
+	state   traySnapshot
 }
 
 func trayLabelsFor(lang string) trayLabels {
 	if lang == "en-US" {
 		return trayLabels{
-			show: "Show Ferry", start: "Start Core", stop: "Stop Core",
+			show: "Show Ferry", start: "Start Core", stop: "Stop Core", restart: "Restart Core",
 			rule: "Rule Mode", global: "Global Mode", direct: "Direct Mode",
-			proxyOn: "Enable System Proxy", proxyOff: "Restore System Proxy", quit: "Quit Ferry",
+			sysProxy: "System Proxy", tun: "TUN Mode",
+			copyEnv: "Copy Terminal Proxy (PowerShell)", quit: "Quit Ferry",
 		}
 	}
 	return trayLabels{
-		show: "显示 Ferry", start: "启动内核", stop: "停止内核",
+		show: "显示 Ferry", start: "启动内核", stop: "停止内核", restart: "重启内核",
 		rule: "规则模式", global: "全局模式", direct: "直连模式",
-		proxyOn: "开启系统代理", proxyOff: "恢复原系统代理", quit: "退出 Ferry",
+		sysProxy: "系统代理", tun: "TUN 模式",
+		copyEnv: "复制终端代理命令 (PowerShell)", quit: "退出 Ferry",
 	}
 }
 
-func buildTrayMenu(desktop *application.App, winCtrl *windowController, session *app.Session, lang string) *application.Menu {
-	labels := trayLabelsFor(lang)
+func terminalProxyPowerShell(port int) string {
+	if port < 1 || port > 65535 {
+		port = 7890
+	}
+	return fmt.Sprintf(`$env:HTTP_PROXY="http://127.0.0.1:%d"; $env:HTTPS_PROXY="http://127.0.0.1:%d"; $env:ALL_PROXY="socks5://127.0.0.1:%d"`, port, port, port)
+}
+
+func trayTooltipText(s traySnapshot) string {
+	if s.lang == "en-US" {
+		if !s.running {
+			return fmt.Sprintf("Ferry v%s · Stopped", release.Version)
+		}
+		if s.tunOn {
+			return fmt.Sprintf("Ferry v%s · Running (TUN)", release.Version)
+		}
+		if s.sysProxyOn {
+			return fmt.Sprintf("Ferry v%s · Running (SysProxy)", release.Version)
+		}
+		return fmt.Sprintf("Ferry v%s · Running", release.Version)
+	}
+	if !s.running {
+		return fmt.Sprintf("Ferry v%s · 已停止", release.Version)
+	}
+	if s.tunOn {
+		return fmt.Sprintf("Ferry v%s · 运行中 (TUN)", release.Version)
+	}
+	if s.sysProxyOn {
+		return fmt.Sprintf("Ferry v%s · 运行中 (系统代理)", release.Version)
+	}
+	return fmt.Sprintf("Ferry v%s · 运行中", release.Version)
+}
+
+func setupTray(desktop *application.App, winCtrl *windowController, session *app.Session, initialLang string) *trayController {
+	tray := desktop.SystemTray.New()
+	tray.SetIcon(trayIcon())
+	ctrl := &trayController{
+		tray:    tray,
+		desktop: desktop,
+		winCtrl: winCtrl,
+		session: session,
+		state:   traySnapshot{mode: "rule", mixedPort: 7890, lang: initialLang},
+	}
+	tray.OnClick(func() { winCtrl.Show() })
+	tray.SetTooltip(trayTooltipText(ctrl.state))
+	tray.SetMenu(ctrl.buildMenu(ctrl.state))
+	session.SetLanguageHook(func(lang string) {
+		ctrl.mu.Lock()
+		ctrl.state.lang = lang
+		snap := ctrl.state
+		ctrl.mu.Unlock()
+		tray.SetTooltip(trayTooltipText(snap))
+		tray.SetMenu(ctrl.buildMenu(snap))
+	})
+	go ctrl.Refresh(context.Background())
+	return ctrl
+}
+
+func (c *trayController) Refresh(ctx context.Context) {
+	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	core, _, settingsSvc := c.session.Services()
+	st := core.Status(qctx)
+	cfg, _ := settingsSvc.Get(qctx)
+	px, _ := c.session.System().SysProxyStatus(qctx)
+	tun, _ := c.session.System().TunStatus(qctx)
+	next := traySnapshot{
+		running:    st.Status == "running",
+		mode:       st.Mode,
+		sysProxyOn: px.Enabled,
+		tunOn:      tun.Enabled,
+		mixedPort:  cfg.MixedPort,
+		lang:       cfg.Language,
+	}
+	c.mu.Lock()
+	if next == c.state {
+		c.mu.Unlock()
+		return
+	}
+	c.state = next
+	c.mu.Unlock()
+	c.tray.SetTooltip(trayTooltipText(next))
+	c.tray.SetMenu(c.buildMenu(next))
+}
+
+func (c *trayController) buildMenu(s traySnapshot) *application.Menu {
+	labels := trayLabelsFor(s.lang)
 	menu := application.NewMenu()
-	menu.Add(labels.show).OnClick(func(*application.Context) { winCtrl.Show() })
-	core, _, _ := session.Services()
-	add := func(label string, action func(context.Context) error) {
-		menu.Add(label).OnClick(func(*application.Context) { go trayAction(desktop, action) })
+	menu.Add(labels.show).OnClick(func(*application.Context) { c.winCtrl.Show() })
+	core, _, _ := c.session.Services()
+	if s.running {
+		menu.Add(labels.stop).OnClick(func(*application.Context) { go c.runAction(core.Stop) })
+		menu.Add(labels.restart).OnClick(func(*application.Context) { go c.runAction(core.Restart) })
+	} else {
+		menu.Add(labels.start).OnClick(func(*application.Context) { go c.runAction(core.Start) })
 	}
-	add(labels.start, core.Start)
-	add(labels.stop, core.Stop)
 	menu.AddSeparator()
-	for _, mode := range []struct{ label, value string }{{labels.rule, "rule"}, {labels.global, "global"}, {labels.direct, "direct"}} {
-		value := mode.value
-		add(mode.label, func(ctx context.Context) error { return core.SetMode(ctx, value) })
-	}
-	add(labels.proxyOn, func(ctx context.Context) error { return session.System().SetSysProxy(ctx, true) })
-	add(labels.proxyOff, func(ctx context.Context) error { return session.System().SetSysProxy(ctx, false) })
+	c.addModeItems(menu, labels, core, s.mode)
 	menu.AddSeparator()
-	menu.Add(labels.quit).OnClick(func(*application.Context) { winCtrl.MarkQuitting(); desktop.Quit() })
+	c.addToggleAndCopyItems(menu, labels, s)
+	menu.AddSeparator()
+	menu.Add(labels.quit).OnClick(func(*application.Context) { c.winCtrl.MarkQuitting(); c.desktop.Quit() })
 	return menu
 }
 
-func setupTray(desktop *application.App, winCtrl *windowController, session *app.Session, initialLang string) {
-	tray := desktop.SystemTray.New()
-	tray.SetIcon(trayIcon())
-	tray.SetTooltip("Ferry")
-	tray.OnClick(func() { winCtrl.Show() })
-	tray.SetMenu(buildTrayMenu(desktop, winCtrl, session, initialLang))
-	session.SetLanguageHook(func(lang string) {
-		tray.SetMenu(buildTrayMenu(desktop, winCtrl, session, lang))
+func (c *trayController) addModeItems(menu *application.Menu, labels trayLabels, core *app.Core, activeMode string) {
+	modes := []struct{ label, value string }{
+		{labels.rule, "rule"},
+		{labels.global, "global"},
+		{labels.direct, "direct"},
+	}
+	for _, m := range modes {
+		val := m.value
+		menu.AddRadio(m.label, activeMode == val).OnClick(func(*application.Context) {
+			go c.runAction(func(ctx context.Context) error { return core.SetMode(ctx, val) })
+		})
+	}
+}
+
+func (c *trayController) addToggleAndCopyItems(menu *application.Menu, labels trayLabels, s traySnapshot) {
+	nextProxy := !s.sysProxyOn
+	menu.AddCheckbox(labels.sysProxy, s.sysProxyOn).OnClick(func(*application.Context) {
+		go c.runAction(func(ctx context.Context) error { return c.session.System().SetSysProxy(ctx, nextProxy) })
+	})
+	nextTun := !s.tunOn
+	menu.AddCheckbox(labels.tun, s.tunOn).OnClick(func(*application.Context) {
+		go c.runAction(func(ctx context.Context) error { return c.session.System().SetTun(ctx, nextTun) })
+	})
+	port := s.mixedPort
+	menu.Add(labels.copyEnv).OnClick(func(*application.Context) {
+		c.desktop.Clipboard.SetText(terminalProxyPowerShell(port))
 	})
 }
 
-func trayAction(desktop *application.App, action func(context.Context) error) {
+func (c *trayController) runAction(action func(context.Context) error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := action(ctx); err != nil {
-		desktop.Dialog.Error().SetTitle("Ferry").SetMessage(err.Error()).Show()
+	err := action(ctx)
+	c.Refresh(ctx)
+	if err != nil {
+		c.desktop.Dialog.Error().SetTitle("Ferry").SetMessage(err.Error()).Show()
 	}
 }
 

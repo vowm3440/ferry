@@ -28,12 +28,13 @@ type savedSubscription struct {
 }
 
 type savedSession struct {
-	Version   int                 `json:"version"`
-	Config    spec.RunSpec        `json:"config"`
-	Settings  SettingsValue       `json:"settings"`
-	Favorites map[string]bool     `json:"favorites"`
-	Subs      []savedSubscription `json:"subscriptions"`
-	Selected  map[string]string   `json:"selected,omitempty"`
+	Version         int                 `json:"version"`
+	LightweightInit bool                `json:"lightweightInit,omitempty"`
+	Config          spec.RunSpec        `json:"config"`
+	Settings        SettingsValue       `json:"settings"`
+	Favorites       map[string]bool     `json:"favorites"`
+	Subs            []savedSubscription `json:"subscriptions"`
+	Selected        map[string]string   `json:"selected,omitempty"`
 }
 
 func NewPersistentSession(remote Remote, storage Storage) (*Session, error) {
@@ -57,7 +58,7 @@ func NewPersistentSession(remote Remote, storage Storage) (*Session, error) {
 // Caller holds session.mu and must replace shared slices before modifying
 // their contents. Maps and subscription ownership lists are copied here.
 func (s *Session) snapshot() savedSession {
-	state := savedSession{Version: 1, Config: s.config, Settings: s.settings,
+	state := savedSession{Version: 1, LightweightInit: true, Config: s.config, Settings: s.settings,
 		Favorites: maps.Clone(s.favorites), Selected: maps.Clone(s.selected), Subs: []savedSubscription{}}
 	state.Config.Inbound.ExtraInbounds = cloneExtraInbounds(s.config.Inbound.ExtraInbounds)
 	state.Config.RuleSets = slices.Clone(s.config.RuleSets)
@@ -132,6 +133,10 @@ func decodeSession(data []byte) (savedSession, error) {
 		return state, errors.New("已保存订阅数据不一致")
 	}
 	state.Settings = fromSpec(state.Settings, state.Config)
+	if !state.LightweightInit {
+		state.Settings.Lightweight = true
+		state.LightweightInit = true
+	}
 	return state, nil
 }
 

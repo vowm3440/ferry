@@ -10,6 +10,7 @@ import (
 	"errors"
 	"ferry/internal/core/host"
 	"ferry/internal/ipc"
+	"ferry/internal/memctl"
 	"io"
 	"net/http"
 	"os"
@@ -228,6 +229,7 @@ func Uninstall() error {
 		_ = os.Remove(paths.ServiceMetaPath)
 		_ = os.Remove(paths.ClientAuthPath)
 		_ = os.Remove(paths.ServiceCorePath)
+		_ = os.Remove(filepath.Join(paths.DataDir, "cache.db"))
 	}
 	return nil
 }
@@ -333,6 +335,10 @@ func (r *serviceRunner) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 		return false, 1
 	}
 	coreHost := host.NewService(r.paths.RuleSetsDir)
+	memctl.ReclaimAsync()
+	trimCtx, trimCancel := context.WithCancel(context.Background())
+	defer trimCancel()
+	go memctl.StartBackgroundTrimmer(trimCtx, 30*time.Second)
 	server := &http.Server{
 		Handler:           ipc.RequireVerifiedPeerWithToken(r.meta.Token, r.buildHandler(coreHost)),
 		ConnContext:       ipc.ServiceConnContext,

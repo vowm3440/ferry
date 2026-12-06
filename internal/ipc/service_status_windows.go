@@ -80,14 +80,32 @@ func StartWindowsService(name string) error {
 	}
 	defer windows.CloseServiceHandle(handle)
 	s := &mgr.Service{Name: name, Handle: handle}
+	if status, err := s.Query(); err == nil && status.State == svc.StopPending {
+		waitServiceStopped(s, 4*time.Second)
+	}
 	if status, err := s.Query(); err == nil && status.State == svc.Running && status.ProcessId != 0 {
 		return nil
 	} else if err == nil && status.State != svc.StartPending {
-		if err := s.Start(); err != nil {
+		if err := s.Start(); err != nil && !isBenignServiceStartErr(err) {
 			return errors.New("启动系统服务失败，请尝试修复服务")
 		}
 	}
 	return waitServiceStarted(s, 8*time.Second)
+}
+
+func isBenignServiceStartErr(err error) bool {
+	return errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING)
+}
+
+func waitServiceStopped(s *mgr.Service, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		status, err := s.Query()
+		if err != nil || status.State == svc.Stopped {
+			return
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
 }
 
 func waitServiceStarted(s *mgr.Service, timeout time.Duration) error {

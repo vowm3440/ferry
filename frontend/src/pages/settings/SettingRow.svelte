@@ -12,42 +12,60 @@
     wide?: boolean;
     /** 右侧控件。 */
     children?: Snippet;
+    /** 标题行下方的全宽内容区（如网络指纹明细面板）。 */
+    below?: Snippet;
   }
 
-  let { title, desc = '', tag = '', error = '', wide = false, children }: Props = $props();
+  let { title, desc = '', tag = '', error = '', wide = false, children, below }: Props = $props();
 </script>
 
 <div class="srow" class:wide>
-  <div class="grow">
-    <div class="t">
-      {title}
-      {#if tag !== ''}
-        <span class="pill phase">{tag}</span>
+  <div class="srow-head">
+    <div class="grow">
+      <div class="t">
+        {title}
+        {#if tag !== ''}
+          <span class="pill phase">{tag}</span>
+        {/if}
+      </div>
+      {#if desc !== ''}
+        <div class="d">{desc}</div>
+      {/if}
+      {#if error !== ''}
+        <div class="e" role="alert">{error}</div>
       {/if}
     </div>
-    {#if desc !== ''}
-      <div class="d">{desc}</div>
-    {/if}
-    {#if error !== ''}
-      <div class="e" role="alert">{error}</div>
+    {#if children}
+      <div class="ctl">{@render children()}</div>
     {/if}
   </div>
-  {#if children}
-    <div class="ctl">{@render children()}</div>
+  {#if below}
+    <div class="srow-below">{@render below()}</div>
   {/if}
 </div>
 
 <style>
   .srow {
     display: flex;
-    align-items: center;
-    gap: 12px;
+    flex-direction: column;
+    gap: 10px;
     padding: 12px 16px;
     border-bottom: 1px solid var(--border);
   }
 
   .srow:last-child {
     border-bottom: 0;
+  }
+
+  .srow-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .srow-below {
+    min-width: 0;
   }
 
   .grow {
@@ -84,7 +102,7 @@
   }
 
   @container content (max-width: 560px) {
-    .srow.wide {
+    .srow.wide .srow-head {
       flex-wrap: wrap;
     }
 

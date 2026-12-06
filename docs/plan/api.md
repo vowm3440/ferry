@@ -190,6 +190,7 @@ interface InboundStatus { mixedPort: number; allowLan: boolean }
 ```ts
 interface Settings {
   autoStart: boolean
+  autoStartCore?: boolean
   startMinimized: boolean
   lightweight: boolean
   language: 'zh-CN' | 'en-US'
@@ -331,3 +332,16 @@ interface Settings {
 - **自动 DHCP 内网分流 DNS**：
   - `DnsSettings` 新增 `autoDhcpDns?: boolean`；内核启动/热重载时自动调用纯 Go `netmon.DiscoverDHCPIntranet()` 枚举活跃非 Ferry 网卡的私有 DHCP DNS 服务器与搜索后缀，在 FakeIP 规则前注入 `__dns_dhcp_<n>` 定向解析。
   - `System.DHCPIntranetInfo(ctx) ([]DHCPIntranetInfo, error)`：按需探测并展示当前网络发现的 DHCP 内网 DNS 与域名后缀。
+
+## 12. 2026-12-06 `v1.0.0` 正式版：~20 MB 内存治理、服务与沙箱安全加固及核心体验闭环
+
+- **启动自动运行内核与终端代理复制（`SettingsValue` / 托盘 / 前端）**：
+  - `SettingsValue` 新增 `autoStartCore?: boolean`（启动 `Ferry.exe` 时若已存在可用节点且内核未运行，后台自动启动内核并按需恢复系统代理，错误仅记录状态不阻塞托盘驻留）。
+  - 系统托盘升级为动态实时同步控制器：标题栏实时展示内核运行态与混入端口，支持单选切换 `规则 / 全局 / 直连` 模式、免开窗直接勾选切换 `系统代理` 与 `TUN 模式`、重启内核及一键复制 PowerShell 终端代理环境变量；设置页「入站与网络」同步提供 `PowerShell / CMD / Bash` 一键复制按钮。
+- **~20 MB 内存治理与默认真轻量模式**：
+  - 新增零内核依赖 `internal/memctl`（`ferry-core` `GOGC=35` + `GOMEMLIMIT=16 MiB`、`Ferry` GUI `GOGC=40` + `GOMEMLIMIT=14 MiB`、合并触发 `debug.FreeOSMemory` + Win32 `SetProcessWorkingSetSizeEx(-1, -1)` 工作集裁剪与 30s 后台静默修剪）。
+  - `defaultSettings()` 默认启用 `lightweight: true` 并为旧版配置提供一次性平滑迁移（`lightweightInit`），关闭窗口隐藏到托盘时销毁 WebView2 渲染进程并调用 `Session.ReleaseHiddenCaches()` 清空连接快照缓存；`.srs` 规则集热重载命中已校验 `(size, modTime)` 时跳过重复解压与正则预编译，`box.New` 启动后立即置空原始 `InlineOptions` 切片。
+- **系统服务、TUN 环路与 `xray-core` 提权沙箱加固**：
+  - `compile/routing.go` & `outbound.go`：启用 `XrayBridge` 时在 `clash_mode: global` 之前自动注入 `process_path_regex -> __direct` 豁免规则（同步对齐 `CompiledRuleMeta`），消除 TUN 全局接管下的 100% CPU 自回环死锁，并跳过本地 `127.0.0.1` 桥接出站的冗余 `detour`。
+  - `xraybridge/sandbox_windows.go`：当 `FerryCore` 以 `LocalSystem` 服务态运行时，采用 `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE | LUA_TOKEN)` + **Low Integrity (`S-1-16-4096`)** 低完整性受限令牌派生 `xray.exe`，并在 Windows Job Object 上叠加 `64 MiB` 进程内存硬上限与 `GOMEMLIMIT=16MiB`。
+  - `ipc` & `winsvc` & `app`：`StartWindowsService` 等待 `StopPending` 并幂等兼容 SCM 2s 自动恢复的 `ERROR_SERVICE_ALREADY_RUNNING`；`Router.Close` 忽略瞬时探测冷却确保必停 `FerryTun`；`System.UninstallService` 先优雅停核并关闭 `Tun.Enabled` 后再置维护态且在原运行态下自动无缝回切用户态内核；`System.InspectLeaks` 准确识别 `FerryTun` 透明接管出口，消除误报 `leak`。

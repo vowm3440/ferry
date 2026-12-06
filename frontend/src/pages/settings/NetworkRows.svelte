@@ -13,6 +13,7 @@
   import Switch from '../../lib/components/Switch.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
   import { nodeDisplayName } from '../../lib/nodes-view';
+  import { terminalProxyEnvCommand, type TerminalShellKind } from '../../lib/settings-view';
   import { caps } from '../../lib/stores/caps.svelte';
   import { connection } from '../../lib/stores/connection.svelte';
   import { nodes } from '../../lib/stores/nodes.svelte';
@@ -154,6 +155,19 @@
       toasts.error(messageOfError(cause));
     }
   }
+
+  async function copyTerminalEnv(shell: TerminalShellKind): Promise<void> {
+    const parsed = Number.parseInt(portText.trim(), 10);
+    const resolved = Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : value.mixedPort;
+    const cmd = terminalProxyEnvCommand(shell, resolved);
+    try {
+      await copyText(cmd);
+      const name = shell === 'powershell' ? 'PowerShell' : shell === 'cmd' ? 'CMD' : 'Bash';
+      toasts.ok(tr(`已复制 ${name} 终端代理命令`, `Copied ${name} proxy command`));
+    } catch (cause: unknown) {
+      toasts.error(messageOfError(cause));
+    }
+  }
 </script>
 
 <SettingRow
@@ -180,6 +194,22 @@
         {probing ? tr('探测中…', 'Testing…') : tr('探测端口', 'Test Port')}
       </button>
     {/if}
+  </div>
+</SettingRow>
+<SettingRow
+  title={tr('终端代理环境变量', 'Terminal Proxy Env')}
+  desc={tr('一键复制当前混合端口的命令行环境变量（适用于 PowerShell / CMD / Git Bash / WSL）', 'Copy proxy environment commands for PowerShell, CMD, or Bash/WSL')}
+>
+  <div class="port-row wrap-row">
+    <button type="button" class="btn sm" onclick={() => void copyTerminalEnv('powershell')}>
+      <Icon name="copy" size={13} />PowerShell
+    </button>
+    <button type="button" class="btn sm" onclick={() => void copyTerminalEnv('cmd')}>
+      <Icon name="copy" size={13} />CMD
+    </button>
+    <button type="button" class="btn sm" onclick={() => void copyTerminalEnv('bash')}>
+      <Icon name="copy" size={13} />Bash
+    </button>
   </div>
 </SettingRow>
 <SettingRow title={tr('允许局域网连接', 'Allow LAN Connections')}>

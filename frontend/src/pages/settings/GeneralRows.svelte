@@ -63,6 +63,23 @@
   />
 </SettingRow>
 <SettingRow
+  title={tr('启动时自动运行内核', 'Auto-Start Core on Launch')}
+  desc={canAutomate ? tr('启动软件后自动连接代理内核（配合开机自启实现全自动驻留）', 'Automatically start the proxy core when Ferry launches') : tr('当前版本不提供', 'Unavailable in this backend')}
+  tag={canAutomate ? '' : NOT_OPEN}
+>
+  <Switch
+    checked={value.autoStartCore === true}
+    disabled={!canAutomate || disabled}
+    label={canAutomate ? tr('启动时自动运行内核', 'Auto-Start Core on Launch') : tr('启动时自动运行内核（未开放）', 'Auto-Start Core on Launch (Unavailable)')}
+    onchange={(next: boolean) => {
+      const rest = { ...value };
+      if (next) rest.autoStartCore = true;
+      else delete rest.autoStartCore;
+      onChange?.(rest);
+    }}
+  />
+</SettingRow>
+<SettingRow
   title={tr('启动时最小化', 'Start Minimized')}
   desc={canAutomate ? '' : tr('当前版本不提供', 'Unavailable in this backend')}
   tag={canAutomate ? '' : NOT_OPEN}

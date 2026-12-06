@@ -16,7 +16,7 @@ import (
 type Settings struct{ session *Session }
 
 func defaultSettings() SettingsValue {
-	v := SettingsValue{Language: "zh-CN", Theme: "system", SubscriptionUA: "clash.meta", SubscriptionUpdateHours: 24, RuleSetUpdateHours: 24, UpdateChannel: "stable", ClashAPIMode: "random"}
+	v := SettingsValue{Lightweight: true, Language: "zh-CN", Theme: "system", SubscriptionUA: "clash.meta", SubscriptionUpdateHours: 24, RuleSetUpdateHours: 24, UpdateChannel: "stable", ClashAPIMode: "random"}
 	return fromSpec(v, spec.Default())
 }
 

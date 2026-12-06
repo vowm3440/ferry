@@ -4,6 +4,7 @@ import (
 	"context"
 	"ferry/internal/core/compile"
 	"ferry/internal/core/xraybridge"
+	"ferry/internal/memctl"
 	"ferry/internal/spec"
 	"github.com/sagernet/sing-box/option"
 	"time"
@@ -48,6 +49,7 @@ func (h *Host) start(ctx context.Context, s spec.RunSpec) error {
 		return h.fail(errCanceled)
 	}
 	h.attachRunning(running, s)
+	memctl.ReclaimAsync()
 	return nil
 }
 
@@ -113,6 +115,7 @@ func (h *Host) stop() error {
 	h.mu.Lock()
 	h.state.Status, h.state.Error = "stopped", ""
 	h.mu.Unlock()
+	memctl.ReclaimAsync()
 	return nil
 }
 

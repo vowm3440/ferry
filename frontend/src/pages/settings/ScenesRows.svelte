@@ -166,21 +166,52 @@
     />
   </SettingRow>
 
-  <SettingRow title={tr('当前网络指纹', 'Current Network')} wide>
-    <div class="net-bar">
-      {#if displayedNet !== null}
-        <span class="pill">SSID: {displayedNet.ssid || tr('无（有线/未连 Wi-Fi）', 'None (Wired)')}</span>
+  {#snippet netDetails()}
+    {#if displayedNet !== null}
+      <div class="net-panel">
+        <div class="net-kv">
+          <span class="net-k">SSID</span>
+          <div class="net-v">
+            {#if displayedNet.ssid !== ''}
+              <span class="fp-chip">{displayedNet.ssid}</span>
+            {:else}
+              <span class="fp-empty">{tr('无（有线 / 未连 Wi-Fi）', 'None (Wired / No Wi-Fi)')}</span>
+            {/if}
+          </div>
+        </div>
         {#if displayedNet.subnets.length > 0}
-          <span class="pill mono">{displayedNet.subnets.join(', ')}</span>
+          <div class="net-kv">
+            <span class="net-k">{tr('网段', 'Subnets')}</span>
+            <div class="net-v">
+              {#each displayedNet.subnets as subnet, i (`${subnet}-${i}`)}
+                <span class="fp-chip mono">{subnet}</span>
+              {/each}
+            </div>
+          </div>
         {/if}
         {#if displayedNet.gateways.length > 0}
-          <span class="pill mono">GW: {displayedNet.gateways.join(', ')}</span>
+          <div class="net-kv">
+            <span class="net-k">{tr('网关', 'Gateway')}</span>
+            <div class="net-v">
+              {#each displayedNet.gateways as gw, i (`${gw}-${i}`)}
+                <span class="fp-chip mono">{gw}</span>
+              {/each}
+            </div>
+          </div>
         {/if}
-      {/if}
-      <button type="button" class="btn sm" aria-disabled={loadingNet} onclick={() => void refreshNetwork()}>
-        <Icon name="refresh" size={13} />{loadingNet ? tr('检测中…', 'Detecting…') : tr('检测当前网络', 'Detect Network')}
-      </button>
-    </div>
+      </div>
+    {/if}
+  {/snippet}
+
+  <SettingRow
+    title={tr('当前网络指纹', 'Current Network')}
+    desc={tr('当前识别到的 Wi-Fi、局域网网段与默认网关', 'Detected Wi-Fi SSID, active subnets, and default gateways')}
+    wide
+    below={displayedNet !== null ? netDetails : undefined}
+  >
+    <button type="button" class="btn sm" aria-disabled={loadingNet} onclick={() => void refreshNetwork()}>
+      <Icon name="refresh" size={13} />{loadingNet ? tr('检测中…', 'Detecting…') : tr('检测当前网络', 'Detect Network')}
+    </button>
   </SettingRow>
 
   <SettingRow title={tr('场景规则列表', 'Scene Rules')} desc={tr('按优先级匹配 Wi-Fi SSID、局域网网段或默认网关', 'Matched top-down by Wi-Fi SSID, subnet CIDR, or default gateway')}>
@@ -336,6 +367,68 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+  }
+
+  .net-panel {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--r);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    min-width: 0;
+  }
+
+  .net-kv {
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr);
+    align-items: baseline;
+    gap: 4px 10px;
+    min-width: 0;
+  }
+
+  .net-k {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+
+  .net-v {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .fp-chip {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    min-height: 22px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--muted-soft);
+    color: var(--text-2);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .fp-empty {
+    font-size: 12px;
+    color: var(--text-3);
+    line-height: 1.5;
+  }
+
+  @container content (max-width: 480px) {
+    .net-kv {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 4px;
+    }
   }
 
   .scene-box {

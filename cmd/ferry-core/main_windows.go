@@ -18,10 +18,12 @@ import (
 
 	"ferry/internal/core/host"
 	"ferry/internal/ipc"
+	"ferry/internal/memctl"
 	"ferry/internal/release"
 )
 
 func main() {
+	memctl.ConfigureCore()
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println("Ferry core " + release.Version + " / sing-box 1.14.7")
 		return
@@ -78,6 +80,8 @@ func run() error {
 		return err
 	}
 	backend := &adapter{core: host.NewWithRuleSets(root)}
+	memctl.ReclaimAsync()
+	go memctl.StartBackgroundTrimmer(ctx, 30*time.Second)
 	serveErr := ipc.Serve(ctx, listener, ipc.NewHandler(credentials.Token, backend))
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stopCancel()

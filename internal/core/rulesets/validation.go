@@ -29,27 +29,14 @@ func validateSRSContext(ctx context.Context, data []byte) (rules option.PlainRul
 			rules, err = option.PlainRuleSet{}, errInvalidSRS
 		}
 	}()
-	if err = ctx.Err(); err != nil {
+	if err = scanDecompressedSRS(ctx, data); err != nil {
 		return rules, err
-	}
-	payload, err := decompressSRS(ctx, data)
-	if err != nil {
-		return rules, err
-	}
-	if err = scanPayload(ctx, payload); err != nil {
-		if ctx.Err() != nil {
-			return rules, ctx.Err()
-		}
-		return rules, errInvalidSRS
 	}
 	if err = ctx.Err(); err != nil {
 		return rules, err
 	}
 	decoded, err := srs.Read(bytes.NewReader(data), false)
-	if err != nil {
-		return rules, errInvalidSRS
-	}
-	if len(decoded.Options.Rules) == 0 {
+	if err != nil || len(decoded.Options.Rules) == 0 {
 		return rules, errInvalidSRS
 	}
 	budget := 65536
@@ -57,6 +44,38 @@ func validateSRSContext(ctx context.Context, data []byte) (rules option.PlainRul
 		return rules, err
 	}
 	return decoded.Options, ctx.Err()
+}
+
+func scanDecompressedSRS(ctx context.Context, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	payload, err := decompressSRS(ctx, data)
+	if err != nil {
+		return err
+	}
+	if err = scanPayload(ctx, payload); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errInvalidSRS
+	}
+	return nil
+}
+
+// readVerifiedSRS decodes a cached .srs binary whose (size, modTime) already
+// passed full validateSRS verification in the confined cache directory.
+func readVerifiedSRS(data []byte) (rules option.PlainRuleSet, err error) {
+	defer func() {
+		if recover() != nil {
+			rules, err = option.PlainRuleSet{}, errInvalidSRS
+		}
+	}()
+	decoded, err := srs.Read(bytes.NewReader(data), false)
+	if err != nil || len(decoded.Options.Rules) == 0 {
+		return rules, errInvalidSRS
+	}
+	return decoded.Options, nil
 }
 
 func decompressSRS(ctx context.Context, data []byte) ([]byte, error) {

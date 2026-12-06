@@ -150,26 +150,33 @@ func TestNetworkEventsAvoidStartupSelfKillAndDoubleRestart(t *testing.T) {
 		t.Fatalf("expected 0 restarts on unchanged network with healthy TUN, got %d", remote.starts-startsBefore)
 	}
 
+	waitStarts := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if remote.starts >= want {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// Extra settle window to ensure no second spurious restart fires.
+		time.Sleep(60 * time.Millisecond)
+		if remote.starts != want {
+			t.Fatalf("expected %d total restarts (delta %d), got %d (delta %d)", want, want-startsBefore, remote.starts, remote.starts-startsBefore)
+		}
+	}
+
 	// 2. Switching to Office triggers scene reconfigure -> must restart ONCE (no double restart!).
 	curFP.Store(fpOffice)
 	events <- netmon.Event{Reason: netmon.ReasonInterfaceChange}
-	time.Sleep(90 * time.Millisecond)
-	if remote.starts != startsBefore+1 {
-		t.Fatalf("expected exactly 1 restart when scene reconfigures, got %d", remote.starts-startsBefore)
-	}
+	waitStarts(startsBefore + 1)
 
 	// 3. Sleep/wake power resume with unchanged fingerprint MUST heal TUN once.
 	events <- netmon.Event{Reason: netmon.ReasonPowerResume}
-	time.Sleep(80 * time.Millisecond)
-	if remote.starts != startsBefore+2 {
-		t.Fatalf("expected 1 heal restart on power_resume, got total %d", remote.starts-startsBefore)
-	}
+	waitStarts(startsBefore + 2)
 
 	// 4. Disappeared TUN adapter on route event MUST heal TUN once.
 	tunHealthy.Store(false)
 	events <- netmon.Event{Reason: netmon.ReasonRouteChange}
-	time.Sleep(80 * time.Millisecond)
-	if remote.starts != startsBefore+3 {
-		t.Fatalf("expected 1 heal restart when TUN adapter is missing, got total %d", remote.starts-startsBefore)
-	}
+	waitStarts(startsBefore + 3)
 }

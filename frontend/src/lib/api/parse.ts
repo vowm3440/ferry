@@ -331,6 +331,7 @@ export function parseSettings(value: unknown): SettingsValue {
   const xrayBridge = parseXrayBridge(source.xrayBridge);
   return {
     autoStart: readBool(source, 'autoStart'),
+    ...(readBool(source, 'autoStartCore') ? { autoStartCore: true } : {}),
     startMinimized: readBool(source, 'startMinimized'),
     lightweight: readBool(source, 'lightweight'),
     language: readString(source, 'language', 'zh-CN'),

@@ -3,6 +3,10 @@ package compile
 import (
 	"ferry/internal/routing"
 	"ferry/internal/spec"
+	specpolicy "ferry/internal/spec/policy"
+	"path/filepath"
+	"regexp"
+	"strings"
 )
 
 // RuleMeta aligns 1-to-1 with the compiled route.rules slice for hit attribution.
@@ -16,6 +20,9 @@ func compileRoute(s spec.RunSpec) (map[string]any, error) {
 	rules := []any{
 		map[string]any{"action": "sniff", "timeout": "100ms"},
 		map[string]any{"protocol": []string{"dns"}, "action": "hijack-dns"},
+	}
+	if pat := xrayBridgeBypassPattern(s); pat != "" {
+		rules = append(rules, map[string]any{"process_path_regex": []string{pat}, "action": "route", "outbound": "__direct"})
 	}
 	rules = append(rules, compileExtraInboundRules(s)...)
 	rules = append(rules,
@@ -105,6 +112,9 @@ func CompiledRuleMeta(s spec.RunSpec) []RuleMeta {
 		{Kind: "system", RuleName: "协议探测"},
 		{Kind: "system", RuleName: "DNS 劫持"},
 	}
+	if xrayBridgeBypassPattern(s) != "" {
+		meta = append(meta, RuleMeta{Kind: "system", RuleName: "Xray 辅核直连豁免"})
+	}
 	for _, b := range s.Inbound.ExtraInbounds {
 		if !b.Enabled {
 			continue
@@ -145,6 +155,22 @@ func privacyGuardMeta(s spec.RunSpec) []RuleMeta {
 		out = append(out, RuleMeta{Kind: "system", RuleName: "屏蔽 WebRTC STUN 泄漏"})
 	}
 	return out
+}
+
+func xrayBridgeBypassPattern(s spec.RunSpec) string {
+	if !s.XrayBridge.Enabled {
+		return ""
+	}
+	clean := filepath.Clean(strings.TrimSpace(s.XrayBridge.BinaryPath))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	for _, n := range s.Nodes {
+		if specpolicy.NeedsXrayBridge(n.Outbound) {
+			return "(?i)^" + regexp.QuoteMeta(clean) + "$"
+		}
+	}
+	return ""
 }
 
 // Old saved configurations may omit one or both defaults. Validation guarantees

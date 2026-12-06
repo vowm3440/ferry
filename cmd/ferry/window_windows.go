@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"ferry/internal/memctl"
+
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -89,10 +91,12 @@ func (c *windowController) handleClosing(target managedWindow) bool {
 	if c.lightweight.Load() {
 		c.current = nil
 		c.mu.Unlock()
+		memctl.ReclaimAsync()
 		return false
 	}
 	c.mu.Unlock()
 	target.HideWin()
+	memctl.ReclaimAsync()
 	return true
 }
 
@@ -122,6 +126,7 @@ func (c *windowController) SetLightweight(on bool) {
 	c.mu.Unlock()
 	if win != nil {
 		win.CloseWin()
+		memctl.ReclaimAsync()
 	}
 }
 

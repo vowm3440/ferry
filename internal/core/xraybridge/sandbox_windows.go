@@ -14,22 +14,92 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+var (
+	advapi32DLL               = windows.NewLazySystemDLL("advapi32.dll")
+	procCreateRestrictedToken = advapi32DLL.NewProc("CreateRestrictedToken")
+)
+
+const (
+	tokenDisableMaxPrivilege = 0x1
+	tokenLUAToken            = 0x4
+	xrayProcessMemoryLimit   = 64 << 20
+)
+
+type tokenMandatoryLabel struct {
+	Label windows.SIDAndAttributes
+}
+
 type sandboxHandle struct {
 	job windows.Handle
 }
 
 func configureSandboxCmd(cmd *exec.Cmd, binPath string, cfgJSON []byte) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
+	attr := &syscall.SysProcAttr{
 		HideWindow:    true,
 		CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_SUSPENDED,
 	}
+	if isSystemProcess() {
+		if restricted, err := createLowIntegrityRestrictedToken(); err == nil {
+			attr.Token = syscall.Token(restricted)
+		}
+	}
+	cmd.SysProcAttr = attr
 	cmd.Stdin = bytes.NewReader(cfgJSON)
 	cmd.Dir = filepath.Dir(binPath)
-	env := []string{"XRAY_LOCATION_ASSET=" + filepath.Dir(binPath)}
+	env := []string{
+		"XRAY_LOCATION_ASSET=" + filepath.Dir(binPath),
+		"GOMEMLIMIT=16MiB",
+		"GOGC=30",
+	}
 	if sysRoot := os.Getenv("SystemRoot"); sysRoot != "" {
 		env = append(env, "SystemRoot="+sysRoot)
 	}
 	cmd.Env = env
+}
+
+func closeSandboxCmdToken(cmd *exec.Cmd) {
+	if cmd != nil && cmd.SysProcAttr != nil && cmd.SysProcAttr.Token != 0 {
+		_ = windows.Token(cmd.SysProcAttr.Token).Close()
+		cmd.SysProcAttr.Token = 0
+	}
+}
+
+func isSystemProcess() bool {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	return err == nil && user != nil && user.User.Sid != nil && user.User.Sid.String() == "S-1-5-18"
+}
+
+func createLowIntegrityRestrictedToken() (windows.Token, error) {
+	var baseTok windows.Token
+	access := uint32(windows.TOKEN_DUPLICATE | windows.TOKEN_ADJUST_DEFAULT | windows.TOKEN_QUERY | windows.TOKEN_ASSIGN_PRIMARY)
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), access, &baseTok); err != nil {
+		return 0, errors.New("无法打开当前进程令牌进行沙箱降权")
+	}
+	defer baseTok.Close()
+	var restricted windows.Token
+	r1, _, _ := procCreateRestrictedToken.Call(
+		uintptr(baseTok),
+		tokenDisableMaxPrivilege|tokenLUAToken,
+		0, 0, 0, 0, 0, 0,
+		uintptr(unsafe.Pointer(&restricted)),
+	)
+	if r1 == 0 || restricted == 0 {
+		return 0, errors.New("无法创建受限 Xray 沙箱令牌")
+	}
+	lowSID, err := windows.StringToSid("S-1-16-4096")
+	if err != nil {
+		_ = restricted.Close()
+		return 0, errors.New("无法构造低完整性安全标识")
+	}
+	tml := tokenMandatoryLabel{
+		Label: windows.SIDAndAttributes{Sid: lowSID, Attributes: windows.SE_GROUP_INTEGRITY},
+	}
+	infoLen := uint32(unsafe.Sizeof(tml)) + uint32(lowSID.Len())
+	if err := windows.SetTokenInformation(restricted, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&tml)), infoLen); err != nil {
+		_ = restricted.Close()
+		return 0, errors.New("无法降低 Xray 沙箱完整性级别")
+	}
+	return restricted, nil
 }
 
 // attachSandbox assigns the suspended child process to a restrictive Windows
@@ -65,8 +135,11 @@ func attachSandbox(pid int) (*sandboxHandle, error) {
 
 func applyJobLimits(job windows.Handle) error {
 	var ext windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	ext.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+	ext.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+		windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
+		windows.JOB_OBJECT_LIMIT_PROCESS_MEMORY
 	ext.BasicLimitInformation.ActiveProcessLimit = 1
+	ext.ProcessMemoryLimit = xrayProcessMemoryLimit
 	if _, err := windows.SetInformationJobObject(
 		job,
 		windows.JobObjectExtendedLimitInformation,

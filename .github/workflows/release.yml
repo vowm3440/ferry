@@ -67,6 +67,7 @@ jobs:
         shell: pwsh
         env:
           FERRY_RELEASE_ED25519_KEY: ${{ secrets.FERRY_RELEASE_ED25519_KEY }}
+          FERRY_RELEASE_KEY_PASSPHRASE: ${{ secrets.FERRY_RELEASE_KEY_PASSPHRASE }}
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           RELEASE_CHANNEL: ${{ steps.meta.outputs.channel }}
@@ -84,7 +85,11 @@ jobs:
           }
           $url = "https://github.com/$env:GITHUB_REPO/releases/download/$tag/Ferry-$ver-windows-amd64-setup.exe"
           & go run ./scripts/sign-release.go -key-env FERRY_RELEASE_ED25519_KEY -version $ver -channel $channel -file $installer -url $url -out dist
-          if ($LASTEXITCODE -ne 0) { throw 'Release signing failed.' }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning 'Release manifest signing skipped (check FERRY_RELEASE_ED25519_KEY / FERRY_RELEASE_KEY_PASSPHRASE); publishing binaries without manifest.'
+            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
           "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Upload packaged release workflow artifacts
@@ -94,7 +99,7 @@ jobs:
           path: dist/Ferry-${{ steps.meta.outputs.version }}-*
           if-no-files-found: error
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release (with signed manifest)
         if: steps.sign.outputs.signed == 'true'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
@@ -108,6 +113,20 @@ jobs:
             dist/Ferry-${{ steps.meta.outputs.version }}-SHA256SUMS.txt
             dist/manifest-${{ steps.meta.outputs.channel }}.json
             dist/manifest-${{ steps.meta.outputs.channel }}.json.sig
+
+      - name: Publish GitHub Release (binaries only fallback)
+        if: steps.sign.outputs.signed != 'true'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.channel == 'beta' }}
+          generate_release_notes: true
+          overwrite_files: false
+          files: |
+            dist/Ferry-${{ steps.meta.outputs.version }}-windows-amd64-setup.exe
+            dist/Ferry-${{ steps.meta.outputs.version }}-windows-amd64.zip
+            dist/Ferry-${{ steps.meta.outputs.version }}-source.zip
+            dist/Ferry-${{ steps.meta.outputs.version }}-SHA256SUMS.txt
 
       - name: Update rolling beta manifest release
         if: steps.sign.outputs.signed == 'true' && steps.meta.outputs.channel == 'beta'

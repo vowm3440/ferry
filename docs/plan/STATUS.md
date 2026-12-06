@@ -1,9 +1,9 @@
-# Ferry 实施状态与待办盘点（2026-11-28）
+# Ferry 实施状态与待办盘点（2026-12-06 — `v1.0.0` 正式版）
 
 ## 已完成能力概览
 
-1. **双进程安全与瘦身内核（P0 / P2）**
-   - `Ferry.exe`（Wails 3.1 + Svelte 5）与 `ferry-core.exe`（内嵌 `sing-box` 1.14.4）独立编译运行；`internal/core/boxinclude` 仅注册客户端白名单协议，剔除服务端入站、Tor、SSH、Snell、ACME 与 gRPC 守护服务，便携包体积控制在 ≤ 16 MB。
+1. **双进程安全、~20 MB 内存治理与瘦身内核（P0 / P2 / v1.0.0）**
+   - `Ferry.exe`（Wails 3.1 + Svelte 5）与 `ferry-core.exe`（内嵌 `sing-box` 1.14.7）独立编译运行；`internal/core/boxinclude` 仅注册客户端白名单协议，剔除服务端入站、Tor、SSH、ACME 与 gRPC 守护服务；配合 `internal/memctl` 软内存上限、`.srs` 单遍加载与默认真轻量 WebView2 销毁生命周期，托盘驻留双进程总工作集保持在 **~20 MB 以内**。
    - 支持用户态子进程模式（随机命名管道 + 匿名 stdin 传递 256 位令牌）与 `FerryCore` Windows 服务模式（一次性 UAC 安装至管理员独占 `ProgramData\Ferry\service` 目录，双向核验进程 PID、授权用户 SID、句柄锁定 SHA-256 与 256 位令牌，支持可选 SPKI 签名叠加校验）。
 2. **订阅、自定义策略组、链式代理与分享互操作（P1 / P4 / v0.4.0）**
    - 支持 VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC、AnyTLS、WireGuard、SOCKS、HTTP 节点的受限白名单解析、编译与双向导出（URI / Base64 / Clash YAML / sing-box JSON / SIP008）。
@@ -21,7 +21,7 @@
 5. **真轻量 WebView2 销毁重建、应用内更新闭环与全量双语国际化（P5）**
    - **轻量模式（`Lightweight`）**：支持 `DisableQuitOnLastWindowClosed` 下的窗口控制器生命周期管理；最小化启动且开启轻量模式时不提前创建 WebView2，关闭主窗口或隐藏状态下开启轻量模式时真实销毁 WebView2 进程释放内存，托盘点击或深链唤醒时按需重建。
    - **应用内更新闭环**：支持 `ed25519` 签名清单校验、SHA-256 校验下载暂存（保留 `.exe` / `.zip` 扩展名），以及 `System.InstallUpdate` 启动前二次大小与常量时间 SHA-256 防篡改复核、静默拉起安装器（`/S`）与优雅退出。
-   - **全量中英文双语（`zh-CN` / `en-US`）**：覆盖全部 7 个页面组件、对话框、纯 TS 视图格式化辅助模块以及 Windows 系统托盘右键菜单，切换语言即时联动生效。
+   - **全量中英文双语（`zh-CN` / `en-US`）与 `v1.0.0` 效率增强**：覆盖全部页面组件、对话框、纯 TS 视图辅助模块以及动态系统托盘菜单（免开窗切换规则/全局/直连模式、系统代理、TUN 透明接管、重启内核与一键复制终端代理命令），支持启动自动运行内核（`autoStartCore`）与可选低完整性沙箱化 `xray-core` 桥接辅核。
 
 ## 发行配置与后续实机验收说明
 

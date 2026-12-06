@@ -111,12 +111,26 @@ func (s *System) UninstallService(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if m, ok := s.session.remote.(ServiceMaintenanceController); ok {
-		m.SetMaintenance(true)
-		defer m.SetMaintenance(false)
+	hasNodes, wasRunning, proxyWasOn, _, err := s.session.prepareServiceSetup(ctx)
+	if err != nil {
+		return err
 	}
 	_ = s.applyTun(ctx, false)
-	return ctrl.Uninstall()
+	var uninstallErr error
+	if m, ok := s.session.remote.(ServiceMaintenanceController); ok {
+		m.SetMaintenance(true)
+		uninstallErr = ctrl.Uninstall()
+		m.SetMaintenance(false)
+	} else {
+		uninstallErr = ctrl.Uninstall()
+	}
+	if uninstallErr != nil {
+		return uninstallErr
+	}
+	if wasRunning && hasNodes {
+		_ = s.session.AutoStartAfterServiceInstall(ctx, proxyWasOn)
+	}
+	return nil
 }
 
 func (s *System) RepairService(ctx context.Context) error {

@@ -38,6 +38,7 @@ type NetworkScene struct {
 
 type SettingsValue struct {
 	AutoStart               bool               `json:"autoStart"`
+	AutoStartCore           bool               `json:"autoStartCore,omitempty"`
 	StartMinimized          bool               `json:"startMinimized"`
 	Lightweight             bool               `json:"lightweight"`
 	Language                string             `json:"language"`

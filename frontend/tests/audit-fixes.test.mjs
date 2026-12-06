@@ -282,3 +282,23 @@ test('v0.8.0 parsers preserve xrayBridge, autoDhcpDns, needsBridge, XrayBinaryIn
   ]);
   assert.deepEqual(dhcp, [{ interface: 'WLAN', serverIp: '10.0.0.53', suffixes: ['corp.internal'] }]);
 });
+
+test('v1.0.0 autoStartCore round-trip and terminalProxyEnvCommand formatting', async () => {
+  const { terminalProxyEnvCommand, withAutomationOff } = await import('../src/lib/settings-view.ts');
+
+  const parsed = parseSettings({ mixedPort: 7899, autoStartCore: true });
+  assert.equal(parsed.autoStartCore, true);
+  const masked = withAutomationOff(parsed);
+  assert.equal(masked.autoStartCore, false);
+
+  const ps = terminalProxyEnvCommand('powershell', 7899);
+  assert.ok(ps.includes('$env:HTTP_PROXY="http://127.0.0.1:7899"'));
+  assert.ok(ps.includes('$env:ALL_PROXY="socks5://127.0.0.1:7899"'));
+
+  const cmd = terminalProxyEnvCommand('cmd', 7899);
+  assert.ok(cmd.includes('set HTTP_PROXY=http://127.0.0.1:7899'));
+
+  const bash = terminalProxyEnvCommand('bash', 7899);
+  assert.ok(bash.includes('export http_proxy=http://127.0.0.1:7899'));
+  assert.ok(bash.includes('all_proxy=socks5://127.0.0.1:7899'));
+});

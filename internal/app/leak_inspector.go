@@ -54,6 +54,7 @@ func (s *System) InspectLeaks(ctx context.Context) (LeakReport, error) {
 	st := s.session.state(ctx)
 	s.session.mu.Unlock()
 	running := st.Status == "running"
+	tunActive := running && st.ServiceMode && cfg.Inbound.Tun.Enabled
 	proxyURL := ""
 	if running && cfg.Mode != "direct" && cfg.Inbound.MixedPort > 0 {
 		proxyURL = "http://127.0.0.1:" + strconv.Itoa(int(cfg.Inbound.MixedPort))
@@ -61,7 +62,7 @@ func (s *System) InspectLeaks(ctx context.Context) (LeakReport, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	d4, p4, d6, p6 := leakProberFn(probeCtx, proxyURL)
-	findings, overall := evaluateLeakFindings(cfg, running, d4, p4, d6, p6)
+	findings, overall := evaluateLeakFindings(cfg, running, tunActive, d4, p4, d6, p6)
 	return LeakReport{
 		CheckedAt:   time.Now().UnixMilli(),
 		CoreRunning: running,
@@ -182,7 +183,7 @@ func fetchLeakGeo(ctx context.Context, client *http.Client, endpoint string) Lea
 	}
 }
 
-func evaluateLeakFindings(cfg spec.RunSpec, running bool, d4, p4, d6, p6 LeakEndpointResult) ([]LeakFinding, string) {
+func evaluateLeakFindings(cfg spec.RunSpec, running, tunActive bool, d4, p4, d6, p6 LeakEndpointResult) ([]LeakFinding, string) {
 	findings := []LeakFinding{}
 	overall := "safe"
 	escalate := func(level string) {
@@ -194,8 +195,12 @@ func evaluateLeakFindings(cfg spec.RunSpec, running bool, d4, p4, d6, p6 LeakEnd
 		escalate("warn")
 		findings = append(findings, LeakFinding{Level: "warn", Title: "代理未生效", Detail: "内核未运行或当前处于直连模式，流量正直接经本地宽带出口访问。"})
 	} else if d4.OK && p4.OK && d4.IP == p4.IP {
-		escalate("leak")
-		findings = append(findings, LeakFinding{Level: "leak", Title: "代理出口与直连 IP 一致", Detail: "经本地代理探测的 IPv4 与直连一致，请检查当前选中节点是否指向了直连或异常。"})
+		if tunActive && !isMainlandChina(p4.Country) {
+			findings = append(findings, LeakFinding{Level: "ok", Title: "TUN 全局透明接管正常", Detail: fmt.Sprintf("无代理直发流量已被 FerryTun 自动接管至代理出口 %s (%s)，全系统应用均受保护。", p4.IP, p4.Country)})
+		} else {
+			escalate("leak")
+			findings = append(findings, LeakFinding{Level: "leak", Title: "代理出口与直连 IP 一致", Detail: "经本地代理探测的 IPv4 与直连一致，请检查当前选中节点是否指向了直连或异常。"})
+		}
 	} else if p4.OK {
 		findings = append(findings, LeakFinding{Level: "ok", Title: "代理 IPv4 隔离正常", Detail: fmt.Sprintf("代理出口 %s (%s) 与直连隔离良好。", p4.IP, p4.Country)})
 	}
@@ -214,6 +219,14 @@ func evaluateLeakFindings(cfg spec.RunSpec, running bool, d4, p4, d6, p6 LeakEnd
 		findings = append(findings, LeakFinding{Level: "warn", Title: "未拦截 WebRTC STUN", Detail: "可在设置中开启「屏蔽 WebRTC STUN 泄漏」以防浏览器直连暴露本机 IP。"})
 	}
 	return findings, overall
+}
+
+func isMainlandChina(country string) bool {
+	switch strings.ToUpper(strings.TrimSpace(country)) {
+	case "CN", "CHN", "CHINA", "中国":
+		return true
+	}
+	return false
 }
 
 func strAny(v any) string {

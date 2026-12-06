@@ -18,6 +18,13 @@ func (c *Connections) Pause(_ context.Context, on bool) error {
 	c.session.inspection.connectionsPaused = on
 	return nil
 }
+
+// ReleaseHiddenCaches drops transient telemetry caches when the GUI hides to tray.
+func (s *Session) ReleaseHiddenCaches() {
+	s.inspection.mu.Lock()
+	s.inspection.previous = nil
+	s.inspection.mu.Unlock()
+}
 func (c *Connections) Snapshot(ctx context.Context) ([]telemetry.Connection, error) {
 	inspector, err := c.session.inspector()
 	if err != nil {
@@ -61,9 +68,13 @@ func (s *Session) pollConnections(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	s.inspection.mu.Lock()
+	if len(items) == 0 && len(s.inspection.previous) == 0 {
+		s.inspection.mu.Unlock()
+		return
+	}
 	delta := connectionDelta{Items: items, Added: []telemetry.Connection{}, Updated: []telemetry.Connection{}, Removed: []string{}}
 	next := map[string]telemetry.Connection{}
-	s.inspection.mu.Lock()
 	for _, item := range items {
 		next[item.ID] = item
 		old, ok := s.inspection.previous[item.ID]

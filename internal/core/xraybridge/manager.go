@@ -134,6 +134,7 @@ func randomAuthPair() (string, string, error) {
 func launchSandboxed(binPath string, cfgJSON []byte) (*Process, error) {
 	cmd := exec.Command(binPath, "run", "-c", "stdin:")
 	configureSandboxCmd(cmd, binPath, cfgJSON)
+	defer closeSandboxCmdToken(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, errors.New("启动本地 Xray 辅核失败，请确认 xray.exe 版本正常")
 	}

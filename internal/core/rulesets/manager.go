@@ -239,7 +239,20 @@ func (m *Manager) load(id string) (option.PlainRuleSet, os.FileInfo, error) {
 	if err != nil {
 		return option.PlainRuleSet{}, nil, err
 	}
+	size, modMs := info.Size(), info.ModTime().UnixMilli()
+	m.mu.RLock()
+	cached, hit := m.metaCache[id]
+	m.mu.RUnlock()
+	if hit && cached.valid && cached.size == size && cached.modTime == modMs {
+		rules, readErr := readVerifiedSRS(data)
+		if readErr == nil {
+			return rules, info, nil
+		}
+	}
 	rules, err := validateSRS(data)
+	m.mu.Lock()
+	m.metaCache[id] = srsMetaCache{size: size, modTime: modMs, valid: err == nil}
+	m.mu.Unlock()
 	return rules, info, err
 }
 

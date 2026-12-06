@@ -101,6 +101,7 @@ func startInstanceOnce(options option.Options, s spec.RunSpec, logs *logBuffer, 
 	ctx, cancel := context.WithCancel(service.ExtendContext(include.Context(context.Background())))
 	logs.configure(s)
 	core, err := box.New(box.Options{Context: ctx, Options: options})
+	options = option.Options{} // Release raw InlineOptions rule-sets immediately after router build.
 	if err != nil {
 		cancel()
 		return nil, address, userError("内核配置初始化失败，请检查节点参数")

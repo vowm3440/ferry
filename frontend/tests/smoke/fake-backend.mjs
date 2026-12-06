@@ -34,7 +34,7 @@ function validateSettings(v) {
   if (!['system', 'light', 'dark'].includes(v.theme)) throw new Rejected('主题设置无效');
   if (!['zh-CN', 'en-US'].includes(v.language)) throw new Rejected('语言设置无效');
   if (v.clashApiMode !== 'random') throw new Rejected('内核控制接口必须使用随机端口');
-  if (v.autoStart || v.startMinimized || v.lightweight || v.sysProxyOnStart || v.ruleSetAutoUpdate) throw new Rejected('这些自动化功能尚未开放');
+  if (v.autoStart || v.autoStartCore || v.startMinimized || v.lightweight || v.sysProxyOnStart || v.ruleSetAutoUpdate) throw new Rejected('这些自动化功能尚未开放');
   if (v.subscriptionUpdateHours < 1 || v.subscriptionUpdateHours > 720 || v.subscriptionUA.length > 256) throw new Rejected('订阅设置无效');
   if (!['stable', 'beta'].includes(v.updateChannel)) throw new Rejected('更新通道无效');
 }

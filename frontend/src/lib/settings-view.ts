@@ -187,7 +187,31 @@ export function normalizeCidrList(lines: readonly string[]): { readonly cidrs: s
  * 界面上不可操作，提交时再兜底一次，保证不会以 true 发出去。
  */
 export function withAutomationOff(value: SettingsValue): SettingsValue {
-  return { ...value, autoStart: false, startMinimized: false, lightweight: false, sysProxyOnStart: false, ruleSetAutoUpdate: false };
+  return {
+    ...value,
+    autoStart: false,
+    ...(value.autoStartCore !== undefined ? { autoStartCore: false } : {}),
+    startMinimized: false,
+    lightweight: false,
+    sysProxyOnStart: false,
+    ruleSetAutoUpdate: false,
+  };
+}
+
+export type TerminalShellKind = 'powershell' | 'cmd' | 'bash';
+
+/** 生成终端一键代理环境变量命令（HTTP/HTTPS/SOCKS5 全覆盖）。 */
+export function terminalProxyEnvCommand(shell: TerminalShellKind, port: number): string {
+  const safePort = Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 7890;
+  const http = `http://127.0.0.1:${safePort}`;
+  const socks = `socks5://127.0.0.1:${safePort}`;
+  if (shell === 'cmd') {
+    return `set HTTP_PROXY=${http}&& set HTTPS_PROXY=${http}&& set ALL_PROXY=${socks}`;
+  }
+  if (shell === 'bash') {
+    return `export http_proxy=${http} https_proxy=${http} all_proxy=${socks}`;
+  }
+  return `$env:HTTP_PROXY="${http}"; $env:HTTPS_PROXY="${http}"; $env:ALL_PROXY="${socks}"`;
 }
 
 function stable(value: unknown): unknown {
@@ -207,6 +231,7 @@ function stable(value: unknown): unknown {
  * 保存设置时会一并写回后端，不该让表单显示成「已被修改」。
  */
 export function sameSettings(a: SettingsValue, b: SettingsValue): boolean {
-  const strip = (value: SettingsValue): string => JSON.stringify(stable({ ...cloneSettings(value), theme: '', language: '' }));
+  const strip = (value: SettingsValue): string =>
+    JSON.stringify(stable({ ...cloneSettings(value), autoStartCore: Boolean(value.autoStartCore), theme: '', language: '' }));
   return strip(a) === strip(b);
 }

@@ -75,6 +75,7 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 	}
 	cfg.DNS.FakeIPFilter = []string{"*.weixin.qq.com", "time.windows.com"}
 	cfg.Tun.DNSMode = "native"
+	cfg.AutoStartCore = true
 	cfg.BlockQUIC = true
 	cfg.BlockWebRTC = true
 	cfg.DefaultInterface = "WLAN"
@@ -134,6 +135,9 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 	}
 	if len(gotCfg.DNS.Hosts) != 1 {
 		t.Fatal("EvaluateScene lost static DNS Hosts")
+	}
+	if !gotCfg.AutoStartCore {
+		t.Fatal("Settings.Set or EvaluateScene lost AutoStartCore")
 	}
 
 	// Property 3: ImportPack preserves Tun.Enabled, nodes, aliases, detours, and pinned rules.

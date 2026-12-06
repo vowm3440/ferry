@@ -16,6 +16,7 @@ import (
 	"ferry/internal/app"
 	"ferry/internal/instance"
 	"ferry/internal/ipc"
+	"ferry/internal/memctl"
 	"ferry/internal/ui"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -30,6 +31,7 @@ type launchOptions struct {
 }
 
 func main() {
+	memctl.ConfigureGUI()
 	opts := parseLaunchOptions(os.Args[1:])
 	if opts.quitRunning {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -106,6 +108,7 @@ func runDesktop(session *app.Session, router *ipc.Router, lock *instance.Lock, e
 	})
 	session.SetEmitter(func(name string, value any) { desktop.Event.Emit(name, value) })
 	go watchEndSession(ctx, shutdownAll)
+	go memctl.StartBackgroundTrimmer(ctx, 30*time.Second)
 	go session.RunBackground(ctx)
 	go session.RunNetworkAutomation(ctx)
 	cfg, _ := settings.Get(ctx)
@@ -115,12 +118,14 @@ func runDesktop(session *app.Session, router *ipc.Router, lock *instance.Lock, e
 	requestQuit := func() { winCtrl.MarkQuitting(); shutdownAll(); desktop.Quit() }
 	session.SetUpdateInstaller(nil, requestQuit)
 	session.SetServiceRestarter(makeServiceRestarter(executable, winCtrl, shutdownAll, lock.Close, desktop.Quit))
-	setupTray(desktop, winCtrl, session, cfg.Language)
+	trayCtrl := setupTray(desktop, winCtrl, session, cfg.Language)
 	startDeepLinkListener(ctx, desktop, winCtrl, requestQuit, opts.deepLink)
-	if opts.afterServiceInstall && opts.autoStartCore {
+	shouldAutoStartCore := (opts.afterServiceInstall && opts.autoStartCore) || (!opts.afterServiceInstall && (opts.autoStartCore || cfg.AutoStartCore))
+	if shouldAutoStartCore {
 		go autoStartPostServiceInstall(ctx, desktop, core, session, opts.restoreSysProxy)
 	}
-	go emitSnapshots(ctx, desktop, core, session, winCtrl)
+	go emitSnapshots(ctx, desktop, core, session, winCtrl, trayCtrl)
+	memctl.ReclaimAsync()
 	if err := desktop.Run(); err != nil {
 		shutdownAll()
 		slog.Error("无法启动 Ferry 窗口")
@@ -167,10 +172,11 @@ func shutdown(cancel context.CancelFunc, session *app.Session, router *ipc.Route
 	}
 }
 
-func emitSnapshots(ctx context.Context, desktop *application.App, core *app.Core, session *app.Session, winCtrl *windowController) {
+func emitSnapshots(ctx context.Context, desktop *application.App, core *app.Core, session *app.Session, winCtrl *windowController, trayCtrl *trayController) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var previous ipc.State
+	wasHidden := winCtrl != nil && winCtrl.IsHidden()
 	ticks := 0
 	for {
 		select {
@@ -180,6 +186,11 @@ func emitSnapshots(ctx context.Context, desktop *application.App, core *app.Core
 		}
 		ticks++
 		isHidden := winCtrl != nil && winCtrl.IsHidden()
+		if isHidden && !wasHidden {
+			session.ReleaseHiddenCaches()
+			memctl.ReclaimAsync()
+		}
+		wasHidden = isHidden
 		if isHidden && ticks%5 != 0 {
 			continue
 		}
@@ -194,6 +205,9 @@ func emitSnapshots(ctx context.Context, desktop *application.App, core *app.Core
 		}
 		if state.Status != previous.Status || state.Mode != previous.Mode || state.Error != previous.Error || state.ServiceMode != previous.ServiceMode {
 			desktop.Event.Emit("core:state", state)
+			if trayCtrl != nil {
+				trayCtrl.Refresh(ctx)
+			}
 		}
 		if !isHidden {
 			emitTelemetryStep(ctx, desktop, core, session, state.Status, previous.Status)

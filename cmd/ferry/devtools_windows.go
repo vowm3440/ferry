@@ -17,12 +17,19 @@ import (
 // 所以这段代码只在带 devtools 构建标签时编译（scripts/build.ps1 -DevTools 生成
 // bin/Ferry-devtools.exe），正式构建里不存在这个开关，见 devtools_off_windows.go。
 func devToolsOptions() application.WindowsOptions {
+	base := []string{
+		"--renderer-process-limit=1",
+		"--disable-features=Translate,msHubApps,msEdgeSidebarV2,msWebOOUI,msPdfOOUI,SpareRendererForSitePerProcess",
+	}
 	port, err := strconv.Atoi(os.Getenv("FERRY_DEVTOOLS_PORT"))
 	if err != nil || port < 1024 || port > 65535 {
-		return application.WindowsOptions{DisableQuitOnLastWindowClosed: true}
+		return application.WindowsOptions{
+			DisableQuitOnLastWindowClosed: true,
+			AdditionalBrowserArgs:         base,
+		}
 	}
 	return application.WindowsOptions{
 		DisableQuitOnLastWindowClosed: true,
-		AdditionalBrowserArgs:         []string{"--remote-debugging-port=" + strconv.Itoa(port)},
+		AdditionalBrowserArgs:         append(base, "--remote-debugging-port="+strconv.Itoa(port)),
 	}
 }

@@ -52,15 +52,11 @@ func compileNodeOutbound(node spec.Node, bridges map[string]BridgeEndpoint) (any
 	}
 	if specpolicy.OutboundNeedsXrayBridge(outbound) {
 		if ep, ok := bridges[node.ID]; ok {
-			bridged := map[string]any{
+			return map[string]any{
 				"type": "socks", "tag": node.ID, "version": "5",
 				"server": "127.0.0.1", "server_port": ep.Port,
 				"username": ep.Username, "password": ep.Password,
-			}
-			if detour != "" {
-				bridged["detour"] = detour
-			}
-			return bridged, false, nil
+			}, false, nil
 		}
 		return map[string]any{"type": "block", "tag": node.ID}, false, nil
 	}

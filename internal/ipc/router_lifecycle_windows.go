@@ -18,6 +18,8 @@ func (r *Router) Close() error {
 	r.svcActive = false
 	r.svcOwned = false
 	r.svcReplaced = false
+	r.badPID = 0
+	r.badUntil = time.Time{}
 	r.mu.Unlock()
 	if svc == nil && active {
 		svc = r.serviceClient(false)

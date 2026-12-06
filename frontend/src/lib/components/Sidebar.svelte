@@ -48,7 +48,7 @@
 <aside class="sidebar">
   <div class="brand">
     <div class="logo"><Icon name="logo" size={14} /></div>
-    <b>Ferry</b><span>渡</span>
+    <b>Ferry</b>
   </div>
 
   <nav class="nav" aria-label={tr('主导航', 'Main navigation')}>
@@ -129,11 +129,6 @@
     font-size: 14px;
     font-weight: 600;
     letter-spacing: 0.2px;
-  }
-
-  .brand span {
-    color: var(--text-3);
-    font-size: 12px;
   }
 
   .nav {
@@ -262,7 +257,6 @@
     }
 
     .brand b,
-    .brand span,
     .nav-badge,
     .mem,
     .ver {

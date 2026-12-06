@@ -230,6 +230,7 @@ export interface NetworkScene {
 /** Settings.Get() / Settings.Set() 的取值（internal/app.SettingsValue）。 */
 export interface SettingsValue {
   autoStart: boolean;
+  autoStartCore?: boolean;
   startMinimized: boolean;
   lightweight: boolean;
   language: string;

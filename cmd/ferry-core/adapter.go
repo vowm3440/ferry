@@ -19,7 +19,7 @@ func (a *adapter) Status() ipc.State {
 func (a *adapter) Start(ctx context.Context, raw json.RawMessage) error {
 	s, err := spec.Decode(raw)
 	if err != nil {
-		return err
+		return ipc.NewUserError(err.Error())
 	}
 	return a.core.Start(ctx, s)
 }
