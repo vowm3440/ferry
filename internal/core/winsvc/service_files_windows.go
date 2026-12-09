@@ -29,7 +29,7 @@ type serviceFiles struct {
 	originalAccess             string
 }
 
-func prepareFiles(paths ipc.InstallPaths, remove bool, sid, core, gui, installedGUI string) (*serviceFiles, error) {
+func prepareFiles(paths ipc.InstallPaths, remove, remediate bool, sid, core, gui, installedGUI string) (*serviceFiles, error) {
 	dir, err := os.MkdirTemp(paths.ServiceDir, ".maintenance-")
 	if err != nil {
 		return nil, err
@@ -47,14 +47,14 @@ func prepareFiles(paths ipc.InstallPaths, remove bool, sid, core, gui, installed
 		return nil, err
 	}
 	f := &serviceFiles{dir: dir, paths: paths}
-	if err := f.planFiles(remove, sid, core, gui, installedGUI); err != nil {
+	if err := f.planFiles(remove, remediate, sid, core, gui, installedGUI); err != nil {
 		return nil, err
 	}
 	keep = true
 	return f, nil
 }
 
-func (f *serviceFiles) planFiles(remove bool, sid, core, gui, installedGUI string) error {
+func (f *serviceFiles) planFiles(remove, remediate bool, sid, core, gui, installedGUI string) error {
 	staged := ipc.InstallPaths{DataDir: f.dir, ServiceDir: filepath.Join(f.dir, "new"), ClientAuthDir: filepath.Join(f.dir, "client")}
 	staged.ServiceCorePath = filepath.Join(staged.ServiceDir, "ferry-core.exe")
 	staged.ServiceMetaPath = filepath.Join(staged.ServiceDir, "service-meta.json")
@@ -96,11 +96,26 @@ func (f *serviceFiles) planFiles(remove bool, sid, core, gui, installedGUI strin
 		} else if !file.Mode().IsRegular() {
 			return errors.New("服务文件类型无效")
 		}
-		if err := ipc.VerifyInstallTree(change.live); err != nil {
+		if err := verifyOrRepairLiveFile(change.live, f.paths, sid, remediate); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func verifyOrRepairLiveFile(path string, paths ipc.InstallPaths, sid string, remediate bool) error {
+	if err := ipc.VerifyInstallTree(path); err == nil || !remediate {
+		return err
+	}
+	if err := ipc.ProtectAdminFile(path); err != nil {
+		return err
+	}
+	if sid != "" && (path == paths.ServiceCorePath || path == paths.ClientAuthPath) {
+		if err := ipc.ProtectClientReadFile(path, sid); err != nil {
+			return err
+		}
+	}
+	return ipc.VerifyInstallTree(path)
 }
 
 func stageCandidate(p ipc.InstallPaths, sid, core, gui, installedGUI string) error {

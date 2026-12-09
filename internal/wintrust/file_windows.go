@@ -21,13 +21,21 @@ type lockedFile struct {
 }
 
 func openLockedFile(path string) (*lockedFile, error) {
+	return openLockedFileWith(path, true)
+}
+
+func openLockedFileWith(path string, pinAncestors bool) (*lockedFile, error) {
 	path = filepath.Clean(path)
 	if !localDiskPath(path) {
 		return nil, ErrUnsafeFile
 	}
-	parents, err := lockDirectories(filepath.Dir(path), nil)
-	if err != nil {
-		return nil, err
+	var parents *DirectoryLock
+	if pinAncestors {
+		var err error
+		parents, err = lockDirectories(filepath.Dir(path), nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {

@@ -114,14 +114,20 @@ func (v *WinPeerVerifier) VerifyServer(conn net.Conn, expectedPID uint32) (PeerI
 	// Do not call OpenProcess/OpenProcessToken on LocalSystem services from an
 	// unprivileged GUI process; Windows denies access (ERROR_ACCESS_DENIED).
 	// Kernel-reported GetNamedPipeServerProcessId == SCM PID + locked binary hash suffices.
-	return v.verifyImage(pid, sidSystem, v.ExpectedCorePath, v.ExpectedCoreSHA256)
+	// Use wintrust.OpenFile so an unprivileged GUI can verify ferry-core.exe stored
+	// under SYSTEM/Administrators-only ProgramData directories without opening ancestors.
+	return v.verifyImageWith(pid, sidSystem, v.ExpectedCorePath, v.ExpectedCoreSHA256, wintrust.OpenFile)
 }
 
 func (v *WinPeerVerifier) verifyImage(pid uint32, sid, imgPath, expectedSHA256 string) (PeerIdentity, func() error, error) {
+	return v.verifyImageWith(pid, sid, imgPath, expectedSHA256, wintrust.Open)
+}
+
+func (v *WinPeerVerifier) verifyImageWith(pid uint32, sid, imgPath, expectedSHA256 string, open func(string) (*wintrust.VerifiedFile, error)) (PeerIdentity, func() error, error) {
 	if !hex64Pattern.MatchString(expectedSHA256) {
 		return PeerIdentity{}, nil, errors.New("缺少对端程序完整性指纹")
 	}
-	file, err := wintrust.Open(imgPath)
+	file, err := open(imgPath)
 	if err != nil {
 		return PeerIdentity{}, nil, err
 	}

@@ -80,6 +80,27 @@ func TestPeerRequiresInstalledHashAndConfiguredSignerOnLockedImage(t *testing.T)
 	}
 }
 
+func TestVerifyServerOpenFileChecksHashAndHoldsLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ferry-core.exe")
+	if err := os.WriteFile(path, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const good = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+	v := WinPeerVerifier{}
+	id, release, err := v.verifyImageWith(1, sidSystem, path, good, wintrust.OpenFile)
+	if err != nil {
+		t.Fatalf("verifyImageWith(OpenFile) failed: %v", err)
+	}
+	defer release()
+	if id.ImagePath == "" || id.SignerPin != "sha256:"+good {
+		t.Fatalf("unexpected identity: %+v", id)
+	}
+	if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+		f.Close()
+		t.Fatal("verifyImageWith(OpenFile) did not hold write-exclusive file lock")
+	}
+}
+
 func TestHashFileLockedReadsCurrentBytesWithIdenticalMetadata(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fixture.bin")
 	stamp := time.Unix(1700000000, 0)

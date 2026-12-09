@@ -18,6 +18,20 @@ function Reject([scriptblock]$Action) { try { & $Action | Out-Null } catch { ret
 Reject { Select-BenchTarget $rows 14 '' }
 Reject { Select-BenchTarget $rows 10 'C:\other\Ferry-devtools.exe' }
 Reject { Select-BenchTarget @($target,(Row 17 0 'Ferry.exe' 3)) 0 '' }
+$elevatedGui = Row 44 0 'Ferry.exe' 5
+$elevatedGui.ExecutablePath = $null
+try {
+    Select-BenchTarget @($elevatedGui) 44 '' | Out-Null
+    throw 'Accepted elevated GUI with unreadable ExecutablePath.'
+} catch {
+    if ($_.Exception.Message -notlike '*Administrator*') { throw ('Missing elevation hint: ' + $_.Exception.Message) }
+}
+try {
+    Select-BenchTarget @() 0 '' | Out-Null
+    throw 'Accepted empty process list.'
+} catch {
+    if ($_.Exception.Message -notlike '*No running Ferry*') { throw ('Missing not-running hint: ' + $_.Exception.Message) }
+}
 Reject { Assert-BenchIdentity $id (Row 10 0 'Ferry-devtools.exe' 10) }
 Reject { Assert-BenchOwner 'S-1-5-21-100' 'S-1-5-21-101' }
 Assert-BenchOwner 'S-1-5-21-100' 'S-1-5-21-100'

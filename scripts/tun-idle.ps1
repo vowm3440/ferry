@@ -1,4 +1,4 @@
-function Assert-TunEndpoint($Service, $Adapter) {
+﻿function Assert-TunEndpoint($Service, $Adapter) {
     if ($Service.State -ne 'Running' -or [long]$Service.ProcessId -le 0) { throw 'FerryCore must already be running.' }
     $guid = [guid]::Empty
     if ($Adapter.Status -ne 'Up' -or [long]$Adapter.InterfaceIndex -le 0 -or
@@ -75,6 +75,9 @@ function Get-TunIdleSample([string]$Gui, [string]$Flag) {
 
 function Invoke-TunIdleGate {
     $authFile = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Ferry\service-client\auth.json'
+    if (-not (Test-Path -LiteralPath $authFile -PathType Leaf)) {
+        throw "Service auth file not found: $authFile. Launch Ferry and install/repair the FerryCore service first."
+    }
     $auth = Get-Content -LiteralPath $authFile -Raw -ErrorAction Stop | ConvertFrom-Json
     $gui = [string]$auth.guiExePath
     if (-not [IO.Path]::IsPathRooted($gui) -or [IO.Path]::GetFileName($gui) -ine 'Ferry.exe' -or
@@ -82,8 +85,11 @@ function Invoke-TunIdleGate {
     $flag = '--ferry-service-diagnostic-v1'
     $file = [IO.File]::Open($gui,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     try {
-        if ((Get-FileHash -InputStream $file -Algorithm SHA256).Hash -ine $auth.guiExeSha256 -or -not (Test-DiagnosticFlag $file $flag)) {
-            throw 'Installed GUI hash or diagnostic capability is unavailable. Use a matching diagnostic-capable build.'
+        if ((Get-FileHash -InputStream $file -Algorithm SHA256).Hash -ine $auth.guiExeSha256) {
+            throw "Installed service GUI hash mismatch for '$gui'. Launch the new Ferry.exe and click '修复服务' first."
+        }
+        if (-not (Test-DiagnosticFlag $file $flag)) {
+            throw "Installed service GUI '$gui' is an older build without diagnostic capability ($flag). Launch the new Ferry.exe and click '修复服务' first."
         }
         $before = Get-TunIdleSample $gui $flag
         Start-Sleep -Seconds 10

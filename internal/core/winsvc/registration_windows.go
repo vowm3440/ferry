@@ -138,13 +138,6 @@ func (r *windowsRegistration) stopOriginal() error {
 		}
 		return errors.Join(errOriginalChanged, err)
 	}
-	st, err := r.service.Query()
-	if err != nil {
-		return errors.Join(errOriginalChanged, err)
-	}
-	if st.State != r.priorState.State || st.ProcessId != r.priorState.ProcessId {
-		return errOriginalChanged
-	}
 	cfg, err := r.service.Config()
 	if err != nil {
 		return errors.Join(errOriginalChanged, err)
@@ -155,6 +148,10 @@ func (r *windowsRegistration) stopOriginal() error {
 	}
 	if cfg.BinaryPathName != r.prior.BinaryPathName || cfg.StartType != r.prior.StartType || sd.String() != r.priorSD {
 		return errOriginalChanged
+	}
+	st, err := stableStatus(r.service)
+	if err != nil {
+		return errors.Join(errOriginalChanged, err)
 	}
 	if st.State == svc.Stopped {
 		return nil

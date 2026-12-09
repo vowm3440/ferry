@@ -10,7 +10,17 @@ import (
 
 // Open locks every path component before exposing the regular file for use.
 func Open(path string) (*VerifiedFile, error) {
-	file, err := openLockedFile(path)
+	return wrapLockedFile(openLockedFileWith(path, true))
+}
+
+// OpenFile locks the regular file handle itself and verifies its kernel-resolved
+// canonical path without opening ancestor directories. This allows unprivileged
+// clients to verify read-only files stored inside admin-only ProgramData trees.
+func OpenFile(path string) (*VerifiedFile, error) {
+	return wrapLockedFile(openLockedFileWith(path, false))
+}
+
+func wrapLockedFile(file *lockedFile, err error) (*VerifiedFile, error) {
 	if err != nil {
 		return nil, err
 	}

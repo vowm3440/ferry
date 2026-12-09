@@ -4,14 +4,23 @@ function Get-BenchProcesses {
 }
 
 function Select-BenchTarget($Processes, [int]$Requested, [string]$ExpectedExe) {
-    $matches = @($Processes | Where-Object {
-        (!$Requested -or $_.ProcessId -eq $Requested) -and $_.Name -in 'Ferry.exe','Ferry-devtools.exe' -and
+    $candidates = @($Processes | Where-Object {
+        (!$Requested -or $_.ProcessId -eq $Requested) -and $_.Name -in 'Ferry.exe','Ferry-devtools.exe'
+    })
+    $matches = @($candidates | Where-Object {
         $_.ExecutablePath -and [IO.Path]::IsPathRooted($_.ExecutablePath) -and
         [IO.Path]::GetFileName($_.ExecutablePath) -ieq $_.Name -and $_.CreationDate -is [datetime] -and
         (!$ExpectedExe -or [IO.Path]::GetFullPath($ExpectedExe) -ieq [IO.Path]::GetFullPath($_.ExecutablePath))
     })
-    if ($matches.Count -ne 1) { throw 'Specify one identifiable Ferry GUI using -TargetPid and/or -ExpectedExe.' }
-    return $matches[0]
+    if ($matches.Count -eq 1) { return $matches[0] }
+    if ($candidates.Count -eq 1 -and !$candidates[0].ExecutablePath) {
+        throw ("Found $($candidates[0].Name) (PID $($candidates[0].ProcessId)) but cannot read ExecutablePath. " +
+               'If Ferry is running as Administrator, run PowerShell as Administrator or restart Ferry as a standard user.')
+    }
+    if ($candidates.Count -eq 0) {
+        throw 'No running Ferry.exe / Ferry-devtools.exe process found. Launch Ferry first, or check -TargetPid / -ExpectedExe.'
+    }
+    throw 'Specify one identifiable Ferry GUI using -TargetPid and/or -ExpectedExe.'
 }
 
 function Assert-BenchOwner([string]$ExpectedSid, [string]$ReportedSid) {

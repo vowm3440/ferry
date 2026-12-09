@@ -165,3 +165,17 @@ func TestMaintenanceCommitsOnlyAfterGUIAndKeepsStoppedRefreshStopped(t *testing.
 		})
 	}
 }
+
+func TestCanRemediateACLPolicy(t *testing.T) {
+	for action, want := range map[string]bool{
+		"install-service":           true,
+		"repair-service":            true,
+		"uninstall-service":         true,
+		"refresh-installed-service": false,
+		"":                          false,
+	} {
+		if got := canRemediateACL(action); got != want {
+			t.Errorf("canRemediateACL(%q) = %v, want %v", action, got, want)
+		}
+	}
+}

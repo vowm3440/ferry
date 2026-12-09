@@ -118,6 +118,9 @@ func sameLongPath(path, final string) bool {
 }
 
 func (lock *DirectoryLock) Close() error {
+	if lock == nil {
+		return nil
+	}
 	var err error
 	for i := len(lock.handles) - 1; i >= 0; i-- {
 		err = errors.Join(err, windows.CloseHandle(lock.handles[i]))

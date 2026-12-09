@@ -41,7 +41,8 @@ func (m maintenance) run() (result error) {
 	if err != nil {
 		return err
 	}
-	dirs, err := prepareDirectories(paths.DataDir, paths.ServiceDir)
+	remediate := canRemediateACL(m.action)
+	dirs, err := prepareDirectories(remediate, "", "", paths.DataDir, paths.ServiceDir)
 	cleanDirs := m.action == "uninstall-service"
 	defer func() {
 		if (result != nil || cleanDirs) && !errors.Is(result, ipc.ErrServiceOutcomeUnknown) {
@@ -76,7 +77,7 @@ func (m maintenance) locked(paths ipc.InstallPaths, dirs *[]string, cleanDirs *b
 	if m.action == "refresh-installed-service" && !scm.existed {
 		*cleanDirs = true
 	} else {
-		created, err := prepareDirectories(paths.RuleSetsDir, paths.ClientAuthDir)
+		created, err := prepareDirectories(canRemediateACL(m.action), paths.ClientAuthDir, m.sid, paths.RuleSetsDir, paths.ClientAuthDir)
 		*dirs = append(*dirs, created...)
 		if err != nil {
 			return err
@@ -123,7 +124,7 @@ func (m maintenance) prepare(paths ipc.InstallPaths, onlyPackage bool) (*service
 	if m.pkg != nil && len(m.pkg.changes) > 0 {
 		installedGUI = m.pkg.changes[0].live
 	}
-	files, err := prepareFiles(paths, m.action == "uninstall-service", m.sid, m.core, m.gui, installedGUI)
+	files, err := prepareFiles(paths, m.action == "uninstall-service", canRemediateACL(m.action), m.sid, m.core, m.gui, installedGUI)
 	if err != nil || m.pkg == nil {
 		return files, err
 	}
@@ -237,7 +238,11 @@ func acquireMaintenance(dir string) (windows.Handle, error) {
 	return handle, nil
 }
 
-func prepareDirectories(dirs ...string) ([]string, error) {
+func canRemediateACL(action string) bool {
+	return action == "install-service" || action == "repair-service" || action == "uninstall-service"
+}
+
+func prepareDirectories(remediate bool, clientDir, clientSID string, dirs ...string) ([]string, error) {
 	var created []string
 	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)")
 	if err != nil {
@@ -254,11 +259,25 @@ func prepareDirectories(dirs ...string) ([]string, error) {
 		} else if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 			return created, err
 		}
-		if err := ipc.VerifyInstallTree(dir); err != nil {
+		if err := ensureProtectedDirectory(dir, remediate, clientDir, clientSID); err != nil {
 			return created, err
 		}
 	}
 	return created, nil
+}
+
+func ensureProtectedDirectory(dir string, remediate bool, clientDir, clientSID string) error {
+	if err := ipc.VerifyInstallTree(dir); err == nil || !remediate {
+		return err
+	}
+	if clientDir != "" && dir == clientDir && clientSID != "" {
+		if err := ipc.ProtectClientAuthDir(dir, clientSID); err != nil {
+			return err
+		}
+	} else if err := ipc.ProtectDataDir(dir); err != nil {
+		return err
+	}
+	return ipc.VerifyInstallTree(dir)
 }
 
 func RefreshIfInstalled(core string) error {

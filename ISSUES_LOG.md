@@ -285,3 +285,26 @@
   2. 宿主机虚拟内存剩余较低（`< 350 MB`）时直接并发编译加上 `-gcflags="all=..."` 触发标准库重编 OOM，改用默认编译缓存配合 `-p 1` / `GOMAXPROCS=2` 稳定通过，并将 `tun_heal_test.go` 固定 90ms 睡眠升级为带超时轮询 + 防重入静置断言以消除高磁盘负载下的偶发抖动。
 - **预防措施（Prevention）**：
   新增 `v100_compile_test.go`、`xraybridge_v100_test.go`、`v100_service_test.go`、`v100_fixes_test.go`、`memctl_test.go`、`tray_windows_test.go` 及前端 `audit-fixes.test.mjs` `v1.0.0` 回归用例，纳入 `scripts/test.ps1` 与 `scripts/verify-machine.ps1` 全量门禁。
+
+## 2026-12-09 — 实机点击「修复服务」失败、非提权 GUI 校验服务内核被 `ACCESS_DENIED` 阻断及自检/基准脚本误导报错
+
+- **症状（Symptom）**：
+  1. 在宿主机运行新版 `bin\Ferry.exe` 点击「修复服务」时，UAC 放行后提示 `系统服务操作失败，请检查管理员权限或杀毒软件拦截`，`FerryCore` 停留在旧版且无法启动（系统事件日志出现 `7031` 异常终止与 `7009` 启动超时）。
+  2. 运行 `.\scripts\verify-machine.ps1 -CheckTunIdle` 报错 `Installed GUI hash or diagnostic capability is unavailable. Use a matching diagnostic-capable build.`。
+  3. 运行 `.\scripts\bench-webview-mem.ps1 -TargetPid (Get-Process Ferry).Id` 在 Ferry 未运行或以管理员权限运行而终端未提权时报错 `Specify one identifiable Ferry GUI using -TargetPid and/or -ExpectedExe.`。
+- **复现步骤（Reproduction）**：
+  1. 宿主机 `C:\ProgramData\Ferry` 与 `C:\ProgramData\Ferry\service` 存在非特权用户写 ACE（如资源管理器“继续”或历史安装留下的 `(A;OICI;FA;;;S-1-5-21-...-1000)`），在普通用户权限启动新版 `bin\Ferry.exe` 并点击「修复服务」。
+  2. 在 `C:\ProgramData\Ferry` / `service` 严格锁定为 `SY/BA` 专用目录后，由普通用户态 `Ferry.exe` 连接 `FerryCore` 命名管道执行 `WinPeerVerifier.VerifyServer`。
+  3. 在服务仍绑定旧版 `D:\Program Files\Ferry\Ferry.exe` 时执行 `verify-machine.ps1 -CheckTunIdle`，或在 `Ferry.exe` 未启动/提权启动时在普通终端执行 `bench-webview-mem.ps1`。
+- **根因（Root Cause）**：
+  1. `internal/core/winsvc/maintenance_windows.go` 的 `prepareDirectories` 仅在新建目录时设置受保护 DACL，对已存在但 ACL 受损的 `C:\ProgramData\Ferry` / `service` 直接调用 `ipc.VerifyInstallTree` 导致「修复服务」无法自我修复权限；同理 `service_files_windows.go` 对已存在受损文件直接拒绝；`registration_windows.go` 在服务崩溃重启循环期间因 PID/状态漂移触发 `errOriginalChanged`。
+  2. `internal/ipc/peer_windows.go` 的 `VerifyServer` 改为调用 `wintrust.Open` 后，`wintrust.lockDirectories` 对每个父目录（包括 `SY/BA` 专用的 `C:\ProgramData\Ferry` 与 `C:\ProgramData\Ferry\service`）调用 `CreateFile(FILE_TRAVERSE|FILE_READ_ATTRIBUTES)`，普通用户进程因缺少目录读属性权限被 Windows 返回 `ERROR_ACCESS_DENIED (5)`（而直接打开具只读 ACE 的 `ferry-core.exe` 可经 `SeChangeNotifyPrivilege` 正常通过并由 `GetFinalPathNameByHandle` 核验内核规范路径）。
+  3. 因修复服务失败，`auth.json` 仍绑定不含 `--ferry-service-diagnostic-v1` 的旧版 `Ferry.exe`；且 `scripts/tun-idle.ps1` 与 `scripts/webview-sample.ps1` 未区分“哈希失配 vs 旧版本”或“进程未运行 vs 提权导致 `ExecutablePath` 不可读”。
+- **解决方案（Solution）**：
+  1. `internal/core/winsvc/{maintenance,service_files,registration}_windows.go`：对显式管理动作（`install-service` / `repair-service` / `uninstall-service`，不包含需信任旧 `service-meta.json` 的 `refresh-installed-service`）在确认无重解析点后自动经 `ProtectDataDir` / `ProtectClientAuthDir` / `ProtectAdminFile` 修复受损 ACL 并复验 `VerifyInstallTree`；`stopOriginal` 保留配置与 DACL 不变性检查并经 `stableStatus` 容忍受损服务崩溃重启。
+  2. `internal/wintrust/{directories,file,verify}_windows.go` & `verify_other.go`、`internal/ipc/peer_windows.go`：新增 `wintrust.OpenFile`（保持 `FILE_SHARE_READ` 排他锁、`FILE_FLAG_OPEN_REPARSE_POINT` 与内核 `GetFinalPathNameByHandle` 规范路径核验，不强行打开 `SY/BA` 专用祖先目录），由普通用户态 `VerifyServer` 调用；`VerifyClient` / Xray / 更新器继续使用锁定完整祖先目录链的 `wintrust.Open`。
+  3. `scripts/tun-idle.ps1` & `scripts/webview-sample.ps1`：在不放宽任何校验的前提下，输出明确的 `auth.json` 路径/版本原因与未启动/跨提权排查指引。
+- **失败尝试（Failed Attempts）**：
+  无（通过 `icacls`/`Get-Acl`、Windows 事件日志与 `CreateFile` 探针直接定位全部根因）。
+- **预防措施（Prevention）**：
+  新增 `TestOpenFileLocksAndVerifiesCanonicalPath`、`TestVerifyServerOpenFileChecksHashAndHoldsLock`、`TestCanRemediateACLPolicy` 及 `scripts/tests/webview-benchmark.ps1` 提权/空进程错误提示回归用例。

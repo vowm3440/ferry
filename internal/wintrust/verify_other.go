@@ -26,6 +26,9 @@ func Open(path string) (*VerifiedFile, error) {
 	return &VerifiedFile{finalPath: clean, reader: file, size: info.Size(), release: &fileRelease{close: file.Close}}, nil
 }
 
+// OpenFile matches Open on non-Windows platforms.
+func OpenFile(path string) (*VerifiedFile, error) { return Open(path) }
+
 func verifyNative(string, []spkiPin) (*VerifiedFile, error) {
 	return nil, ErrUnsupported
 }
