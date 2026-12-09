@@ -17,7 +17,13 @@ func (s *Session) Rules() *Rules { return &Rules{s} }
 func (r *Rules) List(context.Context) ([]spec.Rule, error) {
 	r.session.mu.Lock()
 	defer r.session.mu.Unlock()
-	return normalizeRules(r.session.config.Rules), nil
+	rules := normalizeRules(r.session.config.Rules)
+	for i := range rules {
+		if target, ok := r.session.declarations.RuleTargets[rules[i].ID]; ok {
+			rules[i].Action, rules[i].TargetID = "proxy", target
+		}
+	}
+	return rules, nil
 }
 
 func normalizeRules(rules []spec.Rule) []spec.Rule {
@@ -134,17 +140,11 @@ func reorderRules(current []spec.Rule, ids []string) ([]spec.Rule, error) {
 
 func (r *Rules) mutate(ctx context.Context, change func([]spec.Rule) ([]spec.Rule, error)) error {
 	r.session.mu.Lock()
-	next := r.session.snapshot()
+	next := r.session.declaredSnapshot()
 	rules, err := change(normalizeRules(next.Config.Rules))
 	if err == nil {
 		next.Config.Rules = rules
-		err = next.Config.Validate()
-	}
-	if err == nil {
-		err = validateImportedConfig(next.Config)
-	}
-	if err == nil {
-		err = r.session.reconfigure(ctx, next)
+		err = r.session.reconfigureDeclared(ctx, next)
 	}
 	version := r.session.revision
 	r.session.mu.Unlock()

@@ -37,7 +37,7 @@ func matchingAction(t *testing.T, options []option.Rule, mode, host string, port
 		if route, ok := rule.Action().(*sbrule.RuleActionRoute); ok {
 			return "route", route.Outbound
 		}
-		if action := rule.Action().Type(); action == "reject" || action == "resolve" {
+		if action := rule.Action().Type(); action == "reject" {
 			return action, ""
 		}
 	}

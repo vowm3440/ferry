@@ -12,15 +12,18 @@ import (
 const MaxBodySize = 4 << 20
 
 type State struct {
-	Status       string `json:"status"`
-	Mode         string `json:"mode"`
-	UptimeMs     int64  `json:"uptimeMs"`
-	MemoryBytes  int64  `json:"memoryBytes"`
-	Version      string `json:"version"`
-	CoreVersion  string `json:"coreVersion"`
-	ServiceMode  bool   `json:"serviceMode"`
-	RestartCount int    `json:"restartCount,omitempty"`
-	Error        string `json:"error,omitempty"`
+	Status         string `json:"status"`
+	Mode           string `json:"mode"`
+	UptimeMs       int64  `json:"uptimeMs"`
+	MemoryBytes    int64  `json:"memoryBytes"`
+	Version        string `json:"version"`
+	CoreVersion    string `json:"coreVersion"`
+	ServiceMode    bool   `json:"serviceMode"`
+	TunEnabled     *bool  `json:"tunEnabled,omitempty"`
+	MixedPort      uint16 `json:"mixedPort,omitempty"`
+	RestartCount   int    `json:"restartCount"`
+	CoreInstanceID string `json:"coreInstanceId,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 type AppUsage struct {
@@ -36,9 +39,10 @@ type Traffic struct {
 	TotalUp     int64      `json:"totalUp"`
 	TotalDown   int64      `json:"totalDown"`
 	MemoryBytes int64      `json:"memoryBytes"`
-	UpHistory   []int64    `json:"upHistory"`
-	DownHistory []int64    `json:"downHistory"`
+	UpHistory   []int64    `json:"upHistory,omitempty"`
+	DownHistory []int64    `json:"downHistory,omitempty"`
 	TopApps     []AppUsage `json:"topApps,omitempty"`
+	Summary     bool       `json:"summary,omitempty"`
 }
 
 type Credentials struct {

@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
+	"time"
 
 	"ferry/internal/ipc"
 	"ferry/internal/spec"
@@ -32,6 +34,8 @@ func (c *Core) Configure(ctx context.Context, specJSON string) error {
 	}
 	next := c.session.snapshot()
 	next.Config = config
+	next.DeveloperAssets = declaredDeveloperAssets(config)
+	next.Declarations = referenceDeclarations{}
 	next.Settings = fromSpec(next.Settings, config)
 	next.Subs = []savedSubscription{} // a developer configuration replaces imported nodes.
 	next.Selected = map[string]string{}
@@ -66,8 +70,33 @@ func (c *Core) start(ctx context.Context) error {
 	if err := c.session.startConfig(ctx, c.session.config); err != nil {
 		return err
 	}
-	c.session.applyValidSelectionsLocked(ctx)
+	if err := c.session.restoreStartupSelections(ctx); err != nil {
+		rollback, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		stop := c.session.remote.Stop
+		if owned, ok := c.session.remote.(interface{ StopStarted(context.Context) error }); ok {
+			stop = owned.StopStarted
+		}
+		return errors.Join(err, stop(rollback))
+	}
 	return nil
+}
+
+// Only discard obsolete explicit choices once the restored member is confirmed.
+func (s *Session) restoreStartupSelections(ctx context.Context) error {
+	valid := filterValidSelections(s.config, s.selected)
+	if err := s.restoreSelections(ctx, s.config, valid); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if maps.Equal(valid, s.selected) {
+		return nil
+	}
+	next := s.snapshot()
+	next.Selected = valid
+	return s.commit(next)
 }
 
 func (c *Core) Stop(ctx context.Context) error {
@@ -142,45 +171,69 @@ func (c *Core) SetMode(ctx context.Context, mode string) error {
 }
 
 func (c *Core) SelectNode(ctx context.Context, groupID, nodeID string) error {
-	c.session.mu.Lock()
-	if err := c.session.validateSelectionLocked(groupID, nodeID); err != nil {
-		c.session.mu.Unlock()
+	s := c.session
+	s.mu.Lock()
+	if err := s.changeSelection(ctx, groupID, nodeID); err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	status, err := c.session.knownStatus(ctx)
+	sceneStatus, emit := s.markSceneManualOverrideLocked()
+	s.mu.Unlock()
+	s.emitSceneStatus(sceneStatus, emit)
+	return nil
+}
+
+func (s *Session) changeSelection(ctx context.Context, groupID, nodeID string) error {
+	if err := s.validateSelectionLocked(groupID, nodeID); err != nil {
+		return err
+	}
+	status, err := s.knownStatus(ctx)
 	if err != nil {
-		c.session.mu.Unlock()
 		return err
 	}
 	if status == "starting" {
-		c.session.mu.Unlock()
 		return errors.New("内核正在启动，请稍后重试")
 	}
-	running := status == "running"
-	if running {
-		if err := c.session.remote.SelectNode(ctx, groupID, nodeID); err != nil {
-			c.session.mu.Unlock()
+	before := ""
+	if status == "running" {
+		before, err = s.previousSelection(ctx, groupID)
+		if err != nil {
 			return err
 		}
+		if err = s.remote.SelectNode(ctx, groupID, nodeID); err != nil {
+			return s.undoSelection(groupID, before, err)
+		}
 	}
-	next := c.session.snapshot()
+	next := s.snapshot()
 	if next.Selected == nil {
 		next.Selected = map[string]string{}
 	}
+	next.Declarations.choose(groupID, nodeID)
 	next.Selected[groupID] = nodeID
-	if err := c.session.commit(next); err != nil {
-		if running {
-			if prev := c.session.selected[groupID]; prev != "" {
-				_ = c.session.remote.SelectNode(ctx, groupID, prev)
-			}
-		}
-		c.session.mu.Unlock()
-		return err
+	if err = s.commit(next); err != nil && before != "" {
+		return s.undoSelection(groupID, before, err)
 	}
-	sceneStatus, emitScene := c.session.markSceneManualOverrideLocked()
-	c.session.mu.Unlock()
-	c.session.emitSceneStatus(sceneStatus, emitScene)
-	return nil
+	return err
+}
+
+func (s *Session) previousSelection(ctx context.Context, groupID string) (string, error) {
+	if reader, ok := s.remote.(ipc.SelectionInspector); ok {
+		live, err := reader.CurrentSelections(ctx)
+		if err != nil {
+			return "", err
+		}
+		if err = s.validateSelectionLocked(groupID, live[groupID]); err != nil {
+			return "", errors.New("无法确认修改前的运行节点")
+		}
+		return live[groupID], nil
+	}
+	return desiredSelections(s.config, s.selected)[groupID], nil
+}
+
+func (s *Session) undoSelection(groupID, previous string, cause error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return errors.Join(cause, s.remote.SelectNode(ctx, groupID, previous))
 }
 
 func (s *Session) validateSelectionLocked(groupID, nodeID string) error {
@@ -236,18 +289,6 @@ func desiredSelections(cfg spec.RunSpec, selected map[string]string) map[string]
 		out[g.ID] = target
 	}
 	return out
-}
-
-func (s *Session) applyValidSelectionsLocked(ctx context.Context) {
-	cleaned := map[string]string{}
-	for groupID, nodeID := range desiredSelections(s.config, s.selected) {
-		if s.remote.SelectNode(ctx, groupID, nodeID) == nil {
-			if prev, ok := s.selected[groupID]; ok && prev == nodeID {
-				cleaned[groupID] = nodeID
-			}
-		}
-	}
-	s.selected = cleaned
 }
 
 func (c *Core) Snapshot(ctx context.Context) (ipc.Traffic, error) {

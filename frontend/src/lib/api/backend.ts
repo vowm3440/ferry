@@ -30,7 +30,8 @@ import type {
   VirtualAdapter,
   XrayBinaryInfo,
 } from './types-inspect';
-import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackImportResult, PackPreview, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
+import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackExportOptions, PackExportReview, PackImportResult, PackPreview, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
+import type { ConnectionStreamApi } from './stream';
 
 export type BackendKind = 'wails' | 'demo';
 
@@ -110,6 +111,7 @@ export interface ShareApi {
 }
 
 export interface ConnectionsApi {
+  readonly connectionStream?: ConnectionStreamApi;
   connsSnapshot(): Promise<Connection[]>;
   connsClose(id: string): Promise<void>;
   connsCloseAll(): Promise<void>;
@@ -148,6 +150,8 @@ export interface RulesApi {
   rulesDefaultLazyPreset(): Promise<LazyPresetOptions>;
   rulesApplyLazyPreset(opts: LazyPresetOptions): Promise<ApplyPresetResult>;
   rulesExportPack(name: string, description: string): Promise<string>;
+  rulesPreviewPackExport(): Promise<PackExportReview>;
+  rulesExportPackWithOptions(name: string, description: string, options: PackExportOptions): Promise<string>;
   rulesPreviewPack(content: string): Promise<PackPreview>;
   rulesImportPack(content: string, mode: string): Promise<PackImportResult>;
 
@@ -170,6 +174,7 @@ export interface SettingsApi {
   settingsGet(): Promise<SettingsValue>;
   settingsSet(value: SettingsValue): Promise<void>;
   settingsSetLanguage(lang: string): Promise<void>;
+  settingsSetTheme(theme: string): Promise<void>;
 }
 
 export interface SystemApi {
@@ -208,6 +213,7 @@ export interface SystemApi {
   deepLinkStatus(): Promise<boolean>;
   setDeepLinkRegistered(on: boolean): Promise<void>;
   windowSetLightweight(on: boolean): Promise<void>;
+  windowSetViewState(page: string, connsActive: boolean, logsActive: boolean): Promise<void>;
   updateGetState(): Promise<UpdateState>;
   checkUpdate(channel: string): Promise<UpdateInfo>;
   applyUpdate(): Promise<void>;

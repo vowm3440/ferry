@@ -5,16 +5,16 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"time"
 
+	"ferry/internal/safefetch"
 	"ferry/internal/spec"
 )
 
 const (
 	fallbackDefaultInterval = 3 * time.Minute
 	fallbackMinInterval     = 30 * time.Second
-	fallbackDefaultURL      = "https://www.gstatic.com/generate_204"
+	fallbackDefaultURL      = safefetch.DefaultProbeURL
 	fallbackRecoverStreak   = 2
 )
 
@@ -120,10 +120,6 @@ func startFallbackSupervisors(ctx context.Context, inst *instance, groups []spec
 }
 
 func runFallbackLoop(ctx context.Context, inst *instance, ctrl *fallbackState) {
-	prober := &http.Client{Timeout: (latencyProbeMs + 2000) * time.Millisecond, Transport: inst.client.Transport}
-	probe := func(pctx context.Context, member, testURL string) bool {
-		return inst.probeMemberHealthy(pctx, prober, member, testURL)
-	}
 	ticker := time.NewTicker(ctrl.interval)
 	defer ticker.Stop()
 	for {
@@ -131,7 +127,7 @@ func runFallbackLoop(ctx context.Context, inst *instance, ctrl *fallbackState) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			ctrl.step(ctx, probe, inst.selectGroupMember)
+			ctrl.step(ctx, inst.probeMemberHealthy, inst.selectGroupMember)
 		}
 	}
 }
@@ -140,16 +136,17 @@ func (i *instance) selectGroupMember(ctx context.Context, groupID, member string
 	return i.request(ctx, http.MethodPut, "/proxies/"+url.PathEscape(groupID), map[string]string{"name": member}, nil)
 }
 
-func (i *instance) probeMemberHealthy(ctx context.Context, client *http.Client, member, testURL string) bool {
+func (i *instance) probeMemberHealthy(ctx context.Context, member, testURL string) bool {
+	// A fallback's explicit DIRECT member remains the always-available
+	// terminal choice. It needs no background request.
 	if member == "__direct" {
-		return true
+		return safefetch.ValidProbeURL(testURL)
 	}
-	if member == "__block" {
+	if i.box == nil || i.box.Outbound() == nil {
 		return false
 	}
-	var value struct {
-		Delay int `json:"delay"`
-	}
-	path := "/proxies/" + url.PathEscape(member) + "/delay?timeout=" + strconv.Itoa(latencyProbeMs) + "&url=" + url.QueryEscape(testURL)
-	return i.requestWith(client, ctx, http.MethodGet, path, nil, &value) == nil && value.Delay >= 0
+	out, ok := i.box.Outbound().Outbound(member)
+	probe, cancel := context.WithTimeout(ctx, latencyProbeMs*time.Millisecond)
+	defer cancel()
+	return ok && i.resolvers.Probe(probe, out, testURL)
 }

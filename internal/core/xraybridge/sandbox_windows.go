@@ -22,6 +22,7 @@ var (
 const (
 	tokenDisableMaxPrivilege = 0x1
 	tokenLUAToken            = 0x4
+	tokenWriteRestricted     = 0x8
 	xrayProcessMemoryLimit   = 64 << 20
 )
 
@@ -33,15 +34,38 @@ type sandboxHandle struct {
 	job windows.Handle
 }
 
-func configureSandboxCmd(cmd *exec.Cmd, binPath string, cfgJSON []byte) {
+type sandboxIdentityOps struct {
+	system func() (bool, error)
+	create func() (windows.Token, error)
+	verify func(windows.Token) error
+}
+
+func configureSandboxCmd(cmd *exec.Cmd, binPath string, cfgJSON []byte, serviceMode bool) error {
+	return configureWithIdentity(cmd, binPath, cfgJSON, serviceMode, sandboxIdentityOps{isSystemProcess, createLowIntegrityRestrictedToken, verifySandboxToken})
+}
+
+func configureWithIdentity(cmd *exec.Cmd, binPath string, cfgJSON []byte, serviceMode bool, ops sandboxIdentityOps) error {
 	attr := &syscall.SysProcAttr{
 		HideWindow:    true,
 		CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_SUSPENDED,
 	}
-	if isSystemProcess() {
-		if restricted, err := createLowIntegrityRestrictedToken(); err == nil {
-			attr.Token = syscall.Token(restricted)
+	system, err := ops.system()
+	if err != nil {
+		return err
+	}
+	if serviceMode || system {
+		token, err := ops.create()
+		if err != nil {
+			return err
 		}
+		if token == 0 {
+			return errors.New("Xray 沙箱令牌无效")
+		}
+		if err := ops.verify(token); err != nil {
+			token.Close()
+			return err
+		}
+		attr.Token = syscall.Token(token)
 	}
 	cmd.SysProcAttr = attr
 	cmd.Stdin = bytes.NewReader(cfgJSON)
@@ -55,6 +79,7 @@ func configureSandboxCmd(cmd *exec.Cmd, binPath string, cfgJSON []byte) {
 		env = append(env, "SystemRoot="+sysRoot)
 	}
 	cmd.Env = env
+	return nil
 }
 
 func closeSandboxCmdToken(cmd *exec.Cmd) {
@@ -64,9 +89,29 @@ func closeSandboxCmdToken(cmd *exec.Cmd) {
 	}
 }
 
-func isSystemProcess() bool {
+func isSystemProcess() (bool, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	return err == nil && user != nil && user.User.Sid != nil && user.User.Sid.String() == "S-1-5-18"
+	if err != nil || user == nil || user.User.Sid == nil {
+		return false, errors.New("无法确定 Xray 沙箱进程身份")
+	}
+	return user.User.Sid.IsWellKnown(windows.WinLocalSystemSid), nil
+}
+
+func verifySandboxToken(token windows.Token) error {
+	restricted, err := token.IsRestricted()
+	if err != nil || !restricted {
+		return errors.New("Xray 沙箱令牌权限未受限")
+	}
+	var buf [256]byte
+	var used uint32
+	if err := windows.GetTokenInformation(token, windows.TokenIntegrityLevel, &buf[0], uint32(len(buf)), &used); err != nil || used < uint32(unsafe.Sizeof(windows.Tokenmandatorylabel{})) {
+		return errors.New("无法验证 Xray 沙箱完整性级别")
+	}
+	label := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&buf[0]))
+	if label.Label.Sid == nil || !label.Label.Sid.IsWellKnown(windows.WinLowLabelSid) {
+		return errors.New("Xray 沙箱未处于低完整性级别")
+	}
+	return nil
 }
 
 func createLowIntegrityRestrictedToken() (windows.Token, error) {
@@ -76,11 +121,18 @@ func createLowIntegrityRestrictedToken() (windows.Token, error) {
 		return 0, errors.New("无法打开当前进程令牌进行沙箱降权")
 	}
 	defer baseTok.Close()
+	// Restrict writes to locations also writable by Restricted Code. Read and
+	// execute access still use the child account and its mandatory Low label.
+	rc, err := windows.CreateWellKnownSid(windows.WinRestrictedCodeSid)
+	if err != nil {
+		return 0, err
+	}
+	group := windows.SIDAndAttributes{Sid: rc}
 	var restricted windows.Token
 	r1, _, _ := procCreateRestrictedToken.Call(
 		uintptr(baseTok),
-		tokenDisableMaxPrivilege|tokenLUAToken,
-		0, 0, 0, 0, 0, 0,
+		tokenDisableMaxPrivilege|tokenLUAToken|tokenWriteRestricted,
+		0, 0, 0, 0, 1, uintptr(unsafe.Pointer(&group)),
 		uintptr(unsafe.Pointer(&restricted)),
 	)
 	if r1 == 0 || restricted == 0 {
@@ -180,16 +232,30 @@ func resumeProcessThreads(pid uint32) error {
 	if err := windows.Thread32First(snap, &te); err != nil {
 		return errors.New("无法枚举 Xray 沙箱线程")
 	}
+	resumed := false
 	for {
 		if te.OwnerProcessID == pid {
-			if h, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, te.ThreadID); err == nil {
-				_, _ = windows.ResumeThread(h)
-				_ = windows.CloseHandle(h)
+			h, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, te.ThreadID)
+			if err != nil {
+				return errors.New("无法打开 Xray 沙箱线程")
 			}
+			previous, err := windows.ResumeThread(h)
+			_ = windows.CloseHandle(h)
+			if err != nil || previous != 1 {
+				return errors.New("无法恢复 Xray 沙箱主线程")
+			}
+			resumed = true
 		}
-		if err := windows.Thread32Next(snap, &te); err != nil {
+		err := windows.Thread32Next(snap, &te)
+		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 			break
 		}
+		if err != nil {
+			return errors.New("无法枚举 Xray 沙箱线程")
+		}
+	}
+	if !resumed {
+		return errors.New("未找到 Xray 沙箱主线程")
 	}
 	return nil
 }

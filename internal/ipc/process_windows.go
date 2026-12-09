@@ -22,8 +22,7 @@ type Process struct {
 	input      io.WriteCloser
 	client     *Client
 	done       chan struct{}
-	logBase    int64
-	logHigh    int64
+	logs       logSequence
 }
 
 func NewProcess(executable string) *Process { return &Process{executable: executable} }
@@ -55,7 +54,6 @@ func (p *Process) connect(ctx context.Context) error {
 		return errors.New("无法启动内核，请确认 ferry-core.exe 位于程序旁")
 	}
 	p.cmd = cmd
-	p.logBase = p.logHigh
 	p.input = input
 	p.client = NewClient(credentials)
 	p.done = make(chan struct{})

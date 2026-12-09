@@ -10,18 +10,21 @@
   } from '../../lib/api';
   import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
+  import LazyView from '../../lib/components/LazyView.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
+  import { lazyComponent } from '../../lib/lazy-component';
   import { nodeDisplayName } from '../../lib/nodes-view';
   import { terminalProxyEnvCommand, type TerminalShellKind } from '../../lib/settings-view';
   import { caps } from '../../lib/stores/caps.svelte';
   import { connection } from '../../lib/stores/connection.svelte';
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
-  import PrivacyLeakDialog from './PrivacyLeakDialog.svelte';
   import SettingRow from './SettingRow.svelte';
-  import UwpLoopbackDialog from './UwpLoopbackDialog.svelte';
-  import XrayBridgeDialog from './XrayBridgeDialog.svelte';
+
+  const loadLeakInspector = lazyComponent(() => import('./PrivacyLeakDialog.svelte'));
+  const loadUwp = lazyComponent(() => import('./UwpLoopbackDialog.svelte'));
+  const loadXray = lazyComponent(() => import('./XrayBridgeDialog.svelte'));
 
   interface Props {
     value: SettingsValue;
@@ -143,7 +146,7 @@
     if (grp !== undefined) return `${tr('分组', 'Group')}: ${grp.name}`;
     const node = nodes.list.nodes.find((n) => n.id === target);
     if (node !== undefined) return nodeDisplayName(node);
-    return target;
+    return nodes.loaded ? tr(`${target}（暂不可用，已拦截）`, `${target} (unavailable, blocked)`) : target;
   }
 
   async function copyAddr(scheme: 'http' | 'socks5', port: number): Promise<void> {
@@ -234,7 +237,7 @@
 </SettingRow>
 <SettingRow
   title={tr('屏蔽 QUIC (UDP 443)', 'Block QUIC (UDP 443)')}
-  desc={tr('对非国内/非局域网流量拦截 UDP 443，强制浏览器回落 HTTP/2 TCP，显著提升视频与网页稳定性', 'Rejects UDP 443 on non-LAN traffic so browsers fall back to TCP/HTTP2 for better stability')}
+  desc={tr('对非局域网流量拦截 UDP 443，强制浏览器回落 HTTP/2 TCP，显著提升视频与网页稳定性', 'Rejects UDP 443 on non-LAN traffic so browsers fall back to TCP/HTTP2 for better stability')}
 >
   <Switch
     checked={value.blockQuic === true}
@@ -270,10 +273,14 @@
   </SettingRow>
 
   {#if leakDialogOpen}
-    <PrivacyLeakDialog open={leakDialogOpen} onclose={() => (leakDialogOpen = false)} />
+    <LazyView load={loadLeakInspector} title={tr('隐私泄漏自检', 'Leak Inspector')} onclose={() => (leakDialogOpen = false)}>
+      {#snippet children(PrivacyLeakDialog)}<PrivacyLeakDialog open onclose={() => (leakDialogOpen = false)} />{/snippet}
+    </LazyView>
   {/if}
   {#if uwpDialogOpen}
-    <UwpLoopbackDialog open={uwpDialogOpen} onclose={() => (uwpDialogOpen = false)} />
+    <LazyView load={loadUwp} title={tr('UWP 回环豁免', 'UWP Loopback')} onclose={() => (uwpDialogOpen = false)}>
+      {#snippet children(UwpLoopbackDialog)}<UwpLoopbackDialog open onclose={() => (uwpDialogOpen = false)} />{/snippet}
+    </LazyView>
   {/if}
   <SettingRow
     title={tr('Xray 辅核桥接 (XHTTP / VLESS-Encryption)', 'Xray Auxiliary Bridge (XHTTP / VLESS-Encryption)')}
@@ -293,7 +300,11 @@
     </div>
   </SettingRow>
   {#if xrayDialogOpen}
-    <XrayBridgeDialog open={xrayDialogOpen} {value} {disabled} {onChange} {onCommit} onclose={() => (xrayDialogOpen = false)} />
+    <LazyView load={loadXray} title={tr('Xray 辅核桥接', 'Xray Auxiliary Bridge')} onclose={() => (xrayDialogOpen = false)}>
+      {#snippet children(XrayBridgeDialog)}
+        <XrayBridgeDialog open {value} {disabled} {onChange} {onCommit} onclose={() => (xrayDialogOpen = false)} />
+      {/snippet}
+    </LazyView>
   {/if}
 {/if}
 

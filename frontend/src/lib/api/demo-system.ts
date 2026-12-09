@@ -236,6 +236,10 @@ export function createDemoSystem(world: DemoWorld): SystemApi & ScenesApi {
       throw unsupported();
     },
 
+    async windowSetViewState() {
+      // Demo mode does not need backend view-state gating.
+    },
+
     async updateGetState() {
       return { phase: 'unconfigured', version: '', progress: 0 };
     },

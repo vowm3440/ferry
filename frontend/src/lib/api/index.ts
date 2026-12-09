@@ -20,7 +20,15 @@ export { hasDesktopBridge } from './backend';
 export { BackendError, messageOfError, toBackendError } from './errors';
 export { cloneSettings } from './defaults';
 export { parseCoreState, parseTraffic } from './parse';
-export { parseConnectionsEvent, parseLatencyMap, parseLogEntries, parseSceneStatus, parseSubsProgress } from './parse-inspect';
+export {
+  mergeConnectionDelta,
+  parseConnectionsDelta,
+  parseConnectionsEvent,
+  parseLatencyMap,
+  parseLogEntries,
+  parseSceneStatus,
+  parseSubsProgress,
+} from './parse-inspect';
 export { MAX_IMPORT_BYTES } from './defaults';
 export { loadWindowControls, type WindowControls } from './window';
 export {

@@ -98,7 +98,8 @@
     void i18n.locale;
     if (rule.action !== 'proxy') return actionLabel(rule.action);
     const id = rule.targetId === undefined || rule.targetId === '' ? DEFAULT_TARGET_ID : rule.targetId;
-    return targetNames.get(id) ?? (id === DEFAULT_TARGET_ID ? tr('默认代理', 'Default Proxy') : tr(`${id}（不存在）`, `${id} (missing)`));
+    if (id === DEFAULT_TARGET_ID) return targetNames.get(id) ?? tr('默认代理', 'Default Proxy');
+    return targetNames.get(id) ?? (nodes.loaded ? tr(`${id}（暂不可用，已拦截）`, `${id} (unavailable, blocked)`) : id);
   }
 
   function pillTone(action: string): string {

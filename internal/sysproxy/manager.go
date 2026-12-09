@@ -24,12 +24,14 @@ type Journal interface {
 	Save([]byte) error
 }
 type record struct {
-	Version  int    `json:"version"`
-	Active   bool   `json:"active"`
-	Original Config `json:"original"`
-	Applied  Config `json:"applied"`
+	Version       int    `json:"version"`
+	Active        bool   `json:"active"`
+	ServicePaused bool   `json:"servicePaused,omitempty"`
+	Original      Config `json:"original"`
+	Applied       Config `json:"applied"`
 }
 type Manager struct {
+	intent   uint64 // invalidates suspended config rollbacks after a newer proxy action
 	mu       sync.Mutex
 	registry Registry
 	journal  Journal
@@ -41,11 +43,16 @@ func New(registry Registry, journal Journal) *Manager {
 }
 
 func (m *Manager) Enable(port int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.intent++
+	return m.enable(port)
+}
+
+func (m *Manager) enable(port int) error {
 	if port < 1 || port > 65535 {
 		return errors.New("系统代理端口无效")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	current, err := m.registry.Read()
 	if err != nil {
 		return errors.New("无法读取原系统代理设置")
@@ -71,8 +78,13 @@ func (m *Manager) Enable(port int) error {
 	return nil
 }
 
-func (m *Manager) Disable() error { m.mu.Lock(); defer m.mu.Unlock(); return m.disable() }
-func (m *Manager) disable() error {
+func (m *Manager) Disable() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.intent++
+	return m.disable(false)
+}
+func (m *Manager) disable(servicePause bool) error {
 	if !m.state.Active {
 		return nil
 	}
@@ -88,7 +100,11 @@ func (m *Manager) disable() error {
 	}
 	next := m.state
 	next.Active = false
+	next.ServicePaused = servicePause
 	if err := m.save(next); err != nil {
+		if servicePause && restored != current {
+			return errors.Join(err, m.registry.Write(current))
+		}
 		return err
 	}
 	m.state = next
@@ -128,6 +144,22 @@ func restoreOwned(current Config, state record) Config {
 func (m *Manager) Recover() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.intent++
+	if err := m.load(); err != nil {
+		return err
+	}
+	return m.disable(false)
+}
+
+// During an instance handoff the old GUI still owns the live registry values.
+func (m *Manager) LoadForHandoff() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.intent++
+	return m.load()
+}
+
+func (m *Manager) load() error {
 	data, err := m.journal.Load()
 	if err != nil {
 		return errors.New("系统代理恢复记录无法读取")
@@ -140,7 +172,42 @@ func (m *Manager) Recover() error {
 		return errors.New("系统代理恢复记录无效")
 	}
 	m.state = state
-	return m.disable()
+	return nil
+}
+
+// PauseForService keeps the original registry values in the private journal
+// across the GUI handoff. A foreign edit revokes the right to resume.
+func (m *Manager) PauseForService() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.intent++
+	return m.disable(true)
+}
+
+func (m *Manager) ResumeAfterService(port int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.intent++
+	if !m.state.ServicePaused {
+		return nil
+	}
+	if m.state.Applied.Server != "127.0.0.1:"+strconv.Itoa(port) {
+		return errors.New("已暂停的系统代理端口与运行内核不一致")
+	}
+	current, err := m.registry.Read()
+	if err != nil {
+		return err
+	}
+	if current == m.state.Original {
+		return m.enable(port)
+	}
+	next := m.state
+	next.ServicePaused = false
+	if err := m.save(next); err != nil {
+		return err
+	}
+	m.state = next
+	return nil
 }
 
 func (m *Manager) Status() (bool, string, error) {

@@ -41,6 +41,35 @@ func TestRuleTesterUsesEngineAndReportsResolutionBoundary(t *testing.T) {
 	}
 }
 
+func TestRuleTesterUsesPerRuleQUICRejectBeforeDirectFragment(t *testing.T) {
+	s := spec.Default()
+	s.Rules = []spec.Rule{{ID: "r-frag", Name: "Frag", Enabled: true, Network: "any", Action: "direct_fragment", Hosts: []string{"example.org"}}}
+	input := telemetry.RuleTestRequest{Config: s, Host: "example.org", Port: 443, Network: "udp"}
+	got, err := New().TestRule(context.Background(), input)
+	if err != nil || got.MatchedRuleID != "r-frag" || got.Action != "block" {
+		t.Fatalf("incorrect first action %+v %v", got, err)
+	}
+}
+
+func TestRuleTesterRespectsRuntimePrivacyGuards(t *testing.T) {
+	s := spec.Default()
+	s.Route.BlockQUIC = true
+	s.Inbound.Tun.Enabled = true
+	s.DNS.Strategy = "ipv4_only"
+	h := New()
+	for _, tc := range []struct {
+		host, network string
+		want          string
+	}{
+		{"203.0.113.4", "udp", "block"}, {"2001:db8::1", "tcp", "block"}, {"fd00::1", "udp", "direct"},
+	} {
+		got, err := h.TestRule(context.Background(), telemetry.RuleTestRequest{Config: s, Host: tc.host, Port: 443, Network: tc.network})
+		if err != nil || got.Action != tc.want || got.Stage != "matched" {
+			t.Errorf("%s/%s: %+v %v", tc.host, tc.network, got, err)
+		}
+	}
+}
+
 func TestRuleTesterDoesNotWidenNetworkOnlyRejectRule(t *testing.T) {
 	s := spec.Default()
 	s.Rules = []spec.Rule{{ID: "tcp", Name: "TCP only", Enabled: true, Network: "tcp", Action: "block"}}

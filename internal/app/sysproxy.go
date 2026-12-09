@@ -30,19 +30,21 @@ func (s *System) SetSysProxy(ctx context.Context, on bool) error {
 		s.session.mu.Unlock()
 		return errors.New("系统代理控制器未初始化")
 	}
-	if !on {
-		err := s.session.proxy.Disable()
-		s.session.mu.Unlock()
-		return err
-	}
-	if s.session.state(ctx).Status != "running" {
+	if on && s.session.state(ctx).Status != "running" {
 		s.session.mu.Unlock()
 		return errors.New("请先启动内核，再启用系统代理")
 	}
-	if err := s.session.proxy.Enable(int(s.session.config.Inbound.MixedPort)); err != nil {
+	var err error
+	if on {
+		err = s.session.proxy.Enable(int(s.session.config.Inbound.MixedPort))
+	} else {
+		err = s.session.proxy.Disable()
+	}
+	if err != nil {
 		s.session.mu.Unlock()
 		return err
 	}
+	s.session.recovery.proxyWanted = on
 	sceneStatus, emitScene := s.session.markSceneManualOverrideLocked()
 	s.session.mu.Unlock()
 	s.session.emitSceneStatus(sceneStatus, emitScene)

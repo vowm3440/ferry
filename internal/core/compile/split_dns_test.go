@@ -89,8 +89,12 @@ func TestCompileIPv4OnlyCapturesAndRejectsPublicIPv6AndOmitsFakeIPv6(t *testing.
 	foundIPv6Reject := false
 	for _, item := range routeRules {
 		m := item.(map[string]any)
-		if m["ip_version"] == float64(6) && m["action"] == "reject" {
-			foundIPv6Reject = true
+		if conditions, ok := m["rules"].([]any); ok && m["action"] == "reject" {
+			for _, condition := range conditions {
+				if condition.(map[string]any)["ip_version"] == float64(6) {
+					foundIPv6Reject = true
+				}
+			}
 		}
 	}
 	if !foundIPv6Reject {

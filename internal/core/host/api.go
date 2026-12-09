@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 func (h *Host) SetMode(ctx context.Context, mode string) error {
@@ -19,22 +20,50 @@ func (h *Host) SetMode(ctx context.Context, mode string) error {
 		if running == nil {
 			return errStopped
 		}
+		h.mu.RLock()
+		previous := h.state.Mode
+		h.mu.RUnlock()
+		if previous != mode {
+			h.suspendSubscriptions()
+		}
 		if err := running.request(ctx, http.MethodPatch, "/configs", map[string]string{"mode": mode}, nil); err != nil {
+			h.suspendSubscriptions()
+			h.reconcileRunningMode(running)
 			return err
 		}
-		h.mu.Lock()
-		h.state.Mode = mode
-		if h.ruleSets != nil {
-			h.ruleSets.SetLocalProxyPort(0)
-			if mode == "direct" {
-				h.ruleSets.SetProxyDialer(nil)
-			} else {
-				h.ruleSets.SetProxyDialer(safeRuleSetProxyDialer(running))
-			}
-		}
-		h.mu.Unlock()
+		h.applyRunningMode(running, mode)
 		return nil
 	})
+}
+
+func (h *Host) reconcileRunningMode(running *instance) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var config struct {
+		Mode string `json:"mode"`
+	}
+	if running.request(ctx, http.MethodGet, "/configs", nil, &config) != nil {
+		return
+	}
+	switch config.Mode {
+	case "rule", "global", "direct":
+		h.applyRunningMode(running, config.Mode)
+	}
+}
+
+func (h *Host) applyRunningMode(running *instance, mode string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.state.Mode = mode
+	h.enableSubscriptionsLocked()
+	if h.ruleSets != nil {
+		h.ruleSets.SetLocalProxyPort(0)
+		if mode == "direct" {
+			h.ruleSets.SetProxyDialer(nil)
+		} else {
+			h.ruleSets.SetProxyDialer(safeRuleSetProxyDialer(running))
+		}
+	}
 }
 
 func (h *Host) SelectNode(ctx context.Context, groupID, nodeID string) error {
@@ -46,7 +75,14 @@ func (h *Host) SelectNode(ctx context.Context, groupID, nodeID string) error {
 		if !running.groups[groupID][nodeID] {
 			return userError("节点不属于该手动选择分组")
 		}
-		return running.request(ctx, http.MethodPut, "/proxies/"+url.PathEscape(groupID), map[string]string{"name": nodeID}, nil)
+		wasEnabled := h.suspendSubscriptions()
+		err := running.request(ctx, http.MethodPut, "/proxies/"+url.PathEscape(groupID), map[string]string{"name": nodeID}, nil)
+		if wasEnabled {
+			h.mu.Lock()
+			h.enableSubscriptionsLocked()
+			h.mu.Unlock()
+		}
+		return err
 	})
 }
 

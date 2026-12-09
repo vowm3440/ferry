@@ -2,6 +2,7 @@ package rulesets
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net"
 	"net/http"
@@ -13,10 +14,12 @@ import (
 	"github.com/sagernet/sing-box/option"
 )
 
+const srsValidationVersion = 1
+
 type srsMetaCache struct {
-	size    int64
-	modTime int64
-	valid   bool
+	digest [sha256.Size]byte
+	version int
+	valid bool
 }
 
 // Manager owns an offline cache. Updates are serialized and cancellable;
@@ -180,36 +183,29 @@ func (m *Manager) populateItemStatus(root *os.Root, rootErr error, item *Info) {
 }
 
 func (m *Manager) inspectCachedFile(root *os.Root, id string) (string, int64, int64) {
-	info, err := root.Stat(id + ".srs")
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "missing", 0, 0
-		}
-		return "invalid", 0, 0
-	}
-	size, modMs := info.Size(), info.ModTime().UnixMilli()
+	data, info, err := readCacheFile(root, id+".srs")
+	if errors.Is(err, os.ErrNotExist) { return "missing", 0, 0 }
+	if err != nil { return "invalid", 0, 0 }
+	if _, err := m.checkedContents(id,data,false); err != nil { return "invalid", 0, 0 }
+	return "ready", info.Size(), info.ModTime().UnixMilli()
+}
+
+// checkedContents grants a cached validation only to the exact bytes about to be used.
+func (m *Manager) checkedContents(id string, data []byte, decode bool) (option.PlainRuleSet, error) {
+	digest := sha256.Sum256(data)
 	m.mu.RLock()
-	cached, hit := m.metaCache[id]
+	cached, ok := m.metaCache[id]
 	m.mu.RUnlock()
-	if hit && cached.size == size && cached.modTime == modMs {
-		if cached.valid {
-			return "ready", size, modMs
-		}
-		return "invalid", 0, 0
+	if ok && cached.digest == digest && cached.version == srsValidationVersion {
+		if !cached.valid { return option.PlainRuleSet{}, errInvalidSRS }
+		if decode { return readVerifiedSRS(data) }
+		return option.PlainRuleSet{}, nil
 	}
-	data, _, readErr := readCacheFile(root, id+".srs")
-	valid := readErr == nil
-	if valid {
-		_, validateErr := validateSRS(data)
-		valid = validateErr == nil
-	}
+	rules, err := validateSRS(data)
 	m.mu.Lock()
-	m.metaCache[id] = srsMetaCache{size: size, modTime: modMs, valid: valid}
+	m.metaCache[id] = srsMetaCache{digest:digest, version:srsValidationVersion, valid:err==nil}
 	m.mu.Unlock()
-	if valid {
-		return "ready", size, modMs
-	}
-	return "invalid", 0, 0
+	return rules, err
 }
 
 // Resolve verifies a local resource and returns its core-owned path without downloading.
@@ -239,20 +235,7 @@ func (m *Manager) load(id string) (option.PlainRuleSet, os.FileInfo, error) {
 	if err != nil {
 		return option.PlainRuleSet{}, nil, err
 	}
-	size, modMs := info.Size(), info.ModTime().UnixMilli()
-	m.mu.RLock()
-	cached, hit := m.metaCache[id]
-	m.mu.RUnlock()
-	if hit && cached.valid && cached.size == size && cached.modTime == modMs {
-		rules, readErr := readVerifiedSRS(data)
-		if readErr == nil {
-			return rules, info, nil
-		}
-	}
-	rules, err := validateSRS(data)
-	m.mu.Lock()
-	m.metaCache[id] = srsMetaCache{size: size, modTime: modMs, valid: err == nil}
-	m.mu.Unlock()
+	rules, err := m.checkedContents(id, data, true)
 	return rules, info, err
 }
 

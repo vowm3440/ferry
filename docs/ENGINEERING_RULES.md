@@ -22,7 +22,7 @@
   2. 包级 Win32 回调必须用 `sync.Once` 单例复用，严禁按调用次数泄漏 `syscall.NewCallback` 槽位。
   3. 任何 TUN/内核自愈动作必须具备**因果幂等判定**：先过滤 `FerryTun` 自身接口事件、合并场景与自愈防抖定时器、优先执行场景评估；仅在「电源唤醒」「真实物理网卡指纹变更」「`FerryTun` 接口丢失」或「Clash API 无响应」时按需重启内核。
   4. 只读状态/遥测轮询严禁自动唤醒已停止的 `FerryCore` 系统服务。
-  5. [verify-machine.ps1](file:///d:/do/singbox-gui/scripts/verify-machine.ps1) 第 `[5/5]` 步作为发布门禁，必须验证 TUN 路由抖动下零额外重启（`RestartCount == 0`），并在实机 S0ix/S3 笔记本上完成合盖唤醒核验。
+  5. 发布门禁 `scripts/verify-machine.ps1 -CheckTunIdle` 在 10 秒前后读取运行中的服务 PID、Up 状态的 FerryTun 接口 GUID 与索引、`coreInstanceId` 和 `restartCount`。两次身份须一致，重启次数的增量须为零。在实机 S0ix/S3 笔记本上另行完成合盖唤醒核验。
 
 ---
 
@@ -61,4 +61,4 @@
 
 - **进程与依赖隔离**：`cmd/ferry`、`internal/app`、`internal/spec`、`internal/ipc` 严禁引入任何 `github.com/sagernet/sing-box` 依赖；纯 Go 构建 `CGO_ENABLED=0`。
 - **源码体量限制**：[check-source.go](file:///d:/do/singbox-gui/scripts/check-source.go) 强制 `cmd/` 与 `internal/` 下所有非测试 `.go` 文件 ≤ 800 行、单个函数 ≤ 50 行。
-- **双标签测试门禁**：每次提交必须同时通过 `go test -count=1 ./...` 与 `go test -tags with_quic -count=1 ./...`，以及 `svelte-check`、全部前端单测与无头 Chromium 冒烟测试。
+- **构建标签与隔离门禁**：`scripts/test.ps1 -Isolated` 在临时工作树执行默认、单 `with_quic`、五联标签三组全包 Go 测试及单 `with_utls` Reality 构造正例。门禁还覆盖五联标签 `go vet`、源码体量、GUI 依赖边界、前端类型检查、单测、生产构建及无头 Chromium 冒烟测试。

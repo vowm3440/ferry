@@ -6,6 +6,7 @@
   import { core } from '../stores/core.svelte';
   import { nav, pageTitle, PAGES, type PageId } from '../stores/nav.svelte';
   import { nodes } from '../stores/nodes.svelte';
+  import { settings } from '../stores/settings.svelte';
   import { theme } from '../stores/theme.svelte';
   import Icon from './Icon.svelte';
 
@@ -84,7 +85,7 @@
     </div>
     <div class="foot-row">
       <span class="muted ver">{versionText}</span>
-      <button type="button" class="icon-btn" aria-label={themeLabel} title={themeLabel} onclick={() => theme.toggle()}>
+      <button type="button" class="icon-btn" aria-label={themeLabel} title={themeLabel} onclick={() => void settings.setTheme(theme.resolved === 'dark' ? 'light' : 'dark')}>
         <Icon name={theme.resolved === 'dark' ? 'sun' : 'moon'} />
       </button>
     </div>
@@ -221,6 +222,7 @@
     background: var(--muted-soft);
     font-size: 12px;
     color: var(--text-2);
+    contain: layout paint;
   }
 
   .core-chip .grow {

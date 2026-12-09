@@ -6,6 +6,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestOnlyOneOwnerUntilHandleCloses(t *testing.T) {
@@ -40,6 +42,42 @@ func TestOnlyOneOwnerUntilHandleCloses(t *testing.T) {
 	}
 	if _, err := acquire("bad\x00name"); err == nil {
 		t.Fatal("null-byte mutex name must fail")
+	}
+}
+
+func TestInheritedLeaseKeepsThirdInstanceOutAndRejectsWrongObject(t *testing.T) {
+	name := `Local\Ferry.LeaseTest.` + rand.Text()
+	parent, err := acquire(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	childHandle, err := parent.DuplicateForChild()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := adoptLease(name, childHandle)
+	if err != nil {
+		windows.CloseHandle(childHandle)
+		t.Fatal(err)
+	}
+	defer child.Close()
+	if err := parent.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if other, err := acquire(name); !errors.Is(err, ErrRunning) {
+		if other != nil {
+			other.Close()
+		}
+		t.Fatal("lease had a gap while the child held it")
+	}
+	wrong, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(wrong)
+	if _, err := adoptLease(name, wrong); err == nil {
+		t.Fatal("accepted unrelated kernel object")
 	}
 }
 

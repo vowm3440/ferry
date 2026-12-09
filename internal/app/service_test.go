@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"ferry/internal/ipc"
 	"slices"
 	"testing"
 )
@@ -14,6 +15,31 @@ type fakeServiceController struct {
 	failOp      bool
 	failWake    bool
 	wakeCalls   int
+}
+
+type fakeServiceTransaction struct {
+	apply   func() error
+	restore func()
+}
+
+func (f *fakeServiceTransaction) Apply(context.Context) error { return f.apply() }
+func (f *fakeServiceTransaction) Finish(commit bool) error {
+	if !commit {
+		f.restore()
+	}
+	return nil
+}
+
+func (f *fakeServiceController) Begin(_ context.Context, action string) (ipc.ServiceTransaction, error) {
+	if f.failOp {
+		return nil, errors.New("uac cancelled")
+	}
+	old := *f
+	op := f.Install
+	if action == "uninstall-service" {
+		op = f.Uninstall
+	}
+	return &fakeServiceTransaction{apply: op, restore: func() { *f = old }}, nil
 }
 
 func (f *fakeServiceController) Status() (ServiceStatus, error) {
@@ -139,8 +165,8 @@ type fakeProxyForService struct {
 }
 
 func (p *fakeProxyForService) Status() (bool, string, error) { return p.enabled, "127.0.0.1:7890", nil }
-func (p *fakeProxyForService) Enable(port int) error        { p.enabled, p.port = true, port; return nil }
-func (p *fakeProxyForService) Disable() error               { p.enabled = false; return nil }
+func (p *fakeProxyForService) Enable(port int) error         { p.enabled, p.port = true, port; return nil }
+func (p *fakeProxyForService) Disable() error                { p.enabled = false; return nil }
 
 func TestInstallServiceStopsCoreTriggersRestartAndAutoStarts(t *testing.T) {
 	ctx := context.Background()
@@ -169,8 +195,8 @@ func TestInstallServiceStopsCoreTriggersRestartAndAutoStarts(t *testing.T) {
 	if err := s.System().InstallService(ctx); err != nil {
 		t.Fatalf("InstallService failed: %v", err)
 	}
-	if remote.state.Status != "stopped" {
-		t.Fatalf("expected old core to be stopped before service install, got %s", remote.state.Status)
+	if remote.state.Status != "running" || !remote.state.ServiceMode {
+		t.Fatalf("replacement GUI must adopt a verified running service, got %+v", remote.state)
 	}
 	if !restartCalled || !restartStartCore || !restartRestoreProxy {
 		t.Fatalf("expected restarter(true, true), got called=%v start=%v proxy=%v", restartCalled, restartStartCore, restartRestoreProxy)

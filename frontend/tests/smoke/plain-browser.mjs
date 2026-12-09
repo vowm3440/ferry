@@ -60,6 +60,50 @@ async function scenarioPlain(browser, server) {
   page.close();
 }
 
+
+async function productionContrast(page) {
+  await page.eval(`(() => {
+    const surface = document.createElement('div');
+    surface.id = 'ferry-aa-sample';
+    surface.style.cssText = 'position:fixed;left:-10000px;background:var(--surface)';
+    const button = document.createElement('button');
+    button.className = 'btn primary';
+    button.style.transition = 'none';
+    const muted = document.createElement('span');
+    muted.className = 'muted';
+    surface.append(button, muted);
+    document.body.append(surface);
+  })()`);
+  const readColors = `(() => {
+    const surface = document.querySelector('#ferry-aa-sample');
+    const button = getComputedStyle(surface.querySelector('button'));
+    return { theme: document.documentElement.dataset.theme, fg: button.color, bg: button.backgroundColor,
+      muted: getComputedStyle(surface.querySelector('.muted')).color, surface: getComputedStyle(surface).backgroundColor };
+  })()`;
+  try {
+    const normal = await page.eval(readColors);
+    await page.send('DOM.enable');
+    await page.send('CSS.enable');
+    const { root } = await page.send('DOM.getDocument');
+    const { nodeId } = await page.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#ferry-aa-sample button' });
+    await page.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] });
+    const hover = await page.eval(readColors);
+    const values = [contrast(normal.fg, normal.bg), contrast(hover.fg, hover.bg), contrast(normal.muted, normal.surface)];
+    check('B ' + normal.theme + ' 主按钮、悬停、辅助文字实际颜色达到 AA', values.every((n) => n >= 4.5), values.map((n) => n.toFixed(2)).join(', '));
+  } finally {
+    await page.eval("document.querySelector('#ferry-aa-sample')?.remove()");
+  }
+}
+
+function contrast(a, b) {
+  const luminance = (rgb) => {
+    const channels = rgb.match(/[\d.]+/g).slice(0, 3).map((v) => Number(v) / 255)
+      .map((s) => s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4);
+    return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+  };
+  return (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05);
+}
+
 async function scenarioDemo(browser, server) {
   console.log('\n== B 演示模式 ==');
   const page = await openPage(browser.port);
@@ -91,9 +135,11 @@ async function scenarioDemo(browser, server) {
     console.log(`     ${String(step + 1).padStart(2)}. ${await page.eval(FOCUS)}`);
   }
 
+  await productionContrast(page);
   await page.click('.foot-row .icon-btn');
   await sleep(300);
   console.log('\n   切换主题后：', await page.eval(`JSON.stringify({ attr: document.documentElement.getAttribute('data-theme'), scheme: getComputedStyle(document.documentElement).colorScheme })`));
+  await productionContrast(page);
   await page.shot('b-theme-1');
   await page.key('7', { ctrl: true, code: 'Digit7', vk: 55 });
   await sleep(300);

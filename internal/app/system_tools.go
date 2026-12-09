@@ -32,6 +32,26 @@ func (s *Session) SetDataDirs(configDir, logDir string, opener DirectoryOpener) 
 	s.openDir = opener
 }
 
+func (s *Session) ConfigDir() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.configDir
+}
+
+func (s *Session) BootPrefs() (theme, language string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	theme = s.settings.Theme
+	if theme != "dark" && theme != "light" && theme != "system" {
+		theme = "system"
+	}
+	language = s.settings.Language
+	if language != "zh-CN" && language != "en-US" {
+		language = "zh-CN"
+	}
+	return theme, language
+}
+
 func (s *Session) SetLightweightHook(hook func(bool) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -115,5 +135,10 @@ func (w *Window) SetLightweight(_ context.Context, on bool) error {
 	if hook != nil {
 		return hook(on)
 	}
+	return nil
+}
+
+func (w *Window) SetViewState(_ context.Context, page string, connsActive, logsActive bool) error {
+	w.session.SetViewState(page, connsActive, logsActive)
 	return nil
 }

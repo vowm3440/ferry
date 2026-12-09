@@ -3,11 +3,12 @@ package app
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
-	"net/netip"
 	"testing"
 
+	"errors"
 	"ferry/internal/ipc"
+	"ferry/internal/safefetch"
+	"slices"
 )
 
 func TestSEC2SubscriptionRedirectBlocksPublicToPrivateOrLoopback(t *testing.T) {
@@ -26,104 +27,95 @@ func TestSEC2SubscriptionRedirectBlocksPublicToPrivateOrLoopback(t *testing.T) {
 	}
 	for _, target := range blockedTargets {
 		req, _ := http.NewRequest(http.MethodGet, target, nil)
-		if err := subscriptionRedirect(req, []*http.Request{origin}); err == nil {
+		if err := safefetch.Redirect(req, []*http.Request{origin}); err == nil {
 			t.Fatalf("expected HTTPS public redirect to %s to be blocked", target)
 		}
 		httpTarget := "http://" + target[len("https://"):]
 		reqHTTP, _ := http.NewRequest(http.MethodGet, httpTarget, nil)
-		if err := subscriptionRedirect(reqHTTP, []*http.Request{httpOrigin}); err == nil {
+		if err := safefetch.Redirect(reqHTTP, []*http.Request{httpOrigin}); err == nil {
 			t.Fatalf("expected HTTP public redirect to %s to be blocked", httpTarget)
 		}
 	}
 
 	// Redirecting from public host to another public host stays allowed.
 	pubReq, _ := http.NewRequest(http.MethodGet, "https://cdn.example.net/sub", nil)
-	if err := subscriptionRedirect(pubReq, []*http.Request{origin}); err != nil {
+	if err := safefetch.Redirect(pubReq, []*http.Request{origin}); err != nil {
 		t.Fatalf("expected public-to-public redirect to succeed, got: %v", err)
 	}
 
 	// Redirecting within an explicitly local subscription origin stays allowed.
 	localOrigin, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:3001/sub", nil)
 	localTarget, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:3001/v2/sub", nil)
-	if err := subscriptionRedirect(localTarget, []*http.Request{localOrigin}); err != nil {
+	if err := safefetch.Redirect(localTarget, []*http.Request{localOrigin}); err != nil {
 		t.Fatalf("expected explicit local-to-local redirect to succeed, got: %v", err)
 	}
 }
 
-func TestNEWP01SubscriptionFirstHopAndProxyBlockNonPublicDNS(t *testing.T) {
-	origLookup := lookupSubHostIPsFn
-	t.Cleanup(func() { lookupSubHostIPsFn = origLookup })
-	lookupSubHostIPsFn = func(_ context.Context, host string) ([]netip.Addr, error) {
-		switch host {
-		case "rebind.sub.example":
-			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
-		case "lan.sub.example":
-			return []netip.Addr{netip.MustParseAddr("192.168.1.10")}, nil
-		default:
-			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+type subscriptionRemote struct {
+	*remoteFixture
+	fetch subscriptionGet
+}
+
+func (r *subscriptionRemote) FetchPublicSubscription(ctx context.Context, raw, ua string) ([]byte, http.Header, error) {
+	return r.fetch(ctx, raw, ua)
+}
+
+func TestSubscriptionChoosesUserOrAuthenticatedCore(t *testing.T) {
+	remote := &subscriptionRemote{remoteFixture: &remoteFixture{state: ipc.State{Status: "running", Mode: "rule"}}}
+	session := NewSession(remote)
+	var path string
+	route := func(name string) subscriptionGet {
+		return func(_ context.Context, _ string, ua string) ([]byte, http.Header, error) {
+			if ua != "test-agent" {
+				t.Fatal("lost user agent")
+			}
+			path = name
+			return []byte("feed"), http.Header{"Subscription-Userinfo": []string{"total=8"}}, nil
 		}
 	}
-
-	proxyHit := false
-	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		proxyHit = true
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer proxySrv.Close()
-
-	if _, _, err := fetchSubscriptionWithOptions(context.Background(), "https://rebind.sub.example/sub", "Ferry/0.5.1", proxySrv.URL, ""); err == nil {
-		t.Fatal("expected subscription proxy fetch to block host resolving to 127.0.0.1")
-	}
-	if proxyHit {
-		t.Fatal("local proxy must not be hit when subscription host resolves to loopback")
-	}
-
-	// Verify first-hop direct transport Control blocks non-public IP for publicOrigin even without redirect.
-	tr := subscriptionTransport(true, nil)
-	if _, err := tr.DialContext(context.Background(), "tcp", "127.0.0.1:80"); err == nil {
-		t.Fatal("expected direct first-hop DialContext for publicOrigin to block 127.0.0.1")
-	}
-
-	// Direct mode must not return a local proxy URL.
-	sess := NewSession(&remoteFixture{state: ipc.State{Status: "running"}})
-	sess.config.Mode = "direct"
-	sess.config.Inbound.MixedPort = 7890
-	if got := sess.runningProxyURL(context.Background()); got != "" {
-		t.Fatalf("expected empty proxy URL in direct mode, got %q", got)
+	remote.fetch = route("core")
+	for _, tc := range []struct{ mode, state, target, want string }{
+		{"rule", "running", "https://fixture.invalid/feed", "core"},
+		{"direct", "running", "https://fixture.invalid/feed", "gui"},
+		{"rule", "stopped", "https://fixture.invalid/feed", "gui"},
+		{"rule", "running", "http://127.0.0.1/feed", "gui"},
+	} {
+		session.config.Mode, remote.state.Status = tc.mode, tc.state
+		path = ""
+		body, h, err := session.fetchSubscriptionWith(context.Background(), tc.target, "test-agent", "", route("gui"))
+		if err != nil || path != tc.want || string(body) != "feed" || h.Get("Subscription-Userinfo") != "total=8" {
+			t.Fatalf("wrong download path for %s %s: %s %v", tc.mode, tc.state, path, err)
+		}
 	}
 }
 
-func TestNEWP01EnvProxyStillBlocksNonPublicDNS(t *testing.T) {
-	origLookup := lookupSubHostIPsFn
-	t.Cleanup(func() { lookupSubHostIPsFn = origLookup })
-	lookupSubHostIPsFn = func(_ context.Context, host string) ([]netip.Addr, error) {
-		switch host {
-		case "envrebind.sub.example":
-			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
-		case "envlan.sub.example":
-			return []netip.Addr{netip.MustParseAddr("192.168.1.5")}, nil
-		default:
-			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+func TestSubscriptionFallbackOnlyOnAvailability(t *testing.T) {
+	const source = "https://raw.githubusercontent.com/fixture/never-fetched"
+	const mirror = "https://mirror.invalid/"
+	for _, tc := range []struct {
+		proxy, mirror error
+		want          []string
+	}{
+		{safefetch.ErrPolicy, nil, []string{"proxy"}},
+		{safefetch.ErrUnavailable, safefetch.ErrPolicy, []string{"proxy", mirror + source}},
+		{safefetch.ErrUnavailable, safefetch.ErrUnavailable, []string{"proxy", mirror + source, source}},
+		{safefetch.ErrUnavailable, nil, []string{"proxy", mirror + source}},
+	} {
+		var paths []string
+		proxy := func(context.Context, string, string) ([]byte, http.Header, error) {
+			paths = append(paths, "proxy")
+			return nil, nil, tc.proxy
 		}
-	}
-
-	proxyHit := false
-	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		proxyHit = true
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer proxySrv.Close()
-
-	t.Setenv("HTTPS_PROXY", proxySrv.URL)
-	t.Setenv("HTTP_PROXY", proxySrv.URL)
-	t.Setenv("NO_PROXY", "")
-
-	for _, target := range []string{"https://envrebind.sub.example/sub", "http://envlan.sub.example/sub"} {
-		if _, _, err := fetchSubscription(context.Background(), target, "Ferry/0.5.1"); err == nil {
-			t.Fatalf("expected env proxy fetch of %s to be blocked by SSRF DNS guard", target)
+		direct := func(_ context.Context, raw, _ string) ([]byte, http.Header, error) {
+			paths = append(paths, raw)
+			if raw == mirror+source {
+				return nil, nil, tc.mirror
+			}
+			return nil, nil, nil
 		}
-	}
-	if proxyHit {
-		t.Fatal("env HTTP_PROXY must never be contacted for public host resolving to loopback/LAN")
+		_, _, err := publicSubFallbacks(context.Background(), source, "", mirror, proxy, direct)
+		if !slices.Equal(paths, tc.want) || (errors.Is(err, safefetch.ErrPolicy) != (tc.proxy == safefetch.ErrPolicy || tc.mirror == safefetch.ErrPolicy)) {
+			t.Fatalf("unexpected fallback sequence: %v error=%v", paths, err)
+		}
 	}
 }

@@ -21,6 +21,7 @@ type DeepLinkRegistrar interface {
 type RegistryDeepLink struct {
 	KeyPath        string
 	MachineKeyPath string
+	userRoot       registry.Key
 	machineRoot    registry.Key
 	Executable     string
 }
@@ -29,21 +30,15 @@ func NewWindowsDeepLinkRegistrar(executable string) *RegistryDeepLink {
 	return &RegistryDeepLink{
 		KeyPath:        defaultDeepLinkKeyPath,
 		MachineKeyPath: defaultDeepLinkKeyPath,
+		userRoot:       registry.CURRENT_USER,
 		machineRoot:    registry.LOCAL_MACHINE,
 		Executable:     filepath.Clean(executable),
 	}
 }
 
-func (r *RegistryDeepLink) effectiveMachineRoot() registry.Key {
-	if r.machineRoot != 0 {
-		return r.machineRoot
-	}
-	return registry.LOCAL_MACHINE
-}
-
 func (r *RegistryDeepLink) Registered() (bool, error) {
 	want := `"` + filepath.Clean(r.Executable) + `" "%1"`
-	found, matched, err := readDeepLinkMatch(registry.CURRENT_USER, r.KeyPath, want)
+	found, matched, err := readDeepLinkMatch(r.userRoot, r.KeyPath, want)
 	if err != nil {
 		return false, err
 	}
@@ -53,7 +48,7 @@ func (r *RegistryDeepLink) Registered() (bool, error) {
 	if r.MachineKeyPath == "" {
 		return false, nil
 	}
-	_, matched, err = readDeepLinkMatch(r.effectiveMachineRoot(), r.MachineKeyPath, want)
+	_, matched, err = readDeepLinkMatch(r.machineRoot, r.MachineKeyPath, want)
 	if err != nil {
 		return false, err
 	}
@@ -84,20 +79,20 @@ func (r *RegistryDeepLink) SetRegistered(enabled bool) error {
 		return errors.New("应用路径无效，无法配置系统深链协议")
 	}
 	if enabled {
-		return writeDeepLinkTreeAt(registry.CURRENT_USER, r.KeyPath, filepath.Clean(r.Executable))
+		return writeDeepLinkTreeAt(r.userRoot, r.KeyPath, filepath.Clean(r.Executable))
 	}
-	if err := deleteDeepLinkTreeAt(registry.CURRENT_USER, r.KeyPath); err != nil {
+	if err := deleteDeepLinkTreeAt(r.userRoot, r.KeyPath); err != nil {
 		return err
 	}
 	if r.MachineKeyPath == "" {
 		return nil
 	}
 	want := `"` + filepath.Clean(r.Executable) + `" "%1"`
-	_, matched, err := readDeepLinkMatch(r.effectiveMachineRoot(), r.MachineKeyPath, want)
+	_, matched, err := readDeepLinkMatch(r.machineRoot, r.MachineKeyPath, want)
 	if err != nil || !matched {
 		return nil
 	}
-	if err := deleteDeepLinkTreeAt(r.effectiveMachineRoot(), r.MachineKeyPath); err != nil {
+	if err := deleteDeepLinkTreeAt(r.machineRoot, r.MachineKeyPath); err != nil {
 		return errors.New("系统级深链协议由安装程序注册，需要管理员权限或卸载程序才能注销")
 	}
 	return nil

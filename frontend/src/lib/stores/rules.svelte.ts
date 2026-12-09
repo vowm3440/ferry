@@ -72,16 +72,26 @@ class RulesStore {
     this.#backend = backend;
     this.#offs = [
       backend.on(EVENT_RULES_APPLIED, () => {
-        // 自己发起的改动结束时会重新读取，不必读两遍。
-        if (this.pending === '') void this.refresh();
-      }),
-      // 能力列表与本仓库同时挂接，读到之后（或重试成功之后）再读取规则。
-      $effect.root(() => {
-        $effect(() => {
-          if (caps.has(CAP_RULES)) untrack(() => void this.refresh());
-        });
+        // 自己发起的改动结束时会重新读取，不必读两遍；未加载过时不抢跑拉取。
+        if (this.pending === '' && this.loaded) void this.refresh();
       }),
     ];
+  }
+
+  /** 按需懒加载：仅在进入规则页或连接页时首次拉取，避免概览页常驻规则表。 */
+  ensureLoaded(): void {
+    // 调用方只跟踪页面和能力。失败后 loading 变回 false 不能触发下一次读取。
+    untrack(() => {
+      if (this.loaded || this.loading || this.#backend === null || !caps.has(CAP_RULES)) return;
+      void this.refresh();
+    });
+  }
+
+  /** 离开规则页时释放规则集临时缓存。 */
+  releaseSets(): void {
+    this.sets = [];
+    this.setsLoaded = false;
+    this.setsError = '';
   }
 
   detach(): void {

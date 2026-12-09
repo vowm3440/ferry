@@ -16,7 +16,7 @@ func (n *Nodes) SetDetour(ctx context.Context, nodeID, detourID string) error {
 	detourID = strings.TrimSpace(detourID)
 	n.session.mu.Lock()
 	defer n.session.mu.Unlock()
-	next := n.session.snapshot()
+	next := n.session.declaredSnapshot()
 	nodes := slices.Clone(next.Config.Nodes)
 	idx := slices.IndexFunc(nodes, func(item spec.Node) bool { return item.ID == nodeID })
 	if idx < 0 {
@@ -26,16 +26,12 @@ func (n *Nodes) SetDetour(ctx context.Context, nodeID, detourID string) error {
 	if err != nil {
 		return errors.New("节点配置无效")
 	}
+	delete(next.Declarations.Unavailable, nodeID)
+	next.DeveloperAssets.claimNode(nodeID)
 	nodes[idx].Detour = detourID
 	nodes[idx].Outbound = cleanOutbound
 	next.Config.Nodes = nodes
-	if err := next.Config.Validate(); err != nil {
-		return err
-	}
-	if err := validateImportedConfig(next.Config); err != nil {
-		return err
-	}
-	return n.session.reconfigure(ctx, next)
+	return n.session.reconfigureDeclared(ctx, next)
 }
 
 func stripOutboundDetour(raw json.RawMessage) (json.RawMessage, error) {

@@ -140,7 +140,7 @@ interface InboundStatus { mixedPort: number; allowLan: boolean }
 
 - `AddFromText` / `AddFromURL` 接受逐行 URI、Base64 包装的 URI 列表、Clash YAML、sing-box JSON 与 SIP008 文档；支持 VLESS/VMess/Trojan/Shadowsocks（含 SS2022）/Hysteria2（含端口跳跃与 `1.14` 扩展字段）/TUIC/AnyTLS（含会话池参数）/ShadowTLS（v1/v2/v3）/Snell（v4/v6）/WireGuard（含多 Peer）/SOCKS/HTTP 及 TLS/uTLS/Reality/ECH/WS/gRPC/HTTPUpgrade/HTTP/QUIC/Multiplex；支持带 `#订阅名` 片段的订阅链接（发请求前剥离，自动提取为默认订阅名），以及 `Content-Disposition` 文件名、`profile-web-page-url`、`support-url` 与 `announce` 机场元信息解析。安全边界字段严格拒绝，第三方非协议元字段安全忽略或单条跳过。
 - `skipped` 仅在导入返回值中包含；`List` 不重复保存完整导入报告。跳过原因不回显链接或凭据；跨订阅重复节点不新增，也不转移原订阅的所有权；同订阅内重名节点自动加序号去重。
-- 运行中支持热重载导入、更新、过滤与删除（无需先停止内核）。首次链接导入替换开发配置的节点与分组，保留入站/DNS 等设置；后续导入追加；`Core.Configure` 则清除分享链接订阅记录。
+- 运行中支持热重载导入、更新、过滤与删除。首订阅仅替换仍标记为开发配置且未被用户资产引用的节点与分组；工坊新建、显式编辑和所需依赖均保留。旧版无来源标记的资产默认保留。`Core.Configure` 才会整体替换开发配置并清除订阅归属。
 - 单份订阅原始输入上限 10 MiB，合并后的内核 `RunSpec` 线缆上限为 4 MiB，最多 1024 个节点。失败时保留之前的订阅与配置。
 - 订阅、过滤规则与原始节点快照均经 Windows DPAPI 加密持久化保存并支持定时自动更新；手动导入的 `urlMasked` 为空，`autoUpdate=false`，流量配额与到期时间在节点名称未包含用量提示时为未知（0）。
 
@@ -166,16 +166,24 @@ interface InboundStatus { mixedPort: number; allowLan: boolean }
 |---|---|
 | `Connections.Pause(on bool) error` | 暂停推送 |
 | `Connections.Close(id string) error` / `CloseAll() error` | |
-| `Connections.Snapshot() ([]Connection, error)` | |
+| `Connections.Snapshot() ([]Connection, error)` | 兼容 v1 的只读快照。调用不创建流，也不改变差量基线。 |
+| `Window.SetViewDemand(d ViewDemand) error` | 能力 `telemetry.stream.v2`。参数为 `{lease, revision, page, connsActive, logsActive}`。同一文档只接受递增的需求版本，相同版本及内容可幂等重试。 |
+| `Connections.OpenStream(lease string, revision uint64) (StreamBaseline, error)` | 接收端先订阅事件、提交页面需求，再打开连接流。返回 `{lease, revision, epoch, seq: 0, items: [{slot, ...Connection}]}`。空基线的 `items: []` 同样替换整表。 |
+| `Connections.AckStream(cursor StreamCursor) error` | 游标为 `{lease, revision, epoch, seq}`。安装基线后确认序号 0，随后逐帧确认。同一时间最多保留一帧待确认数据。 |
 | `Logs.SetLevel(l string) error` | |
 | `Logs.Pause(on bool) error` | |
-| `Logs.Snapshot(limit int) ([]LogEntry, error)` | 环形缓冲，最多 5000 条 |
-| `Logs.Export(path string) error` | 明文导出，需界面确认 |
+| `Logs.Snapshot(limit int) ([]LogEntry, error)` | 返回最近 1–5,000 条，含 GUI 日志。首个内核分页确定来源、最早序号与本次上界，每页最多 200 条。暂停时仍可查询。 |
+| `Logs.Export(path string) error` | 经界面确认后按相同上界生成 JSONL，完整写入后发布到尚不存在的文件。读取中换源、范围被覆盖或写入失败时返回错误。收到覆盖提示后可重新读取当前保留的记录。 |
+
+文档租约由桌面主窗口在导航时签发。切页、暂停或恢复会重新提交需求。接收端丢弃旧租约、旧版本和旧流的事件，遇到序号缺口重新打开流。后端重发同一未确认帧时，接收端再次确认该序号。关闭连接的 RPC 继续使用原始连接 ID。
+
+日志内核端点 `POST /v1/logs/page` 接受 `{source?, after, through?, limit}`，返回 `{source, oldest, high, entries}`。后续页带回首次读取的来源和上界。进程替换或服务切换时，路由器用同一偏移转换行序号和上下界。从服务切回原进程仍会检查覆盖缺口。日志页恢复可见或结束暂停时补读快照，按 GUI 显示序号合并本地记录和内核记录。
 
 ### 3.5 Settings / System
 | 方法 | 说明 |
 |---|---|
 | `Settings.Get() (Settings, error)` / `Settings.Set(s Settings) error` | 见下 |
+| `Settings.SetTheme(theme string) error` / `Settings.SetLanguage(lang string) error` | 独立持久化偏好，前端串行确认并保留设置页草稿。保存失败会提示并恢复已确认偏好。 |
 | `System.SetSysProxy(on bool) error` | WinINet；退出时恢复原值 |
 | `System.SetTun(on bool) error` | 失败返回可读原因 |
 | `System.ServiceStatus() (ServiceStatus, error)` / `System.InstallService() error` / `System.UninstallService() error` / `System.RepairService() error` | 需提权时由主进程触发一次 UAC |
@@ -214,20 +222,22 @@ interface Settings {
 | 事件名 | 负载 | 频率 |
 |---|---|---|
 | `core:state` | `CoreState` | 状态变化时 |
-| `traffic` | `Traffic` | 1 Hz（窗口不可见时降到 0.2 Hz） |
-| `connections:snapshot` | `{ items: Connection[]; added: Connection[]; updated: Connection[]; removed: string[] }` | 1 Hz，Go 侧做差量 |
+| `traffic` | `Traffic` | 概览有流量时聚焦 1 Hz、可见失焦 0.5 Hz，重新聚焦立即刷新。空闲时降频，其余页使用精简摘要。最小化与托盘状态停止周期推送。 |
+| `connections:snapshot` | `{ items?, delta?, added, updated, removed }` | v1 兼容事件 |
+| `connections:frame` | `{lease, revision, epoch, seq, sampleMs, upsert?, counters?, removed?, settled?}` | v2 活跃连接页。元数据变更按槽位更新，计数为绝对值三元组 `[slot, up, down]`，删除项为槽位。槽位在本流内不复用。 |
+| `telemetry:resume` | 当前文档的租约字符串 | 原生窗口恢复可见时提示重发需求 |
 | `logs:entry` | `LogEntry[]` | 批量，最多 20 条/次 |
 | `nodes:latency` | `{ [nodeId]: { latencyMs: number; status: LatencyStatus } }` | 测速过程中 |
 | `subs:progress` | `{ id: string; phase: 'fetch'|'parse'|'apply'|'done'|'error'; error?: string }` | 更新订阅时 |
 | `rules:applied` | `{ version: number }` | 规则生效后（前端据此刷新） |
 | `update:state` | `UpdateState` | 更新流程中 |
 
-前端订阅方式：Wails v3 的 events API；页面不可见时取消订阅以省内存。
+前端通过 Wails v3 events API 订阅。速率按后端采样间隔 `sampleMs` 计算。确认连接静止后发送一次 `settled: true`，确认该帧后停发空闲连接事件。
 
 ## 5. 生命周期与边界
 
 1. 前端启动：调 `Status()` + `Snapshot()` 渲染首屏，再订阅事件。
-2. 窗口关闭 → 隐藏到托盘（默认）；轻量模式下销毁 WebView，事件暂停推送，`Settings.Get()` 之外无调用。
+2. 窗口关闭后进入托盘。轻量模式销毁 WebView；任务栏最小化保留窗口，恢复时校验真实前台状态。窗口生命周期与内核自愈分别运行。
 3. 退出应用：停内核 → 恢复系统代理 → 停托盘。
 4. 内核崩溃：后端自动重启（最多 3 次/5 分钟），每次通过 `core:state` 的 `error` 告知原因。
 5. 前端严禁：直接 HTTP 调 Clash API、读订阅 URL 明文、访问 `C:\ProgramData\Ferry` 路径——这些都由 Go 侧封装。
@@ -262,16 +272,20 @@ interface Settings {
 ## 9. 2026-12-01 高阶自定义玩法与稳定底座接口补充
 
 - `Core.LatencyTestWithMode(ctx, ids, mode)`：支持 `http`（经内核 204 测速）与 `tcp`（直连并发 TCP 握手 RTT，停核可用）。
-- `ipc.State.RestartCount`：记录当前内核宿主进程启动后的非首次重启次数，供诊断与 `verify-machine.ps1` TUN 零重启门禁校验。
+- `ipc.State.restartCount` 在首次启动时明确返回 0，后续每次成功挂载替代实例时递增。`coreInstanceId` 标识当前正在运行的实例，每次成功挂载生成新值。安装时授权的 GUI 可用 `--ferry-service-diagnostic-v1` 通过已认证的服务管道读取 `servicePid`、`coreInstanceId` 和 `restartCount`，供 `verify-machine.ps1 -CheckTunIdle` 比较两次读数。
+- 已认证的服务生命周期接口用 `coreInstanceId` 指定实例。`POST /v1/start-instance` 返回已确认身份；`POST /v1/stop` 拒绝空或不匹配的身份，只有已确认目标停止才释放所有权。通信中断返回未确认，可重试。用户态子进程继续支持原先的启停协议。`ipc.State.tunEnabled`、`mixedPort` 用于记录当前实际运行状态，`CurrentSelections` 读取已生效的手动分组选择。
+- 服务维护在 UAC 授权、保护目录暂存完成后才停用原运行态。事务启动使用 `/v1/reserve-start`、`/v1/start-if-idle/{claim}` 和 `/v1/cancel-start`：独占凭据将启动及其撤销绑定到同一请求，回执丢失后重试不会停止后来出现的实例。候选 GUI 通过同一实例锁和已验证服务接管后才确认交接。失败时恢复已确认的原模式及选择；仅在原代理由 Ferry 持有并且原配置仍匹配时恢复代理。助手超时或身份不明确时报告结果未知，保持安全状态直到重新核实。
 - `Nodes.Get(ctx, id)` / `Nodes.SaveNode(ctx, NodeInput)` / `Nodes.CloneNode(ctx, id, newTag, detour)` / `Nodes.RemoveNode(ctx, id)` / `Nodes.SetAlias(ctx, id, alias)`：单节点工坊，出站 JSON 强制经 `policy.SanitizeOutbound` 净化；自定义别名在订阅更新时按原 `Tag` 自动继承。
 - `Nodes.PruneTimedOut(ctx)`：批量清理最近测速超时的未引用节点，返回 `{ removed, skipped }`。
 - `Nodes.InspectExit(ctx, nodeID)`（IPC `POST /v1/nodes/exit`）：直接经目标节点的 `sing-box` 出站 `DialContext` 探测真实落地出口 IP、国家地区、ASN 与运营商，不打断当前上网连接。
 - `Group` 扩展：`type` 支持 `select | urltest | fallback`（真·有序故障转移，底层编译为 `selector` + `ferry-core` 有序健康探针控制器，支持 `stickyFallback` 切换“主节点恢复自动回切”与“强粘性保持直至当前节点断连”），新增 `tolerance`、`interruptExist`、`stickyFallback`、`matchRegex`、`excludeRegex`、`sourceSubIds` 动态正则策略组字段。
-- `Subs.SetFilter(ctx, id, SubFilter)`：配置并立即应用订阅级节点正则排除/保留与重命名前缀/替换流水线（基于持久化原始节点快照 `RawNodes` 无损可逆重算）。
+- `Subs.SetFilter(ctx, id, SubFilter)` 从原始订阅生成有效配置。版本 2 单独保存隐藏的组成员顺序、目标及选择。隐藏必需前置的节点不可运行；失去代理目标的规则与强制入站阻断；手选阻断或替换目标的操作在清除过滤后继续生效。旧 v1 会话与备份可读取，缺失于旧文件的引用无法重建。首次覆盖 v1 主状态前会在同目录保留 DPAPI 副本 `state.pre-v2.dat`；已有不同版本的副本时使用内容摘要后缀。无法存档时保留原文件。
 - `Rule.Action` 新增 `direct_fragment`：编译为 `sing-box` 原生直连 + `tls_fragment: true` + `tls_record_fragment: true`，并自动前置同条件 `UDP 443 -> reject`（屏蔽 QUIC 秒回退 TCP）与 `__dns_remote` 干净解析规则。
 - `Subscription` 扩展（`v0.6.0`）：新增 `webPageUrl`、`supportUrl`（经公网 HTTP/HTTPS 安全校验）与 `announce`（支持 `base64:` 解码），支持从 `Content-Disposition` 提取默认订阅名。
 - `DNS.Hosts`（`HostEntry{ domain, ips }[]`）：编译为前置 `type: "hosts"` (`__dns_hosts`) 静态映射表；`SettingsValue.GitHubMirror` 配置可选的公网 HTTPS GitHub 加速镜像前缀（经 `POST /v1/rulesets/mirror` 同步至内核规则集管理器并受 SSRF 校验）。
 - `Rules.ExportPack(ctx, name, desc)` / `Rules.PreviewPack(ctx, content)` / `Rules.ImportPack(ctx, content, mode)`：无凭据 `.ferry-pack.json`（`ferry-pack-v1`）配置包导出、校验预览与前置/后置/替换导入。
+- `Rules.PreviewPackExport()` 返回 `{revision, ruleSets:[{id,routeRules,dnsRules}], probeGroups:[id]}`。只有含查询串或片段的规则集和动态策略组测速地址出现在此清单，预览与错误不返回原 URL。计数包括未启用的规则。
+- `Rules.ExportPackWithOptions(name, description, {revision, ruleSetURLs})` 接受预览返回的版本，以及每个风险规则集 ID 的决定。空字符串表示排除该规则集及所有引用它的整条路由或 DNS 规则，非空值须为无查询串和片段的公网 HTTPS `.srs` 替代地址。风险组测速地址回到默认值。版本不匹配须重新预览。输出仍为 `ferry-pack-v1`，导出不改当前配置。普通配置继续支持原 `ExportPack`，遇到私有链接时要求预览；既有带查询串的私人包仍可在本机导入。
 
 ## 9. 2026-11-28 v0.3.0 与 v0.4.0 接口扩展
 
@@ -295,12 +309,13 @@ interface Settings {
   - 后台基于 `WM_POWERBROADCAST`（休眠唤醒）与 `NotifyIpInterfaceChange`/`NotifyRouteChange2`（网卡/路由变更）执行 2.5s 防抖 + 15s 冷却 + 连续 3 次失败 5 分钟退避的受控 TUN 恢复，并在遥测日志记录触发原因与恢复耗时。
 - **按网络环境自动切换场景（`scenes.auto`）**：
   - `Settings` 新增 `autoSceneEnabled: boolean` 与 `scenes: NetworkScene[]`（按顺序匹配 Wi-Fi SSID / 活跃默认路由子网 CIDR / 默认网关，支持默认兜底场景，可覆盖 `proxyMode`、`primaryOutbound`、`toggleRuleSetIds`、`enableIntranetDns`）。
-  - Wails 服务 `ferry/internal/app.Scenes`：`Status()`、`SetPaused(paused)`、`EvaluateNow()`、`CurrentNetwork()`；事件 `scene:status` 推送当前命中场景、网络指纹、暂停态与手动覆盖保护态。
+  - Wails 服务 `ferry/internal/app.Scenes` 提供 `Status()`、`SetPaused(paused)`、`EvaluateNow()`、`CurrentNetwork()`。状态中的 `network` 记录最近观察到的网络，`activeSceneId` 记录成功应用的场景。模式、首选节点、系统代理和持久化都成功后才推送新的活动场景。失败时恢复先前的运行状态，同一网络的下一次评估可以重试。暂被过滤的首选出站保留在场景声明中，节点恢复可用后再应用。
   - 用户手动修改模式/节点/系统代理/TUN 后自动锁定当前网络指纹为手动覆盖，直至网络指纹实质变更。
 - **跨机可移植加密备份（`backup.portable`）**：
   - `System.InspectBackup(ctx, path) (BackupInfo, error)`：自动识别 `dpapi`（旧本机格式）与 `portable`（`ferry-portable-v1`）。
   - `System.ExportPortableBackup(ctx, path, passphrase string) error`：使用 Argon2id（`t=3, m=64 MiB, p=4, keyLen=32`）+ AES-256-GCM（随机 16B salt + 12B nonce + 元信息 AAD），口令 >= 8 位，不落盘不打印并清零密钥切片。
-  - `System.RestorePortableBackup(ctx, path, passphrase string) error`：自动兼容 DPAPI 与口令加密格式，解密并经 `RunSpec` 与 schema 全量校验后留存恢复前 DPAPI 快照并原子写入。
+  - `System.RestorePortableBackup(ctx, path, passphrase string) error` 自动兼容 DPAPI 与口令加密格式。完整会话明文上限为 8 MiB，内核配置上限为 4 MiB。口令封装上限按明文加 16 字节认证标签后的 Base64 长度再加 64 KiB 计算，DPAPI 封装上限为 8 MiB 加 64 KiB。
+  - 两个恢复接口均先校验备份。已有持久化状态时，先将原始内容原子保存为 DPAPI 加密的 `state.pre-restore.dat`，成功后才重新配置内核。全新存储路径和临时会话可直接恢复。
 - **导入节点流量用量自动检测与离线切节点**：
   - `Subscription` 新增可选字段 `remainingBytes?: number`；除解析 HTTP `subscription-userinfo` 响应头（兼容大小写与浮点/科学计数法）外，对粘贴/文件/二维码/URL 导入的文本注释（`# subscription-userinfo:`、`STATUS=...`）及节点名称（如 `已用流量：... / 总量：...`、`剩余流量：...`、`套餐到期：...`）自动提取已用流量、总流量、剩余流量与到期时间，并在列表读取时为既有导入记录自动补全。
   - `Core.SelectNode(ctx, groupId, nodeId)` 支持在内核未启动时预先切换并持久化选中节点（`state.dat` `selected` 字段向后兼容），内核启动后自动应用至对应策略组。
@@ -340,7 +355,7 @@ interface Settings {
   - 系统托盘升级为动态实时同步控制器：标题栏实时展示内核运行态与混入端口，支持单选切换 `规则 / 全局 / 直连` 模式、免开窗直接勾选切换 `系统代理` 与 `TUN 模式`、重启内核及一键复制 PowerShell 终端代理环境变量；设置页「入站与网络」同步提供 `PowerShell / CMD / Bash` 一键复制按钮。
 - **~20 MB 内存治理与默认真轻量模式**：
   - 新增零内核依赖 `internal/memctl`（`ferry-core` `GOGC=35` + `GOMEMLIMIT=16 MiB`、`Ferry` GUI `GOGC=40` + `GOMEMLIMIT=14 MiB`、合并触发 `debug.FreeOSMemory` + Win32 `SetProcessWorkingSetSizeEx(-1, -1)` 工作集裁剪与 30s 后台静默修剪）。
-  - `defaultSettings()` 默认启用 `lightweight: true` 并为旧版配置提供一次性平滑迁移（`lightweightInit`），关闭窗口隐藏到托盘时销毁 WebView2 渲染进程并调用 `Session.ReleaseHiddenCaches()` 清空连接快照缓存；`.srs` 规则集热重载命中已校验 `(size, modTime)` 时跳过重复解压与正则预编译，`box.New` 启动后立即置空原始 `InlineOptions` 切片。
+  - 默认启用 `lightweight: true`。关闭到托盘时销毁窗口并释放连接流状态。规则集缓存按已读字节的 SHA-256 复用结构与预算校验结果。
 - **系统服务、TUN 环路与 `xray-core` 提权沙箱加固**：
   - `compile/routing.go` & `outbound.go`：启用 `XrayBridge` 时在 `clash_mode: global` 之前自动注入 `process_path_regex -> __direct` 豁免规则（同步对齐 `CompiledRuleMeta`），消除 TUN 全局接管下的 100% CPU 自回环死锁，并跳过本地 `127.0.0.1` 桥接出站的冗余 `detour`。
   - `xraybridge/sandbox_windows.go`：当 `FerryCore` 以 `LocalSystem` 服务态运行时，采用 `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE | LUA_TOKEN)` + **Low Integrity (`S-1-16-4096`)** 低完整性受限令牌派生 `xray.exe`，并在 Windows Job Object 上叠加 `64 MiB` 进程内存硬上限与 `GOMEMLIMIT=16MiB`。

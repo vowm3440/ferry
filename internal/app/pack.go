@@ -58,6 +58,18 @@ type PackImportResult struct {
 // ExportPack exports credential-free routing rules, rule-sets, app groups,
 // dynamic regex strategy templates, custom DNS, and static Hosts as .ferry-pack.json.
 func (r *Rules) ExportPack(_ context.Context, name, description string) (string, error) {
+	pack := r.exportTemplate()
+	review, err := reviewPack(pack)
+	if err != nil {
+		return "", err
+	}
+	if len(review.RuleSets) > 0 || len(review.ProbeGroups) > 0 {
+		return "", errors.New("配置包含私有链接，请先预览导出范围")
+	}
+	return encodeExport(pack, name, description)
+}
+
+func encodeExport(pack FerryPack, name, description string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "Ferry 分流配置包"
@@ -65,21 +77,7 @@ func (r *Rules) ExportPack(_ context.Context, name, description string) (string,
 	if len(name) > 128 || len(description) > 512 || strings.ContainsFunc(name+description, unicode.IsControl) {
 		return "", errors.New("配置包名称或说明无效")
 	}
-	r.session.mu.Lock()
-	cfg := r.session.snapshot().Config
-	r.session.mu.Unlock()
-	pack := FerryPack{
-		Format:      ferryPackFormat,
-		Name:        name,
-		Description: strings.TrimSpace(description),
-		RuleSets:    cfg.RuleSets,
-		AppGroups:   cfg.AppGroups,
-		PreRules:    extractUserRules(cfg.Rules),
-		Groups:      extractDynamicTemplateGroups(cfg.Groups),
-		Hosts:       cfg.DNS.Hosts,
-		DNSServers:  cfg.DNS.Servers,
-		DNSRules:    cfg.DNS.Rules,
-	}
+	pack.Name, pack.Description = name, strings.TrimSpace(description)
 	data, err := json.MarshalIndent(pack, "", "  ")
 	if err != nil || len(data) > ferryPackMaxBytes {
 		return "", errors.New("无法生成配置包或体积超过 512 KiB")
@@ -140,20 +138,14 @@ func (r *Rules) ImportPack(ctx context.Context, content, mode string) (PackImpor
 	}
 	r.session.mu.Lock()
 	defer r.session.mu.Unlock()
-	next := r.session.snapshot()
+	next := r.session.declaredSnapshot()
 	res, err := mergePackIntoSession(&next, pack, mode)
 	if err != nil {
 		return PackImportResult{}, err
 	}
 	syncDynamicGroups(&next)
 	next.Settings = fromSpec(next.Settings, next.Config)
-	if err := next.Config.Validate(); err != nil {
-		return PackImportResult{}, err
-	}
-	if err := validateImportedConfig(next.Config); err != nil {
-		return PackImportResult{}, err
-	}
-	if err := r.session.reconfigure(ctx, next); err != nil {
+	if err := r.session.reconfigureDeclared(ctx, next); err != nil {
 		return PackImportResult{}, err
 	}
 	return res, nil
@@ -206,7 +198,7 @@ func extractDynamicTemplateGroups(groups []spec.Group) []spec.Group {
 	for _, g := range groups {
 		if isDynamicGroup(g) {
 			cp := g
-			cp.Members = []string{"__direct"}
+			cp.Members = []string{"__block"}
 			cp.SourceSubIDs = nil
 			out = append(out, cp)
 		}
@@ -245,7 +237,7 @@ func mergePackGroups(cfg *spec.RunSpec, items []spec.Group) int {
 		if slices.ContainsFunc(cfg.Groups, func(e spec.Group) bool { return e.ID == g.ID || e.Name == g.Name }) {
 			continue
 		}
-		g.Members = []string{"__direct"}
+		g.Members = []string{"__block"}
 		g.SourceSubIDs = nil
 		cfg.Groups = append(slices.Clone(cfg.Groups), g)
 		added++

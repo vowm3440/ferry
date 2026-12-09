@@ -87,11 +87,14 @@ export function parseGroup(value: unknown): Group {
   const matchRegex = readString(source, 'matchRegex');
   const excludeRegex = readString(source, 'excludeRegex');
   const sourceSubIds = readStringArray(source, 'sourceSubIds');
+  const declaredMembers = readStringArray(source, 'declaredMembers');
   return {
     id: readString(source, 'id'),
     name: readString(source, 'name'),
     type: readString(source, 'type'),
     members: readStringArray(source, 'members'),
+    ...(declaredMembers.length > 0 ? { declaredMembers } : {}),
+    ...(readBool(source, 'implicitBlock') ? { implicitBlock: true } : {}),
     ...(selected === '' ? {} : { selected }),
     testUrl: readString(source, 'testUrl'),
     intervalMin: readNumber(source, 'intervalMin'),
@@ -184,7 +187,8 @@ export function parseSubscriptions(value: unknown): Subscription[] {
 export function parseCoreState(value: unknown): CoreState {
   const source = asRecord(value);
   const error = readString(source, 'error');
-  const restartCount = readNumber(source, 'restartCount');
+  const restartCount = source.restartCount;
+  const coreInstanceId = readString(source, 'coreInstanceId');
   return {
     status: readString(source, 'status', 'stopped'),
     mode: readString(source, 'mode', 'rule'),
@@ -193,7 +197,8 @@ export function parseCoreState(value: unknown): CoreState {
     version: readString(source, 'version'),
     coreVersion: readString(source, 'coreVersion'),
     serviceMode: readBool(source, 'serviceMode'),
-    ...(restartCount > 0 ? { restartCount } : {}),
+    ...(typeof restartCount === 'number' && Number.isSafeInteger(restartCount) && restartCount >= 0 ? { restartCount } : {}),
+    ...(coreInstanceId ? { coreInstanceId } : {}),
     ...(error === '' ? {} : { error }),
   };
 }
@@ -210,6 +215,7 @@ function parseAppUsage(value: unknown): AppUsage {
 export function parseTraffic(value: unknown): Traffic {
   const source = asRecord(value);
   const topApps = readArray(source, 'topApps').map(parseAppUsage);
+  const summary = readBool(source, 'summary');
   return {
     up: readNumber(source, 'up'),
     down: readNumber(source, 'down'),
@@ -220,6 +226,7 @@ export function parseTraffic(value: unknown): Traffic {
     upHistory: readNumberArray(source, 'upHistory'),
     downHistory: readNumberArray(source, 'downHistory'),
     ...(topApps.length > 0 ? { topApps } : {}),
+    ...(summary ? { summary: true } : {}),
   };
 }
 

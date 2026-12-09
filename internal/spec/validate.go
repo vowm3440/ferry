@@ -2,6 +2,7 @@ package spec
 
 import (
 	"errors"
+	"ferry/internal/safefetch"
 	"ferry/internal/spec/policy"
 	"net/netip"
 	"net/url"
@@ -94,13 +95,17 @@ func validDNS(value string) bool {
 	return !strings.ContainsAny(u.Host, "\\%")
 }
 
-func (s RunSpec) validateGroups(ids map[string]bool) error {
+func (s RunSpec) validateGroups(ids map[string]bool, dynamicMemberLimit int) error {
 	groups := make(map[string]Group)
 	for _, group := range s.Groups {
 		if !validID(group.ID) || ids[group.ID] || !validLabel(group.Name) {
 			return errors.New("分组标识或名称无效、重复")
 		}
-		if err := validateGroup(group); err != nil {
+		memberLimit := MaxNodes
+		if group.MatchRegex != "" || group.ExcludeRegex != "" || len(group.SourceSubIDs) != 0 {
+			memberLimit = dynamicMemberLimit
+		}
+		if err := validateGroupWithLimit(group, memberLimit); err != nil {
 			return err
 		}
 		ids[group.ID], groups[group.ID] = true, group
@@ -124,14 +129,15 @@ func (s RunSpec) validateGroups(ids map[string]bool) error {
 }
 
 func validateGroup(group Group) error {
-	if !oneOf(group.Type, "select", "urltest", "fallback") || len(group.Members) == 0 || len(group.Members) > MaxNodes {
+	return validateGroupWithLimit(group, MaxNodes)
+}
+
+func validateGroupWithLimit(group Group, memberLimit int) error {
+	if !oneOf(group.Type, "select", "urltest", "fallback") || len(group.Members) == 0 || len(group.Members) > memberLimit {
 		return errors.New("分组类型或成员数量无效")
 	}
-	if group.TestURL != "" {
-		u, err := url.Parse(group.TestURL)
-		if err != nil || !oneOf(u.Scheme, "https", "http") || u.Hostname() == "" || u.User != nil || len(group.TestURL) > 2048 {
-			return errors.New("分组测速地址无效")
-		}
+	if group.TestURL != "" && !safefetch.ValidProbeURL(group.TestURL) {
+		return errors.New("分组测速须使用不含用户信息的公网 HTTP 或 HTTPS 地址")
 	}
 	if group.Interval != "" {
 		d, err := time.ParseDuration(group.Interval)

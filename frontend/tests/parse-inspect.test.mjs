@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  mergeConnectionDelta,
   parseCapabilities,
   parseConnections,
+  parseConnectionsDelta,
   parseConnectionsEvent,
   parseLanShare,
   parseLatencyMap,
@@ -67,6 +69,29 @@ test('parseConnectionsEvent：取事件里的完整列表 items，忽略差量�
   assert.deepEqual(list, [FULL_CONNECTION]);
   for (const value of GARBAGE) assert.deepEqual(parseConnectionsEvent(value), [], String(value));
   assert.deepEqual(parseConnectionsEvent({ items: null }), []);
+});
+
+test('parseConnectionsDelta 与 mergeConnectionDelta：支持增量合并并复用未变引用', () => {
+  const first = { ...FULL_CONNECTION, id: 'c1', up: 10 };
+  const second = { ...FULL_CONNECTION, id: 'c2', up: 20 };
+  const delta = parseConnectionsDelta({
+    delta: true,
+    added: [{ ...FULL_CONNECTION, id: 'c3', up: 30 }],
+    updated: [{ ...FULL_CONNECTION, id: 'c2', up: 25 }],
+    removed: [],
+  });
+  assert.equal(delta.full, false);
+  const merged = mergeConnectionDelta([first, second], delta);
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0], first); // Unchanged item reuses object reference.
+  assert.equal(merged[1].up, 25);
+  assert.equal(merged[2].id, 'c3');
+
+  const afterRemove = mergeConnectionDelta(merged, parseConnectionsDelta({ delta: true, removed: ['c1'] }));
+  assert.deepEqual(
+    afterRemove.map((item) => item.id),
+    ['c2', 'c3'],
+  );
 });
 
 test('parseLogEntries：保留顺序与字段，丢弃非对象', () => {

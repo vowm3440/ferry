@@ -26,12 +26,6 @@
     onChange?.({ ...value, ...patch });
   }
 
-  async function setLocale(next: Locale): Promise<void> {
-    update({ language: next });
-    const res = await settings.setLanguage(next);
-    if (!res.ok) toasts.error(res.message);
-  }
-
   async function toggleDeepLink(next: boolean): Promise<void> {
     const result = await system.setDeepLinkRegistered(next);
     if (result.ok) {
@@ -47,7 +41,7 @@
     options={themeOptions()}
     value={theme.choice}
     label={tr('主题', 'Theme')}
-    onchange={(next: ThemeChoice) => theme.set(next)}
+    onchange={(next: ThemeChoice) => void settings.setTheme(next)}
   />
 </SettingRow>
 <SettingRow
@@ -108,7 +102,7 @@
     options={LOCALE_OPTIONS}
     value={i18n.locale}
     label={tr('语言', 'Language')}
-    onchange={(next: Locale) => setLocale(next)}
+    onchange={(next: Locale) => void settings.setLanguage(next)}
   />
 </SettingRow>
 {#if canDeepLinkReg}

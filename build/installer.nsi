@@ -41,74 +41,29 @@ RequestExecutionLevel admin
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "English"
 
-!macro STOP_FERRY_GRACEFULLY PREFIX
-  ; 1. Ask running Ferry.exe to restore system proxy and exit cleanly (named labels avoid +N macro drift).
-  IfFileExists "$INSTDIR\Ferry.exe" 0 ${PREFIX}_skip_quit
-    nsExec::ExecToLog '"$INSTDIR\Ferry.exe" --quit'
-    StrCpy $R9 0
-    ${PREFIX}_wait_quit:
-      nsExec::ExecToStack 'cmd.exe /C tasklist /FI "IMAGENAME eq Ferry.exe" /NH | findstr /I "Ferry.exe"'
-      Pop $R8
-      Pop $R7
-      IntCmp $R8 0 0 ${PREFIX}_gui_done ${PREFIX}_gui_done
-      IntCmp $R9 12 ${PREFIX}_skip_quit 0 ${PREFIX}_skip_quit
-      Sleep 250
-      IntOp $R9 $R9 + 1
-      Goto ${PREFIX}_wait_quit
-  ${PREFIX}_skip_quit:
-  nsExec::ExecToLog 'taskkill.exe /IM Ferry.exe'
-
-  StrCpy $R9 0
-  ${PREFIX}_loop_gui:
-    nsExec::ExecToStack 'cmd.exe /C tasklist /FI "IMAGENAME eq Ferry.exe" /NH | findstr /I "Ferry.exe"'
-    Pop $R8
-    Pop $R7
-    IntCmp $R8 0 0 ${PREFIX}_gui_done ${PREFIX}_gui_done
-    IntCmp $R9 20 ${PREFIX}_gui_force 0 ${PREFIX}_gui_force
-    Sleep 250
-    IntOp $R9 $R9 + 1
-    Goto ${PREFIX}_loop_gui
-  ${PREFIX}_gui_force:
-    nsExec::ExecToLog 'taskkill.exe /F /IM Ferry.exe'
-  ${PREFIX}_gui_done:
-
-  ; 2. Stop FerryCore service and poll until STOPPED (up to 8s).
-  nsExec::ExecToLog 'sc.exe stop FerryCore'
-  StrCpy $R9 0
-  ${PREFIX}_loop_svc:
-    nsExec::ExecToStack 'cmd.exe /C sc.exe query FerryCore | findstr /I "STATE"'
-    Pop $R8
-    Pop $R7
-    IntCmp $R8 0 0 ${PREFIX}_svc_done ${PREFIX}_svc_done
-    nsExec::ExecToStack 'cmd.exe /C sc.exe query FerryCore | findstr /I "STOPPED"'
-    Pop $R8
-    Pop $R7
-    IntCmp $R8 0 ${PREFIX}_svc_done 0 0
-    IntCmp $R9 32 ${PREFIX}_svc_force 0 ${PREFIX}_svc_force
-    Sleep 250
-    IntOp $R9 $R9 + 1
-    Goto ${PREFIX}_loop_svc
-  ${PREFIX}_svc_force:
-    nsExec::ExecToLog 'taskkill.exe /F /IM ferry-core.exe'
-  ${PREFIX}_svc_done:
-  Sleep 250
-!macroend
-
 Section "Ferry Core & GUI" SecMain
   SectionIn RO
-  SetOutPath "$INSTDIR"
-
-  ; Gracefully stop running GUI and FerryCore service before replacing binaries.
-  !insertmacro STOP_FERRY_GRACEFULLY inst
-
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
   File "${BINDIR}\Ferry.exe"
   File "${BINDIR}\ferry-core.exe"
+
+  ; The packaged helper stages both program images and any installed service
+  ; before asking the GUI to exit. Only it owns the service and rollback.
+  nsExec::ExecToLog '"$PLUGINSDIR\ferry-core.exe" refresh-installed-service --install-dir "$INSTDIR\."'
+  Pop $0
+  StrCmp $0 "0" inst_committed
+  SetErrorLevel 1
+  StrCmp $0 "1" inst_failed
+    SetErrorLevel 3
+    DetailPrint "Ferry could not confirm the update. Any recovery files have been retained."
+  inst_failed:
+    Abort "Ferry update did not complete. See the installation details."
+  inst_committed:
+  SetOutPath "$INSTDIR"
   File "..\LICENSE"
   File "..\NOTICE"
   File "..\README.md"
-
-  ; Keep existing FerryCore service synced with upgraded binaries and GUI SHA-256.
-  nsExec::ExecToLog '"$INSTDIR\ferry-core.exe" refresh-installed-service'
 
   WriteRegStr HKLM "Software\Ferry" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Ferry" "DisplayName" "Ferry"
@@ -143,21 +98,18 @@ Function .onInstSuccess
 FunctionEnd
 
 Section "Uninstall"
-  ; Gracefully stop tray Ferry.exe (restoring system proxy) and FerryCore service first.
-  !insertmacro STOP_FERRY_GRACEFULLY uninst
-
-  ; Stop and remove service + ProgramData auth & cache artifacts via ferry-core
-  IfFileExists "$INSTDIR\ferry-core.exe" 0 uninst_skip_uninstall_svc
-    nsExec::ExecToLog '"$INSTDIR\ferry-core.exe" uninstall-service'
-  uninst_skip_uninstall_svc:
-  nsExec::ExecToLog 'sc.exe stop FerryCore'
-  nsExec::ExecToLog 'sc.exe delete FerryCore'
+  ; Older helpers reject maintain-service before changing any machine state.
+  nsExec::ExecToLog '"$INSTDIR\ferry-core.exe" maintain-service uninstall-service --package'
+  Pop $0
+  StrCmp $0 "0" uninst_committed
+  SetErrorLevel 1
+  StrCmp $0 "1" uninst_failed
+    SetErrorLevel 3
+    DetailPrint "Ferry could not confirm service removal. The installation has been retained."
+  uninst_failed:
+    Abort "Ferry removal did not complete. See the installation details."
+  uninst_committed:
   SetShellVarContext all
-  Delete "$APPDATA\Ferry\cache.db"
-  RMDir /r "$APPDATA\Ferry\service"
-  RMDir /r "$APPDATA\Ferry\service-client"
-  RMDir /r "$APPDATA\Ferry\rulesets"
-  RMDir "$APPDATA\Ferry"
 
   Delete "$SMPROGRAMS\Ferry\Ferry.lnk"
   Delete "$SMPROGRAMS\Ferry\Uninstall Ferry.lnk"

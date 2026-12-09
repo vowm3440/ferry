@@ -26,6 +26,7 @@ const IMPLEMENTED = [
   'Settings.Get',
   'Settings.Set',
   'Settings.SetLanguage',
+  'Settings.SetTheme',
   'Subs.List',
   'Subs.AddFromText',
   'Subs.Remove',
@@ -131,6 +132,17 @@ async function nodesSection(page, tick) {
   check('C7 切换失败时提示后端原文', await toastHas(page, '请先启动内核再切换节点'));
   check('C7 切换失败后当前节点不变', (await page.eval(CURRENT_NODE)) === '节点乙', await page.eval(CURRENT_NODE));
   await page.shot('c-nodes-running');
+
+  fake.s.groups = [{ id: 'filtered', name: '过滤分组', type: 'select', members: ['__block'] }];
+  await page.click('button[aria-label="刷新节点列表"]');
+  const keep = 'button[aria-label="保持拦截"]';
+  check('过滤后可明确保留拦截出口', await page.waitFor(`document.querySelector('${keep}') !== null`));
+  await page.click(keep);
+  check('保留拦截走 Core.SelectNode', JSON.stringify(lastCall('Core.SelectNode')?.args) === '["filtered","__block"]');
+  check('明确选择后不会再次提示保留', await page.waitFor(`document.querySelector('${keep}') === null`));
+  fake.s.groups = [];
+  await page.click('button[aria-label="刷新节点列表"]');
+  await page.waitFor(`${CURRENT_NODE} === '节点乙'`);
 }
 
 async function settingsSection(page, tick) {

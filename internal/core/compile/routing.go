@@ -16,145 +16,110 @@ type RuleMeta struct {
 	Kind     string // system, mode, resolve, or rule
 }
 
-func compileRoute(s spec.RunSpec) (map[string]any, error) {
-	rules := []any{
-		map[string]any{"action": "sniff", "timeout": "100ms"},
-		map[string]any{"protocol": []string{"dns"}, "action": "hijack-dns"},
+// routeTable keeps the matcher and its attribution together at every insertion.
+type routeTable struct {
+	rules []any
+	meta  []RuleMeta
+}
+
+func (t *routeTable) add(rule map[string]any, meta RuleMeta) {
+	t.rules = append(t.rules, rule)
+	t.meta = append(t.meta, meta)
+}
+
+func (t *routeTable) system(rule map[string]any, name string) {
+	t.add(rule, RuleMeta{Kind: "system", RuleName: name})
+}
+
+func compileRoute(s spec.RunSpec) (map[string]any, []RuleMeta, error) {
+	table, err := buildRouteTable(s)
+	if err != nil {
+		return nil, nil, err
 	}
-	if pat := xrayBridgeBypassPattern(s); pat != "" {
-		rules = append(rules, map[string]any{"process_path_regex": []string{pat}, "action": "route", "outbound": "__direct"})
-	}
-	rules = append(rules, compileExtraInboundRules(s)...)
-	rules = append(rules,
-		map[string]any{"clash_mode": "direct", "action": "route", "outbound": "__direct"},
-		map[string]any{"clash_mode": "global", "action": "route", "outbound": defaultProxy(s)},
-	)
-	for _, r := range orderedRules(s.Rules) {
-		if !r.Enabled {
-			continue
-		}
-		expanded, err := compileSingleRule(s, r)
-		if err != nil {
-			return nil, err
-		}
-		rules = append(rules, expanded...)
-		if r.ID == spec.BuiltinLANRuleID {
-			rules = append(rules, compilePrivacyGuardRules(s)...)
-		}
-	}
-	route := map[string]any{"final": defaultProxy(s), "default_domain_resolver": "__dns_direct", "rules": rules}
+	route := map[string]any{"final": defaultProxy(s), "default_domain_resolver": "__dns_direct", "rules": table.rules}
 	if s.Route.DefaultInterface != "" {
 		route["default_interface"] = s.Route.DefaultInterface
 	} else if s.Inbound.Tun.Enabled {
 		route["auto_detect_interface"] = true
 	}
-	return route, nil
+	return route, table.meta, nil
 }
 
-func compilePrivacyGuardRules(s spec.RunSpec) []any {
-	var out []any
-	if s.Inbound.Tun.Enabled && s.DNS.Strategy == "ipv4_only" {
-		out = append(out, map[string]any{"ip_version": 6, "action": "reject"})
+func buildRouteTable(s spec.RunSpec) (routeTable, error) {
+	var t routeTable
+	t.addBindings(s, true)
+	t.system(map[string]any{"action": "sniff", "timeout": "100ms"}, "协议探测")
+	t.system(map[string]any{"protocol": []string{"dns"}, "action": "hijack-dns"}, "DNS 劫持")
+	t.addGuards(ipv6Guards(s))
+	if pat := xrayBridgeBypassPattern(s); pat != "" && s.Inbound.Tun.Enabled {
+		t.system(map[string]any{"inbound": []string{"__tun"}, "process_path_regex": []string{pat}, "action": "route", "outbound": "__direct"}, "Xray 辅核直连豁免")
 	}
-	if s.Route.BlockQUIC {
-		out = append(out, map[string]any{"network": []string{"udp"}, "port": []uint16{443}, "action": "reject"})
-	}
-	if s.Route.BlockWebRTC {
-		out = append(out, map[string]any{"network": []string{"udp"}, "port": []uint16{3478, 5349, 19302}, "action": "reject"})
-	}
-	return out
-}
-
-func compileSingleRule(s spec.RunSpec, r spec.Rule) ([]any, error) {
-	out := make([]any, 0, 3)
-	if rejectQUIC, err := routing.BuildRejectQUIC(s, r); err != nil {
-		return nil, err
-	} else if rejectQUIC != nil {
-		out = append(out, rejectQUIC)
-	}
-	if resolve, err := routing.BuildResolve(s, r); err != nil {
-		return nil, err
-	} else if resolve != nil {
-		out = append(out, resolve)
-	}
-	compiled, err := routing.Build(s, r)
-	if err != nil {
-		return nil, err
-	}
-	return append(out, compiled), nil
-}
-
-func compileExtraInboundRules(s spec.RunSpec) []any {
-	out := make([]any, 0, len(s.Inbound.ExtraInbounds))
-	for _, b := range s.Inbound.ExtraInbounds {
-		if !b.Enabled {
-			continue
-		}
-		rule := map[string]any{"inbound": []string{ExtraInboundTag(b.ID)}}
-		switch b.Target {
-		case "block":
-			rule["action"] = "reject"
-		case "direct":
-			rule["action"] = "route"
-			rule["outbound"] = "__direct"
-		default:
-			rule["action"] = "route"
-			rule["outbound"] = routing.OutboundTag(s, b.Target)
-		}
-		out = append(out, rule)
-	}
-	return out
-}
-
-// CompiledRuleMeta returns metadata aligned 1-to-1 with compileRoute's rules list.
-func CompiledRuleMeta(s spec.RunSpec) []RuleMeta {
-	meta := []RuleMeta{
-		{Kind: "system", RuleName: "协议探测"},
-		{Kind: "system", RuleName: "DNS 劫持"},
-	}
-	if xrayBridgeBypassPattern(s) != "" {
-		meta = append(meta, RuleMeta{Kind: "system", RuleName: "Xray 辅核直连豁免"})
-	}
-	for _, b := range s.Inbound.ExtraInbounds {
-		if !b.Enabled {
-			continue
-		}
-		meta = append(meta, RuleMeta{Kind: "inbound", RuleID: ExtraInboundTag(b.ID), RuleName: "入站端口: " + b.Name})
-	}
-	meta = append(meta,
-		RuleMeta{Kind: "mode", RuleName: "直连模式"},
-		RuleMeta{Kind: "mode", RuleName: "全局模式"},
-	)
+	t.addGuards(udpGuards(s))
+	t.addBindings(s, false)
+	t.add(map[string]any{"clash_mode": "direct", "action": "route", "outbound": "__direct"}, RuleMeta{Kind: "mode", RuleName: "直连模式"})
+	t.add(map[string]any{"clash_mode": "global", "action": "route", "outbound": defaultProxy(s)}, RuleMeta{Kind: "mode", RuleName: "全局模式"})
 	for _, r := range orderedRules(s.Rules) {
-		if !r.Enabled {
-			continue
-		}
-		if routing.NeedsRejectQUIC(r) {
-			meta = append(meta, RuleMeta{Kind: "rule", RuleID: r.ID, RuleName: r.Name + " (屏蔽 QUIC)"})
-		}
-		if routing.NeedsResolve(r) {
-			meta = append(meta, RuleMeta{Kind: "resolve", RuleID: r.ID, RuleName: r.Name})
-		}
-		meta = append(meta, RuleMeta{Kind: "rule", RuleID: r.ID, RuleName: r.Name})
-		if r.ID == spec.BuiltinLANRuleID {
-			meta = append(meta, privacyGuardMeta(s)...)
+		if r.Enabled {
+			if err := t.addUserRule(s, r); err != nil {
+				return routeTable{}, err
+			}
 		}
 	}
-	return meta
+	return t, nil
 }
 
-func privacyGuardMeta(s spec.RunSpec) []RuleMeta {
-	var out []RuleMeta
-	if s.Inbound.Tun.Enabled && s.DNS.Strategy == "ipv4_only" {
-		out = append(out, RuleMeta{Kind: "system", RuleName: "阻止 IPv6 泄漏"})
+func (t *routeTable) addGuards(guards []PrivacyGuard) {
+	for _, guard := range guards {
+		t.add(guard.Rule, RuleMeta{Kind: "guard", RuleName: guard.Name})
 	}
-	if s.Route.BlockQUIC {
-		out = append(out, RuleMeta{Kind: "system", RuleName: "屏蔽代理 QUIC (UDP 443)"})
+}
+
+func (t *routeTable) addBindings(s spec.RunSpec, blocked bool) {
+	for _, b := range s.Inbound.ExtraInbounds {
+		if !b.Enabled || (b.Target == "block") != blocked {
+			continue
+		}
+		tag := ExtraInboundTag(b.ID)
+		rule := map[string]any{"inbound": []string{tag}, "action": "reject"}
+		if !blocked {
+			rule["action"] = "route"
+			if b.Target == "direct" {
+				rule["outbound"] = "__direct"
+			} else {
+				rule["outbound"] = routing.OutboundTag(s, b.Target)
+			}
+		}
+		t.add(rule, RuleMeta{Kind: "inbound", RuleID: tag, RuleName: "入站端口: " + b.Name})
 	}
-	if s.Route.BlockWebRTC {
-		out = append(out, RuleMeta{Kind: "system", RuleName: "屏蔽 WebRTC STUN 泄漏"})
+}
+
+func (t *routeTable) addUserRule(s spec.RunSpec, r spec.Rule) error {
+	reject, err := routing.BuildRejectQUIC(s, r)
+	if err != nil {
+		return err
 	}
-	return out
+	if reject != nil {
+		t.add(reject, RuleMeta{Kind: "rule", RuleID: r.ID, RuleName: r.Name + " (屏蔽 QUIC)"})
+	}
+	resolve, err := routing.BuildResolve(s, r)
+	if err != nil {
+		return err
+	}
+	if resolve != nil {
+		t.add(resolve, RuleMeta{Kind: "resolve", RuleID: r.ID, RuleName: r.Name})
+	}
+	rule, err := routing.Build(s, r)
+	if err != nil {
+		return err
+	}
+	t.add(rule, RuleMeta{Kind: "rule", RuleID: r.ID, RuleName: r.Name})
+	return nil
+}
+
+// CompiledRuleMeta returns metadata for a validated specification.
+func CompiledRuleMeta(s spec.RunSpec) []RuleMeta {
+	table, _ := buildRouteTable(s)
+	return table.meta
 }
 
 func xrayBridgeBypassPattern(s spec.RunSpec) string {

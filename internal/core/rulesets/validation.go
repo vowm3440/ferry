@@ -63,7 +63,7 @@ func scanDecompressedSRS(ctx context.Context, data []byte) error {
 	return nil
 }
 
-// readVerifiedSRS decodes a cached .srs binary whose (size, modTime) already
+// readVerifiedSRS decodes a cached .srs binary whose exact digest already
 // passed full validateSRS verification in the confined cache directory.
 func readVerifiedSRS(data []byte) (rules option.PlainRuleSet, err error) {
 	defer func() {

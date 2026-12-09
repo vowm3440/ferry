@@ -19,6 +19,7 @@ type AutoStartController interface {
 }
 
 type RegistryAutoStart struct {
+	root       registry.Key
 	KeyPath    string
 	ValueName  string
 	Executable string
@@ -26,6 +27,7 @@ type RegistryAutoStart struct {
 
 func NewWindowsAutoStart(executable string) *RegistryAutoStart {
 	return &RegistryAutoStart{
+		root:       registry.CURRENT_USER,
 		KeyPath:    runRegistryKey,
 		ValueName:  runValueName,
 		Executable: filepath.Clean(executable),
@@ -36,7 +38,7 @@ func (a *RegistryAutoStart) Set(enabled bool) error {
 	if !filepath.IsAbs(a.Executable) {
 		return errors.New("应用路径无效，无法配置开机自启")
 	}
-	key, _, err := registry.CreateKey(registry.CURRENT_USER, a.KeyPath, registry.SET_VALUE)
+	key, _, err := registry.CreateKey(a.root, a.KeyPath, registry.SET_VALUE)
 	if err != nil {
 		return errors.New("无法访问开机自启注册表项")
 	}
@@ -58,7 +60,7 @@ func (a *RegistryAutoStart) Set(enabled bool) error {
 }
 
 func (a *RegistryAutoStart) Enabled() (bool, error) {
-	key, err := registry.OpenKey(registry.CURRENT_USER, a.KeyPath, registry.QUERY_VALUE)
+	key, err := registry.OpenKey(a.root, a.KeyPath, registry.QUERY_VALUE)
 	if errors.Is(err, registry.ErrNotExist) {
 		return false, nil
 	}

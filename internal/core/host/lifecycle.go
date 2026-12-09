@@ -2,11 +2,11 @@ package host
 
 import (
 	"context"
+	"crypto/rand"
 	"ferry/internal/core/compile"
 	"ferry/internal/core/xraybridge"
 	"ferry/internal/memctl"
 	"ferry/internal/spec"
-	"github.com/sagernet/sing-box/option"
 	"time"
 )
 
@@ -53,10 +53,10 @@ func (h *Host) start(ctx context.Context, s spec.RunSpec) error {
 	return nil
 }
 
-func (h *Host) prepareOptions(ctx context.Context, effective spec.RunSpec) (option.Options, *xraybridge.Process, error) {
-	bridge, endpoints, err := xraybridge.Start(ctx, effective.XrayBridge, effective.Nodes)
+func (h *Host) prepareOptions(ctx context.Context, effective spec.RunSpec) (instanceConfig, *xraybridge.Process, error) {
+	bridge, endpoints, err := xraybridge.Start(ctx, effective.XrayBridge, effective.Nodes, h.serviceMode)
 	if err != nil {
-		return option.Options{}, nil, userError(err.Error())
+		return instanceConfig{}, nil, userError(err.Error())
 	}
 	var compileBridges map[string]compile.BridgeEndpoint
 	if len(endpoints) > 0 {
@@ -65,32 +65,37 @@ func (h *Host) prepareOptions(ctx context.Context, effective spec.RunSpec) (opti
 			compileBridges[id] = compile.BridgeEndpoint{Port: ep.Port, Username: ep.Username, Password: ep.Password}
 		}
 	}
-	options, err := compile.CompileWithBridge(effective, compileBridges)
+	options, meta, err := compile.CompileWithRuleMeta(effective, compileBridges)
 	if err != nil {
 		_ = bridge.Close()
-		return option.Options{}, nil, userError(err.Error())
+		return instanceConfig{}, nil, userError(err.Error())
 	}
 	if err := h.loadRuleSets(effective, &options); err != nil {
 		_ = bridge.Close()
-		return option.Options{}, nil, err
+		return instanceConfig{}, nil, err
 	}
-	return options, bridge, nil
+	return instanceConfig{options: options, ruleMeta: meta}, bridge, nil
 }
 
 func (h *Host) attachRunning(running *instance, s spec.RunSpec) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.current, h.sampledAt = running, running.started
+	h.reservedStart, h.runningClaim = "", ""
 	h.rateUpload, h.rateDownload = 0, 0
 	h.totalUpload, h.totalDownload = 0, 0
-	h.traffic = zeroTraffic()
+	h.traffic = Traffic{}
 	h.connCache = nil
 	h.connCacheAt = time.Time{}
+	h.state.CoreInstanceID = rand.Text()
 	h.startCount++
 	if h.startCount > 1 {
 		h.state.RestartCount = h.startCount - 1
 	}
 	h.state.Status, h.state.Mode, h.state.Error = "running", s.Mode, ""
+	h.state.TunEnabled = s.Inbound.Tun.Enabled
+	h.state.MixedPort = s.Inbound.MixedPort
+	h.enableSubscriptionsLocked()
 	if h.ruleSets != nil {
 		h.ruleSets.SetLocalProxyPort(0)
 		if s.Mode == "direct" {
@@ -102,6 +107,7 @@ func (h *Host) attachRunning(running *instance, s spec.RunSpec) {
 }
 
 func (h *Host) stop() error {
+	h.suspendSubscriptions()
 	h.mu.RLock()
 	running := h.current
 	h.mu.RUnlock()
@@ -123,6 +129,10 @@ func (h *Host) detach() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.current = nil
+	h.reservedStart, h.runningClaim = "", ""
+	h.state.CoreInstanceID = ""
+	h.state.TunEnabled = false
+	h.state.MixedPort = 0
 	h.sampledAt = time.Time{}
 	h.rateUpload, h.rateDownload = 0, 0
 	h.totalUpload, h.totalDownload = 0, 0

@@ -16,13 +16,78 @@ type latencyValue struct {
 }
 type inspectionState struct {
 	mu                sync.Mutex
+	view              telemetryView
 	latencies         map[string]latencyValue
 	connectionsPaused bool
 	logsPaused        bool
+	demandGated       bool
+	activePage        string
+	connsActive       bool
+	logsActive        bool
+	viewStateHook     func(page string, connsActive, logsActive bool)
 	previous          map[string]telemetry.Connection
 	logs              []telemetry.LogEntry
+	logRead           sync.Mutex
+	logSource         string
 	logCursor         int64
+	logHigh           int64
+	logGap            bool
 	displaySeq        int64
+}
+
+// EnableTelemetryDemandGate gates high-frequency connections/logs pushes behind
+// explicit frontend view activation (used by the desktop host to keep idle
+// pages free of unnecessary WebView2 IPC traffic).
+func (s *Session) EnableTelemetryDemandGate() {
+	s.inspection.mu.Lock()
+	s.inspection.demandGated = true
+	if s.inspection.activePage == "" {
+		s.inspection.activePage = "overview"
+	}
+	s.inspection.mu.Unlock()
+}
+
+func (s *Session) IsTelemetryDemandGated() bool {
+	s.inspection.mu.Lock()
+	defer s.inspection.mu.Unlock()
+	return s.inspection.demandGated
+}
+
+func (s *Session) ActivePage() string {
+	s.inspection.mu.Lock()
+	defer s.inspection.mu.Unlock()
+	if s.inspection.activePage == "" {
+		return "overview"
+	}
+	return s.inspection.activePage
+}
+
+func (s *Session) SetViewStateHook(hook func(page string, connsActive, logsActive bool)) {
+	s.inspection.mu.Lock()
+	s.inspection.viewStateHook = hook
+	s.inspection.mu.Unlock()
+}
+
+func (s *Session) SetViewState(page string, connsActive, logsActive bool) {
+	if page == "" {
+		page = "overview"
+	}
+	s.inspection.mu.Lock()
+	if s.inspection.view.demand.Revision != 0 {
+		s.inspection.mu.Unlock()
+		return
+	}
+	s.inspection.activePage = page
+	s.inspection.connsActive = connsActive
+	s.inspection.logsActive = logsActive
+	if !connsActive {
+		s.inspection.previous = nil
+	}
+	hook := s.inspection.viewStateHook
+	s.inspection.mu.Unlock()
+	if hook != nil {
+		hook(page, connsActive, logsActive)
+	}
 }
 
 func (s *Session) inspector() (ipc.Inspector, error) {

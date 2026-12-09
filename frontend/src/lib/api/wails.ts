@@ -51,12 +51,14 @@ import {
   parseLazyPresetOptions,
   parsePackImportResult,
   parsePackPreview,
+  parsePackExportReview,
   parseRule,
   parseRuleSets,
   parseRuleTestResult,
   parseRules,
 } from './parse-rules';
 import { loadRuntime, type WailsRuntime } from './runtime';
+import type { ConnectionStreamApi } from './stream';
 import { EVENT_LOGS, type BackendEvent, type CoreState, type Group, type Node, type NodeDetail, type NodeInput, type NodeList, type PruneResult, type SettingsValue, type SubFilter, type Subscription, type Traffic } from './types';
 import type {
   BackupInfo,
@@ -81,7 +83,7 @@ import type {
   VirtualAdapter,
   XrayBinaryInfo,
 } from './types-inspect';
-import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackImportResult, PackPreview, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
+import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackExportOptions, PackExportReview, PackImportResult, PackPreview, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
 
 /** Go 服务所在的包路径（ferry/internal/app）。 */
 const SERVICE_PACKAGE = 'ferry/internal/app';
@@ -135,6 +137,9 @@ export const METHODS = {
   lanShareStop: method('Subs.LanShareStop'),
   lanShareStatus: method('Subs.LanShareStatus'),
   connsSnapshot: method('Connections.Snapshot'),
+  connsOpenStream: method('Connections.OpenStream'),
+  connsAckStream: method('Connections.AckStream'),
+  windowSetViewDemand: method('Window.SetViewDemand'),
   connsClose: method('Connections.Close'),
   connsCloseAll: method('Connections.CloseAll'),
   connsPause: method('Connections.Pause'),
@@ -155,6 +160,8 @@ export const METHODS = {
   rulesDefaultLazyPreset: method('Rules.DefaultLazyPreset'),
   rulesApplyLazyPreset: method('Rules.ApplyLazyPreset'),
   rulesExportPack: method('Rules.ExportPack'),
+  rulesPreviewPackExport: method('Rules.PreviewPackExport'),
+  rulesExportPackWithOptions: method('Rules.ExportPackWithOptions'),
   rulesPreviewPack: method('Rules.PreviewPack'),
   rulesImportPack: method('Rules.ImportPack'),
   appGroupsList: method('AppGroups.List'),
@@ -169,6 +176,7 @@ export const METHODS = {
   settingsGet: method('Settings.Get'),
   settingsSet: method('Settings.Set'),
   settingsSetLanguage: method('Settings.SetLanguage'),
+  settingsSetTheme: method('Settings.SetTheme'),
   capabilities: method('System.Capabilities'),
   sysProxyStatus: method('System.SysProxyStatus'),
   setSysProxy: method('System.SetSysProxy'),
@@ -200,6 +208,7 @@ export const METHODS = {
   deepLinkStatus: method('System.DeepLinkStatus'),
   setDeepLinkRegistered: method('System.SetDeepLinkRegistered'),
   windowSetLightweight: method('Window.SetLightweight'),
+  windowSetViewState: method('Window.SetViewState'),
   updateGetState: method('Update.GetState'),
   checkUpdate: method('System.CheckUpdate'),
   applyUpdate: method('System.ApplyUpdate'),
@@ -228,6 +237,11 @@ function asText(value: unknown): string {
 class WailsBackend implements Backend {
   readonly kind = 'wails' as const;
   readonly #runtime: WailsRuntime;
+  readonly connectionStream: ConnectionStreamApi = {
+    setDemand: (intent) => this.#run(METHODS.windowSetViewDemand, intent),
+    open: (lease, revision) => this.#invoke(METHODS.connsOpenStream, lease, revision),
+    ack: (cursor) => this.#run(METHODS.connsAckStream, cursor),
+  };
 
   constructor(runtime: WailsRuntime) {
     this.#runtime = runtime;
@@ -526,6 +540,14 @@ class WailsBackend implements Backend {
     return asText(await this.#invoke(METHODS.rulesExportPack, name, description));
   }
 
+  async rulesPreviewPackExport(): Promise<PackExportReview> {
+    return parsePackExportReview(await this.#invoke(METHODS.rulesPreviewPackExport));
+  }
+
+  async rulesExportPackWithOptions(name: string, description: string, options: PackExportOptions): Promise<string> {
+    return asText(await this.#invoke(METHODS.rulesExportPackWithOptions, name, description, options));
+  }
+
   async rulesPreviewPack(content: string): Promise<PackPreview> {
     return parsePackPreview(await this.#invoke(METHODS.rulesPreviewPack, content));
   }
@@ -582,6 +604,10 @@ class WailsBackend implements Backend {
 
   settingsSetLanguage(lang: string): Promise<void> {
     return this.#run(METHODS.settingsSetLanguage, lang);
+  }
+
+  settingsSetTheme(theme: string): Promise<void> {
+    return this.#run(METHODS.settingsSetTheme, theme);
   }
 
   // ---- System ----
@@ -710,6 +736,10 @@ class WailsBackend implements Backend {
 
   windowSetLightweight(on: boolean): Promise<void> {
     return this.#run(METHODS.windowSetLightweight, on);
+  }
+
+  windowSetViewState(page: string, connsActive: boolean, logsActive: boolean): Promise<void> {
+    return this.#run(METHODS.windowSetViewState, page, connsActive, logsActive);
   }
 
   async updateGetState(): Promise<UpdateState> {

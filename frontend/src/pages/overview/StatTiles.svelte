@@ -58,6 +58,7 @@
 
   .stat {
     padding: 14px 16px;
+    contain: layout paint;
   }
 
   .k {

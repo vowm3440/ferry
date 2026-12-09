@@ -61,6 +61,8 @@ func TestSceneEvaluationManualOverrideAndDebounce(t *testing.T) {
 	ctx := context.Background()
 	remote := &remoteFixture{}
 	session := NewSession(remote)
+	session.SetProxyController(&fakeProxyForService{})
+	session.ensureTunHealer().tunHealthy = func() bool { return true }
 	coreSvc, nodesSvc, settingsSvc := session.Services()
 	if _, err := session.Subs().AddFromText(ctx, "s", "socks5://198.51.100.1:1080#NodeA\nsocks5://198.51.100.2:1081#NodeB"); err != nil {
 		t.Fatal(err)

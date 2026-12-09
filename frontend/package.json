@@ -10,7 +10,7 @@
     "build:dev": "vite build --mode development --minify false",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "node --import ./tests/resolve-ts.mjs --test \"tests/**/*.test.mjs\"",
-    "test:smoke": "node tests/smoke/plain-browser.mjs && node tests/smoke/desktop-startup.mjs && node tests/smoke/desktop-flows.mjs && node tests/smoke/flows-rules.mjs && node tests/smoke/flows-inspect.mjs && node tests/smoke/flows-subs.mjs && node tests/smoke/flows-system.mjs",
+    "test:smoke": "node tests/smoke/plain-browser.mjs && node tests/smoke/desktop-startup.mjs && node tests/smoke/desktop-flows.mjs && node tests/smoke/flows-rules.mjs && node tests/smoke/flows-inspect.mjs && node tests/smoke/flows-subs.mjs && node tests/smoke/flows-system.mjs && node tests/smoke/flows-state.mjs && node tests/smoke/flows-rendering.mjs",
     "test:e2e": "node tests/e2e/real-app.mjs",
     "preview": "vite preview"
   },

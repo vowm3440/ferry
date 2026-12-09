@@ -21,22 +21,17 @@ func (n *Nodes) SaveGroup(ctx context.Context, group Group) (Group, error) {
 	}
 	n.session.mu.Lock()
 	defer n.session.mu.Unlock()
-	next := n.session.snapshot()
+	next := n.session.declaredSnapshot()
 	next.Config.Groups = upsertSpecGroup(next.Config.Groups, specGrp)
+	next.DeveloperAssets.claimGroup(specGrp.ID)
 	if len(next.Config.Groups) > spec.MaxGroups {
 		return Group{}, errors.New("分组数量超过限制")
 	}
 	syncDynamicGroups(&next)
-	if err := next.Config.Validate(); err != nil {
+	if err := n.session.reconfigureDeclared(ctx, next); err != nil {
 		return Group{}, err
 	}
-	if err := validateImportedConfig(next.Config); err != nil {
-		return Group{}, err
-	}
-	if err := n.session.reconfigure(ctx, next); err != nil {
-		return Group{}, err
-	}
-	return specGroupToView(findSpecGroup(next.Config.Groups, specGrp.ID)), nil
+	return n.groupView(findSpecGroup(n.session.config.Groups, specGrp.ID)), nil
 }
 
 func findSpecGroup(groups []spec.Group, id string) spec.Group {
@@ -63,7 +58,7 @@ func (n *Nodes) RemoveGroup(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 	n.session.mu.Lock()
 	defer n.session.mu.Unlock()
-	next := n.session.snapshot()
+	next := n.session.declaredSnapshot()
 	idx := slices.IndexFunc(next.Config.Groups, func(g spec.Group) bool { return g.ID == id })
 	if idx < 0 {
 		if id == "proxy" {
@@ -71,16 +66,19 @@ func (n *Nodes) RemoveGroup(ctx context.Context, id string) error {
 		}
 		return errors.New("分组不存在")
 	}
+	next.DeveloperAssets.claimGroup(id)
 	next.Config.Groups = slices.Delete(slices.Clone(next.Config.Groups), idx, idx+1)
 	for i := range next.Subs {
 		next.Subs[i].GroupIDs = slices.DeleteFunc(slices.Clone(next.Subs[i].GroupIDs), func(gid string) bool { return gid == id })
 		next.Subs[i].View.GroupCount = len(next.Subs[i].GroupIDs)
 	}
-	if err := next.Config.Validate(); err != nil {
+	active := n.session.config
+	active.Groups = slices.DeleteFunc(slices.Clone(active.Groups), func(g spec.Group) bool { return g.ID == id })
+	if err := active.Validate(); err != nil {
 		return errors.New("其它分组、前置代理、额外入站或规则仍引用此分组，请先移除对应引用")
 	}
-	delete(next.Selected, id)
-	return n.session.reconfigure(ctx, next)
+	purgeReferences(&next, map[string]bool{id: true})
+	return n.session.reconfigureDeclared(ctx, next)
 }
 
 func toSpecGroup(group Group) (spec.Group, error) {
@@ -107,13 +105,13 @@ func toSpecGroup(group Group) (spec.Group, error) {
 	}
 	members := slices.Clone(group.Members)
 	if len(members) == 0 {
-		members = []string{"__direct"}
+		members = []string{"__block"}
 	}
 	return spec.Group{
 		ID: id, Name: name, Type: group.Type, Members: members, TestURL: testURL,
 		Interval: interval, Tolerance: tol, InterruptExist: group.InterruptExist,
 		StickyFallback: group.Type == "fallback" && group.StickyFallback,
-		MatchRegex: matchRe, ExcludeRegex: excRe, SourceSubIDs: slices.Clone(group.SourceSubIDs),
+		MatchRegex:     matchRe, ExcludeRegex: excRe, SourceSubIDs: slices.Clone(group.SourceSubIDs),
 	}, nil
 }
 

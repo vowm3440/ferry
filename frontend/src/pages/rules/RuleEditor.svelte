@@ -43,7 +43,7 @@
     ...(void i18n.locale, ruleSetRefs()),
     ...customSets.map((item) => ({ ref: CUSTOM_RULE_SET_PREFIX + item.id, id: item.id, label: item.name })),
   ]);
-  const targetIds = $derived([...nodes.list.groups.map((group) => group.id), ...nodes.list.nodes.map((node) => node.id)]);
+  const targetIds = $derived([...nodes.list.groups.map((group) => group.id), ...nodes.list.nodes.map((node) => node.id), ...(initial.id ? [initial.targetId] : [])]);
 
   onMount(() => {
     if (caps.has(CAP_RULE_SETS) && !rules.setsLoaded && !rules.setsLoading) void rules.loadSets(false);
@@ -63,7 +63,7 @@
       ...options,
       {
         value: form.targetId,
-        label: node === undefined ? tr(`${form.targetId}（不存在）`, `${form.targetId} (missing)`) : tr(`节点：${node.name}`, `Node: ${node.name}`),
+        label: node === undefined ? tr(`${form.targetId}（暂不可用，已拦截）`, `${form.targetId} (unavailable, blocked)`) : tr(`节点：${node.name}`, `Node: ${node.name}`),
       },
     ];
   });

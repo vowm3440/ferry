@@ -43,7 +43,7 @@ func TestCoreProcessEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err := p.Status(ctx)
-	if err != nil || state.Status != "running" {
+	if err != nil || state.Status != "running" || state.CoreInstanceID == "" || state.RestartCount != 0 {
 		t.Fatalf("status %+v %v", state, err)
 	}
 	proxyURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))

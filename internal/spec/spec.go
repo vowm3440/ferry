@@ -46,26 +46,31 @@ func Decode(data []byte) (RunSpec, error) {
 }
 
 func (s RunSpec) Validate() error {
+	if len(s.Nodes) > MaxNodes {
+		return errors.New("节点或分组数量超过限制")
+	}
+	return s.validate(MaxNodes)
+}
+
+// ValidateDeclaration checks the complete editable graph in an app archive.
+// Multiple individually bounded feeds may supply hidden nodes. Dynamic groups
+// can match those nodes before projection. Core input always uses Validate.
+func (s RunSpec) ValidateDeclaration() error {
+	return s.validate(max(MaxNodes, len(s.Nodes)+1))
+}
+
+func (s RunSpec) validate(dynamicMemberLimit int) error {
 	if err := s.validateSettings(); err != nil {
 		return err
 	}
-	if len(s.Nodes) > MaxNodes || len(s.Groups) > MaxGroups {
+	if len(s.Groups) > MaxGroups {
 		return errors.New("节点或分组数量超过限制")
 	}
 	ids := map[string]bool{"__direct": true, "__block": true}
-	for _, node := range s.Nodes {
-		if !validID(node.ID) || node.ID == "proxy" || ids[node.ID] || !validLabel(node.Tag) {
-			return errors.New("节点标识或名称无效、重复")
-		}
-		if node.Alias != "" && !validLabel(node.Alias) {
-			return errors.New("节点别名无效")
-		}
-		ids[node.ID] = true
-		if _, err := policy.SanitizeOutbound(node.Outbound); err != nil {
-			return err
-		}
+	if err := s.validateNodes(ids); err != nil {
+		return err
 	}
-	if err := s.validateGroups(ids); err != nil {
+	if err := s.validateGroups(ids, dynamicMemberLimit); err != nil {
 		return err
 	}
 	if err := s.validateDetours(); err != nil {
@@ -84,6 +89,46 @@ func (s RunSpec) Validate() error {
 		return err
 	}
 	return s.validateRules()
+}
+
+// ValidateSourceObjects validates immutable subscription fragments. A member
+// or detour supplied by a different owner is a terminal vertex here. Every
+// runtime configuration still goes through the complete RunSpec.Validate.
+func ValidateSourceObjects(nodes []Node, groups []Group, external map[string]bool) error {
+	if len(nodes) > MaxNodes || len(groups) > MaxGroups {
+		return errors.New("节点或分组数量超过限制")
+	}
+	cfg := RunSpec{Nodes: nodes, Groups: groups}
+	ids := map[string]bool{"__direct": true, "__block": true}
+	for id := range external {
+		if !ValidID(id) {
+			return errors.New("订阅外部引用标识无效")
+		}
+		ids[id] = true
+	}
+	if err := cfg.validateNodes(ids); err != nil {
+		return err
+	}
+	if err := cfg.validateGroups(ids, MaxNodes); err != nil {
+		return err
+	}
+	return cfg.validateDetoursWith(external)
+}
+
+func (s RunSpec) validateNodes(ids map[string]bool) error {
+	for _, node := range s.Nodes {
+		if !validID(node.ID) || node.ID == "proxy" || ids[node.ID] || !validLabel(node.Tag) {
+			return errors.New("节点标识或名称无效、重复")
+		}
+		if node.Alias != "" && !validLabel(node.Alias) {
+			return errors.New("节点别名无效")
+		}
+		ids[node.ID] = true
+		if _, err := policy.SanitizeOutbound(node.Outbound); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DefaultFakeIPFilter returns common Windows/IM/NTP/game domains that work best

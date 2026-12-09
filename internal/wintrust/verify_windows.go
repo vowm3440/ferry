@@ -2,36 +2,50 @@
 
 package wintrust
 
-import "errors"
+import (
+	"errors"
 
-func verifyNative(path string, pins []spkiPin) (_ *VerifiedFile, resultErr error) {
+	"golang.org/x/sys/windows"
+)
+
+// Open locks every path component before exposing the regular file for use.
+func Open(path string) (*VerifiedFile, error) {
 	file, err := openLockedFile(path)
 	if err != nil {
 		return nil, err
 	}
-	keepOpen := false
-	defer func() {
-		if !keepOpen {
-			resultErr = joinCleanup(resultErr, file.close())
-		}
-	}()
-	der, err := verifiedSignerCertificate(file.finalPath, file.handle)
-	if err != nil {
-		return nil, err
-	}
-	pin, err := validateSignerDER(der, pins)
-	if err != nil {
-		return nil, err
-	}
-	verified := &VerifiedFile{finalPath: file.finalPath, identity: file.identity,
-		signerSPKI: pin, release: &fileRelease{close: file.close}}
-	keepOpen = true
-	return verified, nil
+	return &VerifiedFile{finalPath: file.finalPath, identity: file.identity,
+		reader: file.reader, size: file.size, verify: file.verifySigner,
+		release: &fileRelease{close: file.close}}, nil
 }
 
-func joinCleanup(original, cleanup error) error {
-	if cleanup == nil {
-		return original
+func (file *lockedFile) verifySigner(pins []spkiPin) (string, error) {
+	conn, err := file.reader.SyscallConn()
+	if err != nil {
+		return "", ErrFileAccess
 	}
-	return errors.Join(original, cleanup)
+	var pin string
+	var trustErr error
+	err = conn.Control(func(fd uintptr) {
+		var der []byte
+		der, trustErr = verifiedSignerCertificate(file.finalPath, windows.Handle(fd))
+		if trustErr == nil {
+			pin, trustErr = validateSignerDER(der, pins)
+		}
+	})
+	return pin, errors.Join(err, trustErr)
 }
+
+func verifyNative(path string, pins []spkiPin) (*VerifiedFile, error) {
+	file, err := Open(path)
+	if err != nil {
+		return nil, err
+	}
+	file.signerSPKI, err = file.verify(pins)
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return file, nil
+}
+
+func joinCleanup(original, cleanup error) error { return errors.Join(original, cleanup) }

@@ -15,6 +15,9 @@ func (s *Session) Connections() *Connections { return &Connections{s} }
 func (c *Connections) Pause(_ context.Context, on bool) error {
 	c.session.inspection.mu.Lock()
 	defer c.session.inspection.mu.Unlock()
+	if c.session.inspection.view.demand.Revision != 0 {
+		return nil
+	}
 	c.session.inspection.connectionsPaused = on
 	return nil
 }
@@ -51,30 +54,53 @@ func (c *Connections) CloseAll(ctx context.Context) error {
 }
 
 type connectionDelta struct {
-	Items   []telemetry.Connection `json:"items"`
+	Items   []telemetry.Connection `json:"items,omitempty"`
+	Delta   bool                   `json:"delta,omitempty"`
 	Added   []telemetry.Connection `json:"added"`
 	Updated []telemetry.Connection `json:"updated"`
 	Removed []string               `json:"removed"`
 }
 
 func (s *Session) pollConnections(ctx context.Context) {
+	if s.pollConnectionStream(ctx) {
+		return
+	}
 	s.inspection.mu.Lock()
 	paused := s.inspection.connectionsPaused
+	demandGated := s.inspection.demandGated
+	gatedOff := demandGated && !s.inspection.connsActive
+	if gatedOff {
+		s.inspection.previous = nil
+	}
 	s.inspection.mu.Unlock()
-	if paused {
+	if paused || gatedOff {
 		return
 	}
 	items, err := s.Connections().Snapshot(ctx)
 	if err != nil {
 		return
 	}
-	s.inspection.mu.Lock()
-	if len(items) == 0 && len(s.inspection.previous) == 0 {
-		s.inspection.mu.Unlock()
+	delta, changed := s.diffConnections(items, demandGated)
+	if !changed {
 		return
 	}
-	delta := connectionDelta{Items: items, Added: []telemetry.Connection{}, Updated: []telemetry.Connection{}, Removed: []string{}}
-	next := map[string]telemetry.Connection{}
+	s.emit("connections:snapshot", delta)
+}
+
+func (s *Session) diffConnections(items []telemetry.Connection, deltaOnly bool) (connectionDelta, bool) {
+	s.inspection.mu.Lock()
+	defer s.inspection.mu.Unlock()
+	if s.inspection.view.demand.Revision != 0 {
+		return connectionDelta{}, false
+	}
+	if len(items) == 0 && len(s.inspection.previous) == 0 {
+		return connectionDelta{}, false
+	}
+	delta := connectionDelta{Delta: deltaOnly, Added: []telemetry.Connection{}, Updated: []telemetry.Connection{}, Removed: []string{}}
+	if !deltaOnly {
+		delta.Items = items
+	}
+	next := make(map[string]telemetry.Connection, len(items))
 	for _, item := range items {
 		next[item.ID] = item
 		old, ok := s.inspection.previous[item.ID]
@@ -90,9 +116,11 @@ func (s *Session) pollConnections(ctx context.Context) {
 		}
 	}
 	s.inspection.previous = next
-	s.inspection.mu.Unlock()
+	if len(delta.Added) == 0 && len(delta.Updated) == 0 && len(delta.Removed) == 0 {
+		return connectionDelta{}, false
+	}
 	sort.Strings(delta.Removed)
-	s.emit("connections:snapshot", delta)
+	return delta, true
 }
 
 func connectionEqual(a, b telemetry.Connection) bool {
@@ -116,13 +144,22 @@ func connectionEqual(a, b telemetry.Connection) bool {
 
 func (s *Session) PollTelemetry(ctx context.Context) {
 	s.pollConnections(ctx)
-	_ = s.pollLogs(ctx, true) // Remote errors are reflected by core:state; never invent log entries.
+	s.inspection.mu.Lock()
+	logsGatedOff := s.inspection.demandGated && !s.inspection.logsActive
+	s.inspection.mu.Unlock()
+	if !logsGatedOff {
+		_ = s.pollLogs(ctx, true) // Remote errors are reflected by core:state; never invent log entries.
+	}
 }
 
 // ResetTelemetryOnStop flushes remaining logs once after the core leaves
 // running state and clears the previous connection snapshot cache.
 func (s *Session) ResetTelemetryOnStop(ctx context.Context) {
-	_ = s.pollLogs(ctx, true)
+	s.InvalidateConnectionStream()
+	s.inspection.mu.Lock()
+	pushLogs := !s.inspection.demandGated || s.inspection.logsActive
+	s.inspection.mu.Unlock()
+	_, _ = s.collectLogs(ctx, pushLogs, true, 0)
 	s.inspection.mu.Lock()
 	s.inspection.previous = nil
 	s.inspection.mu.Unlock()

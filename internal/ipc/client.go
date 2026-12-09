@@ -12,9 +12,10 @@ import (
 )
 
 type Client struct {
-	http      *http.Client
-	transport *http.Transport
-	token     string
+	servicePID uint32
+	http       *http.Client
+	transport  *http.Transport
+	token      string
 }
 
 func NewClient(credentials Credentials) *Client {

@@ -10,7 +10,6 @@
   import { connection } from '../lib/stores/connection.svelte';
   import { core } from '../lib/stores/core.svelte';
   import { settings } from '../lib/stores/settings.svelte';
-  import { theme } from '../lib/stores/theme.svelte';
   import { toasts } from '../lib/stores/toasts.svelte';
   import { persistenceNote } from '../lib/system-view';
   import AboutRows from './settings/AboutRows.svelte';
@@ -83,8 +82,8 @@
 
   // 后端取值变化时（首次读取、保存后重新读取、导入配置后）重建草稿。
   $effect(() => {
-    const value = settings.value;
-    untrack(() => resetDraft(value));
+    void settings.revision;
+    untrack(() => resetDraft(settings.value));
   });
 
   // 滚动时高亮当前分区。
@@ -156,9 +155,11 @@
       return true;
     }
     saveError = '';
-    const candidate: SettingsValue = { ...base, mixedPort: resolvedPort, theme: theme.choice, language: i18n.locale };
+    const candidate: SettingsValue = { ...base, mixedPort: resolvedPort };
     const payload = caps.has(CAP_AUTOMATION) ? candidate : withAutomationOff(candidate);
+    const backend = connection.backend;
     const result = await settings.save(payload);
+    if (backend !== connection.backend) return false;
     if (!result.ok) {
       saveError = result.message;
       toasts.error(result.message);

@@ -1,27 +1,17 @@
-﻿param(
+param(
     [string]$ExpectedVersion = '',
-    [switch]$CheckTunIdle
+    [string]$BinDir = 'bin',
+    [switch]$CheckTunIdle,
+    [switch]$ArtifactOnly
 )
 $ErrorActionPreference = 'Stop'
-$projectRoot = Split-Path -Parent $PSScriptRoot
-Push-Location -LiteralPath $projectRoot
-try {
-    $guiPath = Join-Path $projectRoot 'bin\Ferry.exe'
-    $corePath = Join-Path $projectRoot 'bin\ferry-core.exe'
-
-    Write-Host '== [1/5] Binary & Version Check =='
-    foreach ($p in @($guiPath, $corePath)) {
-        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing binary: $p" }
-    }
-    $guiSizeMB = [math]::Round((Get-Item -LiteralPath $guiPath).Length / 1MB, 2)
-    $coreSizeMB = [math]::Round((Get-Item -LiteralPath $corePath).Length / 1MB, 2)
-    $coreVerOut = (& $corePath --version).Trim()
-    if ($LASTEXITCODE -ne 0 -or -not $coreVerOut) { throw 'ferry-core.exe --version failed.' }
-    if ($ExpectedVersion -and ($coreVerOut -notmatch [regex]::Escape($ExpectedVersion))) {
-        throw "Version mismatch: expected $ExpectedVersion, got '$coreVerOut'"
-    }
-    Write-Host ("[PASS] Ferry.exe ({0} MB), ferry-core.exe ({1} MB) -> {2}" -f $guiSizeMB, $coreSizeMB, $coreVerOut)
-
+if ($CheckTunIdle -and $ArtifactOnly) { throw 'Choose either TUN idle observation or artifact verification.' }
+if ($CheckTunIdle) {
+    . (Join-Path $PSScriptRoot 'tun-idle.ps1')
+    Invoke-TunIdleGate
+    return
+}
+function Show-InstalledMachineState([string]$guiPath) {
     Write-Host '== [2/5] System Proxy & Journal Check =='
     $inetKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
     $inet = Get-ItemProperty -LiteralPath $inetKey -ErrorAction SilentlyContinue
@@ -58,6 +48,31 @@ try {
             Write-Host '[PASS] Installed FerryCore service matches current binaries and recovery policy.'
         }
     }
+}
+
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$resolvedBin = if ([IO.Path]::IsPathRooted($BinDir)) { $BinDir } else { Join-Path $projectRoot $BinDir }
+$previousCore = $env:FERRY_TEST_CORE
+$previousCGO = $env:CGO_ENABLED
+Push-Location -LiteralPath $projectRoot
+try {
+    $guiPath = Join-Path $resolvedBin 'Ferry.exe'
+    $corePath = Join-Path $resolvedBin 'ferry-core.exe'
+
+    Write-Host '== [1/5] Binary & Version Check =='
+    foreach ($p in @($guiPath, $corePath)) {
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing binary: $p" }
+    }
+    $guiSizeMB = [math]::Round((Get-Item -LiteralPath $guiPath).Length / 1MB, 2)
+    $coreSizeMB = [math]::Round((Get-Item -LiteralPath $corePath).Length / 1MB, 2)
+    $coreVerOut = (& $corePath --version).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $coreVerOut) { throw 'ferry-core.exe --version failed.' }
+    if ($ExpectedVersion -and $coreVerOut -notmatch ('^Ferry core ' + [regex]::Escape($ExpectedVersion) + ' / ')) {
+        throw "Version mismatch: expected $ExpectedVersion, got '$coreVerOut'"
+    }
+    Write-Host ("[PASS] Ferry.exe ({0} MB), ferry-core.exe ({1} MB) -> {2}" -f $guiSizeMB, $coreSizeMB, $coreVerOut)
+
+    if (!$ArtifactOnly) { Show-InstalledMachineState $guiPath }
 
     Write-Host '== [4/5] Live Core Subprocess IPC, Crash Recovery & Port Release Check =='
     $env:CGO_ENABLED = '0'
@@ -69,31 +84,13 @@ try {
     Write-Host '== [5/5] TUN Zero-Spurious-Restart Gate & S0ix/S3 Hardware Checklist =='
     & go test -v -count=1 ./internal/app -run 'TestTunZeroSpuriousRestartOnRouteChatter|TestRoundTripProperty'
     if ($LASTEXITCODE -ne 0) { throw 'TUN zero-spurious-restart / round-trip property gate failed.' }
-    if ($CheckTunIdle) {
-        $svcNow = Get-CimInstance Win32_Service -Filter "Name='FerryCore'" -ErrorAction SilentlyContinue
-        if (-not $svcNow -or $svcNow.State -ne 'Running' -or $svcNow.ProcessId -eq 0) {
-            throw 'FerryCore service is not running; start Ferry with TUN enabled before using -CheckTunIdle.'
-        }
-        $pidBefore = $svcNow.ProcessId
-        $tunBefore = Get-NetAdapter -Name 'FerryTun' -ErrorAction SilentlyContinue
-        Write-Host ("[INFO] Observing FerryCore (PID={0}, FerryTun={1}) for 10 seconds to assert zero restarts..." -f $pidBefore, [bool]$tunBefore)
-        Start-Sleep -Seconds 10
-        $svcAfter = Get-CimInstance Win32_Service -Filter "Name='FerryCore'" -ErrorAction SilentlyContinue
-        $tunAfter = Get-NetAdapter -Name 'FerryTun' -ErrorAction SilentlyContinue
-        if (-not $svcAfter -or $svcAfter.ProcessId -ne $pidBefore) {
-            throw ("FerryCore restarted during 10s idle window (PID {0} -> {1})." -f $pidBefore, $svcAfter.ProcessId)
-        }
-        if ($tunBefore -and (-not $tunAfter -or $tunAfter.InterfaceIndex -ne $tunBefore.InterfaceIndex)) {
-            throw 'FerryTun adapter was recreated during 10s idle window (spurious restart detected).'
-        }
-        Write-Host '[PASS] 10s TUN idle gate passed: RestartCount == 0, FerryCore PID & FerryTun InterfaceIndex unchanged.'
-    } else {
-        Write-Host '[PASS] Automated TUN zero-spurious-restart & round-trip property tests passed.'
-        Write-Host '[INFO] For live hardware S0ix/S3 & 10s TUN idle verification, start Ferry with TUN enabled and run:'
-        Write-Host '       powershell -ExecutionPolicy Bypass -File scripts/verify-machine.ps1 -CheckTunIdle'
-        Write-Host '       Then test laptop lid-close (S0ix Connected Standby / S3 Sleep) -> wake and check Ferry logs for single [TUN 自愈] recovery.'
-    }
+    Write-Host '[PASS] Automated TUN zero-spurious-restart & round-trip property tests passed.'
+    if ($ArtifactOnly) { return }
+    Write-Host '[INFO] For live hardware S0ix/S3 & 10s TUN idle verification, start Ferry with TUN enabled and run:'
+    Write-Host '       powershell -ExecutionPolicy Bypass -File scripts/verify-machine.ps1 -CheckTunIdle'
+    Write-Host '       Then test laptop lid-close (S0ix Connected Standby / S3 Sleep) -> wake and check Ferry logs for single [TUN 自愈] recovery.'
 } finally {
-    Remove-Item Env:\FERRY_TEST_CORE -ErrorAction SilentlyContinue
+    [Environment]::SetEnvironmentVariable('FERRY_TEST_CORE',$previousCore)
+    [Environment]::SetEnvironmentVariable('CGO_ENABLED',$previousCGO)
     Pop-Location
 }

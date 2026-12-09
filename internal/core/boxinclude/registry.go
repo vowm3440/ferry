@@ -56,7 +56,7 @@ func OutboundRegistry() *outbound.Registry {
 	direct.RegisterOutbound(registry)
 	block.RegisterOutbound(registry)
 	group.RegisterSelector(registry)
-	group.RegisterURLTest(registry)
+	registerPublicURLTest(registry)
 	socks.RegisterOutbound(registry)
 	http.RegisterOutbound(registry)
 	shadowsocks.RegisterOutbound(registry)

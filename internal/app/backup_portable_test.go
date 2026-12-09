@@ -63,6 +63,9 @@ func TestPortableBackupFullStateAndRollback(t *testing.T) {
 	targetDir := t.TempDir()
 	restored, _ := NewPersistentSession(&remoteFixture{}, store.New(filepath.Join(targetDir, "state.dat")))
 	restored.SetDataDirs(targetDir, filepath.Join(targetDir, "logs"), nil)
+	if err := (&Settings{restored}).SetTheme(ctx, "dark"); err != nil {
+		t.Fatal(err)
+	}
 	if err := restored.System().RestorePortableBackup(ctx, backupPath, "WrongPass#2026"); err == nil || !strings.Contains(err.Error(), "口令错误") {
 		t.Fatalf("错口令应返回明确错误，实际: %v", err)
 	}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 const sceneDefaultDebounce = 3 * time.Second
 
 type SceneStatus struct {
+	sequence        uint64
 	AutoEnabled     bool                      `json:"autoEnabled"`
 	Paused          bool                      `json:"paused"`
 	ManualOverride  bool                      `json:"manualOverride"`
@@ -25,13 +27,20 @@ type SceneStatus struct {
 }
 
 type sceneRuntime struct {
-	paused             bool
-	manualOverrideHash string
-	lastEvaluatedHash  string
-	activeSceneID      string
-	activeSceneName    string
-	lastFingerprint    netmon.NetworkFingerprint
-	fingerprintFn      func() netmon.NetworkFingerprint
+	paused              bool
+	manualOverrideHash  string
+	lastAppliedHash     string
+	lastAppliedRevision uint64
+	retry               bool
+	request             uint64
+	sample              uint64
+	statusSequence      uint64
+	emitting            bool
+	pending             *SceneStatus
+	activeSceneID       string
+	activeSceneName     string
+	lastFingerprint     netmon.NetworkFingerprint
+	fingerprintFn       func() netmon.NetworkFingerprint
 }
 
 type Scenes struct{ session *Session }
@@ -50,29 +59,55 @@ func (s *Session) ensureSceneRuntimeLocked() *sceneRuntime {
 
 func (s *Session) markSceneManualOverrideLocked() (SceneStatus, bool) {
 	rt := s.ensureSceneRuntimeLocked()
+	rt.request++
+	rt.retry = true
 	if rt.lastFingerprint.Hash != "" {
 		rt.manualOverrideHash = rt.lastFingerprint.Hash
-		return s.buildSceneStatusLocked(), true
+		return s.changedSceneStatusLocked(), true
 	}
 	return SceneStatus{}, false
 }
 
 func (s *Session) emitSceneStatus(status SceneStatus, ok bool) {
-	if ok {
-		s.emit("scene:status", status)
+	if !ok {
+		return
 	}
+	s.mu.Lock()
+	rt := s.ensureSceneRuntimeLocked()
+	if status.sequence != rt.statusSequence {
+		s.mu.Unlock()
+		return
+	}
+	if rt.emitting {
+		rt.pending = &status
+		s.mu.Unlock()
+		return
+	}
+	rt.emitting = true
+	for {
+		s.mu.Unlock()
+		s.emit("scene:status", status)
+		s.mu.Lock()
+		if rt.pending == nil {
+			rt.emitting = false
+			s.mu.Unlock()
+			return
+		}
+		status, rt.pending = *rt.pending, nil
+	}
+}
+
+func (s *Session) changedSceneStatusLocked() SceneStatus {
+	s.ensureSceneRuntimeLocked().statusSequence++
+	return s.buildSceneStatusLocked()
 }
 
 func (s *Session) buildSceneStatusLocked() SceneStatus {
 	rt := s.ensureSceneRuntimeLocked()
 	fp := rt.lastFingerprint
-	if fp.Subnets == nil {
-		fp.Subnets = []string{}
-	}
-	if fp.Gateways == nil {
-		fp.Gateways = []string{}
-	}
+	fp.Subnets, fp.Gateways = nonNilStrings(fp.Subnets), nonNilStrings(fp.Gateways)
 	return SceneStatus{
+		sequence:        rt.statusSequence,
 		AutoEnabled:     s.settings.AutoSceneEnabled,
 		Paused:          rt.paused,
 		ManualOverride:  rt.manualOverrideHash != "" && rt.manualOverrideHash == fp.Hash,
@@ -90,11 +125,16 @@ func (sc *Scenes) Status(context.Context) (SceneStatus, error) {
 
 func (sc *Scenes) CurrentNetwork(context.Context) (netmon.NetworkFingerprint, error) {
 	sc.session.mu.Lock()
-	fn := sc.session.ensureSceneRuntimeLocked().fingerprintFn
+	rt := sc.session.ensureSceneRuntimeLocked()
+	rt.sample++
+	fn, request, sample := rt.fingerprintFn, rt.request, rt.sample
 	sc.session.mu.Unlock()
 	fp := fn()
 	sc.session.mu.Lock()
-	sc.session.ensureSceneRuntimeLocked().lastFingerprint = fp
+	if rt.request == request && rt.sample == sample && rt.lastFingerprint.Hash != fp.Hash {
+		rt.request++
+		rt.observe(fp)
+	}
 	sc.session.mu.Unlock()
 	return fp, nil
 }
@@ -102,27 +142,25 @@ func (sc *Scenes) CurrentNetwork(context.Context) (netmon.NetworkFingerprint, er
 func (sc *Scenes) SetPaused(ctx context.Context, paused bool) (SceneStatus, error) {
 	sc.session.mu.Lock()
 	rt := sc.session.ensureSceneRuntimeLocked()
+	rt.request++
 	rt.paused = paused
-	if !paused {
-		rt.manualOverrideHash = ""
-	}
-	status := sc.session.buildSceneStatusLocked()
+	status := sc.session.changedSceneStatusLocked()
+	request, fn := rt.request, rt.fingerprintFn
 	sc.session.mu.Unlock()
-	sc.session.emit("scene:status", status)
 	if !paused {
-		fp := rt.fingerprintFn()
-		return sc.session.EvaluateScene(ctx, fp, true)
+		observed, _, err := sc.session.evaluateObservedScene(ctx, fn(), true, request)
+		if err == nil && observed.sequence == status.sequence {
+			sc.session.emitSceneStatus(observed, true)
+		}
+		return observed, err
 	}
+	sc.session.emitSceneStatus(status, true)
 	return status, nil
 }
 
 func (sc *Scenes) EvaluateNow(ctx context.Context) (SceneStatus, error) {
-	sc.session.mu.Lock()
-	rt := sc.session.ensureSceneRuntimeLocked()
-	rt.manualOverrideHash = ""
-	fn := rt.fingerprintFn
-	sc.session.mu.Unlock()
-	return sc.session.EvaluateScene(ctx, fn(), true)
+	status, _, err := sc.session.evaluateCurrentScene(ctx, true)
+	return status, err
 }
 
 // EvaluateScene matches network scenes against fp and applies actions if allowed.
@@ -134,110 +172,99 @@ func (s *Session) EvaluateScene(ctx context.Context, fp netmon.NetworkFingerprin
 func (s *Session) evaluateSceneWithOutcome(ctx context.Context, fp netmon.NetworkFingerprint, force bool) (SceneStatus, bool, error) {
 	s.mu.Lock()
 	rt := s.ensureSceneRuntimeLocked()
+	rt.request++
+	request := rt.request
+	s.mu.Unlock()
+	return s.evaluateObservedScene(ctx, fp, force, request)
+}
+
+func (s *Session) evaluateCurrentScene(ctx context.Context, force bool) (SceneStatus, bool, error) {
+	s.mu.Lock()
+	rt := s.ensureSceneRuntimeLocked()
+	rt.request++
+	request, fn := rt.request, rt.fingerprintFn
+	s.mu.Unlock()
+	return s.evaluateObservedScene(ctx, fn(), force, request)
+}
+
+func (rt *sceneRuntime) observe(fp netmon.NetworkFingerprint) {
+	fp.Subnets, fp.Gateways = nonNilStrings(fp.Subnets), nonNilStrings(fp.Gateways)
 	rt.lastFingerprint = fp
 	if fp.Hash != rt.manualOverrideHash {
 		rt.manualOverrideHash = ""
 	}
-	if !s.settings.AutoSceneEnabled || rt.paused || (!force && rt.manualOverrideHash == fp.Hash) {
-		status := s.buildSceneStatusLocked()
-		s.mu.Unlock()
-		s.emit("scene:status", status)
-		return status, false, nil
-	}
-	if !force && fp.Hash == rt.lastEvaluatedHash {
-		status := s.buildSceneStatusLocked()
-		s.mu.Unlock()
-		return status, false, nil
-	}
-	rt.lastEvaluatedHash = fp.Hash
-	matched := MatchNetworkScene(s.settings.Scenes, fp)
-	if matched == nil {
-		rt.activeSceneID, rt.activeSceneName = "", ""
-		status := s.buildSceneStatusLocked()
-		s.mu.Unlock()
-		s.emit("scene:status", status)
-		return status, false, nil
-	}
-	sceneCopy := *matched
-	rt.activeSceneID, rt.activeSceneName = sceneCopy.ID, sceneCopy.Name
-	status := s.buildSceneStatusLocked()
-	s.mu.Unlock()
-	reconfigured, applyErr := s.applySceneActions(ctx, sceneCopy)
-	s.AppendAppLog("info", fmt.Sprintf("[网络场景] 命中场景「%s」(SSID=%s)", sceneCopy.Name, fp.SSID))
-	s.emit("scene:status", status)
-	return status, reconfigured, applyErr
 }
 
-func (s *Session) applySceneActions(ctx context.Context, sc NetworkScene) (bool, error) {
+func (s *Session) evaluateObservedScene(ctx context.Context, fp netmon.NetworkFingerprint, force bool, request uint64) (SceneStatus, bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := s.snapshot()
-	needReconfigure := applySceneConfigToggles(&next, sc)
-	targetCoreMode, tunChanged := applySceneProxyMode(&next, sc, s.canEnableTunForScene)
-	if tunChanged {
-		needReconfigure = true
+	rt := s.ensureSceneRuntimeLocked()
+	if rt.request != request {
+		status := s.buildSceneStatusLocked()
+		s.mu.Unlock()
+		return status, false, nil
 	}
-	if targetCoreMode != "" && targetCoreMode != next.Config.Mode {
-		next.Config.Mode = targetCoreMode
+	rt.observe(fp)
+	status, reloaded, publish, err := s.evaluateMatchedSceneLocked(ctx, fp, force)
+	s.mu.Unlock()
+	s.emitSceneStatus(status, publish)
+	if publish && err == nil && status.ActiveSceneID != "" {
+		s.AppendAppLog("info", fmt.Sprintf("[网络场景] 已应用场景「%s」", status.ActiveSceneName))
 	}
-	selectedGroup, selectedChanged := applyScenePrimaryOutbound(&next, sc.PrimaryOutbound)
-	running := s.state(ctx).Status == "running"
-	if needReconfigure {
-		if err := s.reconfigure(ctx, next); err != nil {
-			return false, err
-		}
-	} else {
-		if targetCoreMode != "" && running {
-			_ = s.remote.SetMode(ctx, targetCoreMode)
-		}
-		if targetCoreMode != "" || selectedChanged {
-			_ = s.commit(next)
-		}
-		if selectedGroup != "" && running {
-			_ = s.remote.SelectNode(ctx, selectedGroup, sc.PrimaryOutbound)
-		}
-	}
-	s.applySceneProxySwitchLocked(ctx, sc)
-	return needReconfigure, nil
+	return status, reloaded, err
 }
 
-func applySceneProxyMode(next *savedSession, sc NetworkScene, canEnableTun func() bool) (string, bool) {
-	switch sc.ProxyMode {
-	case "direct":
-		return "direct", false
-	case "system":
-		if next.Config.Inbound.Tun.Enabled {
-			next.Config.Inbound.Tun.Enabled = false
-			return "rule", true
-		}
-		return "rule", false
-	case "tun":
-		if !next.Config.Inbound.Tun.Enabled && canEnableTun() {
-			next.Config.Inbound.Tun.Enabled = true
-			return "rule", true
-		}
-		return "rule", false
-	default:
-		return "", false
+func (s *Session) evaluateMatchedSceneLocked(ctx context.Context, fp netmon.NetworkFingerprint, force bool) (SceneStatus, bool, bool, error) {
+	rt := s.sceneRT
+	if force && !rt.paused {
+		rt.manualOverrideHash = ""
 	}
+	if !s.settings.AutoSceneEnabled || rt.paused || (!force && rt.manualOverrideHash != "" && rt.manualOverrideHash == fp.Hash) {
+		return s.buildSceneStatusLocked(), false, false, nil
+	}
+	scene := MatchNetworkScene(s.settings.Scenes, fp)
+	if scene == nil {
+		rt.activeSceneID, rt.activeSceneName, rt.lastAppliedHash = "", "", ""
+		return s.changedSceneStatusLocked(), false, true, nil
+	}
+	if !force && !rt.retry && fp.Hash != "" && rt.lastAppliedHash == fp.Hash && rt.activeSceneID == scene.ID && rt.lastAppliedRevision == s.revision {
+		return s.buildSceneStatusLocked(), false, false, nil
+	}
+	if scene.ProxyMode == "tun" {
+		request := rt.request
+		if err := s.checkSceneTunLocked(ctx); err != nil {
+			if request == rt.request {
+				rt.retry = true
+			}
+			return s.buildSceneStatusLocked(), false, false, err
+		}
+	}
+	reloaded, err := s.applySceneLocked(ctx, *scene)
+	if err != nil {
+		rt.retry = true
+		return s.buildSceneStatusLocked(), false, false, err
+	}
+	rt.activeSceneID, rt.activeSceneName = scene.ID, scene.Name
+	rt.retry = false
+	rt.manualOverrideHash, rt.lastAppliedHash, rt.lastAppliedRevision = "", fp.Hash, s.revision
+	return s.changedSceneStatusLocked(), reloaded, true, nil
 }
 
-func applyScenePrimaryOutbound(next *savedSession, target string) (string, bool) {
-	if target == "" {
-		return "", false
+func (s *Session) checkSceneTunLocked(ctx context.Context) error {
+	ctrl := s.serviceCtrl
+	if ctrl == nil {
+		return errors.New("场景需要可用的 TUN 系统服务")
 	}
-	groupID, ok := findSelectGroupInSpec(next.Config, target)
-	if !ok {
-		return "", false
+	request, revision := s.sceneRT.request, s.revision
+	s.mu.Unlock()
+	state, err := ctrl.Status()
+	s.mu.Lock()
+	if request != s.sceneRT.request || revision != s.revision || ctx.Err() != nil {
+		return errors.New("网络环境或设置已变更，已取消旧场景")
 	}
-	if next.Selected == nil {
-		next.Selected = map[string]string{}
+	if err != nil || !state.Installed || !state.Running || state.NeedsRepair {
+		return errors.New("场景需要可用的 TUN 系统服务")
 	}
-	if next.Selected[groupID] == target {
-		return groupID, false
-	}
-	next.Selected[groupID] = target
-	return groupID, true
+	return nil
 }
 
 var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
@@ -336,26 +363,6 @@ func ruleReferencesRuleSet(r spec.Rule, id string) bool {
 	return false
 }
 
-func (s *Session) canEnableTunForScene() bool {
-	if s.serviceCtrl == nil {
-		return false
-	}
-	st, err := s.serviceCtrl.Status()
-	return err == nil && st.Installed && st.Running && !st.NeedsRepair
-}
-
-func (s *Session) applySceneProxySwitchLocked(ctx context.Context, sc NetworkScene) {
-	running := s.state(ctx).Status == "running"
-	if s.proxy == nil {
-		return
-	}
-	if sc.ProxyMode == "system" && running {
-		_ = s.proxy.Enable(int(s.config.Inbound.MixedPort))
-	} else if sc.ProxyMode == "direct" || sc.ProxyMode == "tun" {
-		_ = s.proxy.Disable()
-	}
-}
-
 func findSelectGroupInSpec(cfg spec.RunSpec, target string) (string, bool) {
 	if len(cfg.Groups) == 0 {
 		for _, n := range cfg.Nodes {
@@ -376,10 +383,7 @@ func findSelectGroupInSpec(cfg spec.RunSpec, target string) (string, bool) {
 // RunNetworkAutomation listens for Windows power-resume and network change events,
 // feeding debounced triggers to both TUN self-healing (2.5s) and auto-scenes (3s).
 func (s *Session) RunNetworkAutomation(ctx context.Context) {
-	s.mu.Lock()
-	fpFn := s.ensureSceneRuntimeLocked().fingerprintFn
-	s.mu.Unlock()
-	_, _ = s.EvaluateScene(ctx, fpFn(), false)
+	_, _, _ = s.evaluateCurrentScene(ctx, false)
 	events := netmon.Monitor(ctx)
 	s.consumeNetworkEvents(ctx, events, tunHealDefaultDebounce, sceneDefaultDebounce)
 }
@@ -423,14 +427,13 @@ func (s *Session) consumeNetworkEvents(ctx context.Context, events <-chan netmon
 func (s *Session) handleNetworkEventBatch(ctx context.Context, reason, prevHash string) string {
 	s.mu.Lock()
 	rt := s.ensureSceneRuntimeLocked()
-	fpFn := rt.fingerprintFn
 	if prevHash == "" {
 		prevHash = rt.lastFingerprint.Hash
 	}
 	s.mu.Unlock()
-	fp := fpFn()
 	evalCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	_, reconfigured, _ := s.evaluateSceneWithOutcome(evalCtx, fp, false)
+	status, reconfigured, _ := s.evaluateCurrentScene(evalCtx, false)
+	fp := status.Network
 	cancel()
 	fpChanged := prevHash != "" && fp.Hash != "" && fp.Hash != prevHash
 	needsHeal := reason == netmon.ReasonPowerResume || fpChanged || !s.isTunAdapterHealthy() || !s.isCoreResponsive(ctx)

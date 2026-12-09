@@ -25,6 +25,8 @@ const (
 	portableArgonKeyLen  uint32 = 32
 	portableSaltLen             = 16
 	portableNonceLen            = 12
+	portableTagLen              = 16
+	MaxPortableBytes            = 4*((MaxBytes+portableTagLen+2)/3) + (64 << 10)
 )
 
 var (
@@ -53,13 +55,10 @@ type PortableEnvelope struct {
 
 // DetectBackupFormat classifies raw backup bytes as "dpapi", "portable", or "".
 func DetectBackupFormat(data []byte) string {
-	if bytes.HasPrefix(data, header) {
+	if bytes.HasPrefix(data, []byte(DPAPIHeader)) && len(data) > len(DPAPIHeader) && len(data) <= MaxDPAPIBytes {
 		return "dpapi"
 	}
-	var probe struct {
-		Format string `json:"format"`
-	}
-	if json.Unmarshal(data, &probe) == nil && probe.Format == PortableFormat {
+	if _, _, _, _, err := decodePortableEnvelope(data); err == nil {
 		return "portable"
 	}
 	return ""
@@ -121,7 +120,7 @@ func sealWithArgon(plain []byte, passphrase string, salt, nonce []byte, env Port
 
 // OpenPortable verifies KDF metadata (via AAD) and decrypts a portable backup.
 func OpenPortable(data []byte, passphrase string) ([]byte, error) {
-	if len(data) == 0 || len(data) > MaxBytes+(2<<20) {
+	if len(data) == 0 || len(data) > MaxPortableBytes {
 		return nil, ErrInvalidBackupFormat
 	}
 	if passphrase == "" || utf8.RuneCountInString(passphrase) > MaxPassphraseRunes {
@@ -155,21 +154,34 @@ func OpenPortable(data []byte, passphrase string) ([]byte, error) {
 
 func decodePortableEnvelope(data []byte) (PortableEnvelope, []byte, []byte, []byte, error) {
 	var env PortableEnvelope
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&env) != nil || env.Format != PortableFormat || env.Version != 1 || env.Cipher != "aes-256-gcm" {
+	if len(data) == 0 || len(data) > MaxPortableBytes || !decodePortableFields(data, &env) {
+		return env, nil, nil, nil, ErrInvalidBackupFormat
+	}
+	if env.Format != PortableFormat || env.Version != 1 || env.Cipher != "aes-256-gcm" {
 		return env, nil, nil, nil, ErrInvalidBackupFormat
 	}
 	if env.KDF.Name != "argon2id" || env.KDF.Time < 1 || env.KDF.Time > 10 || env.KDF.Memory < 8*1024 || env.KDF.Memory > 256*1024 || env.KDF.Threads < 1 || env.KDF.Threads > 16 || env.KDF.KeyLen != 32 {
 		return env, nil, nil, nil, ErrInvalidBackupFormat
 	}
-	salt, errSalt := base64.StdEncoding.DecodeString(env.KDF.Salt)
-	nonce, errNonce := base64.StdEncoding.DecodeString(env.Nonce)
-	ciphertext, errCT := base64.StdEncoding.DecodeString(env.Ciphertext)
-	if errSalt != nil || len(salt) != portableSaltLen || errNonce != nil || len(nonce) != portableNonceLen || errCT != nil || len(ciphertext) < 16 {
+	salt := decodeBase64Field(env.KDF.Salt, portableSaltLen, portableSaltLen)
+	nonce := decodeBase64Field(env.Nonce, portableNonceLen, portableNonceLen)
+	ciphertext := decodeBase64Field(env.Ciphertext, portableTagLen+1, MaxBytes+portableTagLen)
+	if salt == nil || nonce == nil || ciphertext == nil {
 		return env, nil, nil, nil, ErrInvalidBackupFormat
 	}
 	return env, salt, nonce, ciphertext, nil
+}
+
+func decodeBase64Field(field string, minBytes, maxBytes int) []byte {
+	encoding := base64.StdEncoding.Strict()
+	if len(field) < encoding.EncodedLen(minBytes) || len(field) > encoding.EncodedLen(maxBytes) {
+		return nil
+	}
+	decoded, err := encoding.DecodeString(field)
+	if err != nil || len(decoded) < minBytes || len(decoded) > maxBytes || encoding.EncodedLen(len(decoded)) != len(field) {
+		return nil
+	}
+	return decoded
 }
 
 func portableAAD(env PortableEnvelope) []byte {

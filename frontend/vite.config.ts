@@ -32,8 +32,24 @@ function contentSecurityPolicy(): Plugin {
   };
 }
 
+// Vite 8.3.6 remembers rejected CSS preloads in both its URL cache and document.head.
+// Evict failed entries in the generated helper so retry also works for shared stylesheets.
+// flows-state.mjs exercises this against the production output when upgrading Vite.
+function retryFailedStylesheets(): Plugin {
+  return {
+    name: 'ferry-retry-failed-stylesheets',
+    apply: 'build',
+    transform(code, id) {
+      if (id !== '\0vite/preload-helper.js') return;
+      return code
+        .replace(/seen\[href\] = void 0;(\s*throw err;)/, 'delete seen[href];$1')
+        .replace('if (e.type === "error") rej(', 'if (e.type === "error") link.remove();\nif (e.type === "error") rej(');
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [svelte(), contentSecurityPolicy()],
+  plugins: [svelte(), contentSecurityPolicy(), retryFailedStylesheets()],
   // Wails 的 AssetFileServerFS 从根路径提供静态资源，保持默认 base。
   base: '/',
   build: {
@@ -41,8 +57,8 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'chrome120',
     sourcemap: false,
-    // 目标浏览器原生支持 modulepreload；不带 polyfill，产物里就没有任何自发的 fetch。
-    modulePreload: { polyfill: false },
+    // 禁用 modulepreload：避免 WebView2 启动时把懒加载页面 chunk 提前预编译进 V8 缓存。
+    modulePreload: false,
   },
   server: {
     host: '127.0.0.1',

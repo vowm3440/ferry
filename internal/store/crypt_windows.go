@@ -14,7 +14,7 @@ func protect(data []byte) ([]byte, error)   { return crypt(data, true) }
 func unprotect(data []byte) ([]byte, error) { return crypt(data, false) }
 
 func crypt(data []byte, seal bool) ([]byte, error) {
-	if len(data) == 0 || len(data) > MaxBytes+(64<<10) {
+	if len(data) == 0 || len(data) > MaxDPAPIBytes {
 		return nil, errors.New("invalid encrypted data size")
 	}
 	input := windows.DataBlob{Size: uint32(len(data)), Data: &data[0]}
@@ -30,7 +30,7 @@ func crypt(data []byte, seal bool) ([]byte, error) {
 		return nil, err
 	}
 	defer windows.LocalFree(windows.Handle(unsafe.Pointer(output.Data)))
-	if output.Size > MaxBytes+(64<<10) {
+	if output.Size > MaxDPAPIBytes {
 		return nil, errors.New("invalid decrypted data size")
 	}
 	return append([]byte(nil), unsafe.Slice(output.Data, int(output.Size))...), nil

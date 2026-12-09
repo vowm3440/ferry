@@ -28,8 +28,7 @@ func (s *Subs) AddFromURLWithUA(ctx context.Context, name, raw string, autoUpdat
 	settings := s.session.settings
 	s.session.mu.Unlock()
 	ua := effectiveSubUA(customUA, settings.SubscriptionUA)
-	proxyURL := s.session.runningProxyURL(ctx)
-	body, headers, err := fetchSubscriptionWithOptions(ctx, cleanRaw, ua, proxyURL, settings.GitHubMirror)
+	body, headers, err := s.session.downloadSubscription(ctx, cleanRaw, ua, settings.GitHubMirror)
 	if err != nil {
 		return Subscription{}, err
 	}

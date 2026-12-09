@@ -19,6 +19,22 @@ type memoryJournal struct {
 	fail bool
 }
 
+func TestHandoffLoadsOwnershipWithoutRestoringParentJournal(t *testing.T) {
+	reg, journal := &memoryRegistry{}, &memoryJournal{}
+	parent := New(reg, journal)
+	if err := parent.Enable(9910); err != nil {
+		t.Fatal(err)
+	}
+	applied := reg.value
+	child := New(reg, journal)
+	if err := child.LoadForHandoff(); err != nil {
+		t.Fatal(err)
+	}
+	if on, _, err := child.Status(); err != nil || !on || reg.value != applied {
+		t.Fatalf("candidate changed live parent state: %v %v %+v", on, err, reg.value)
+	}
+}
+
 func (j *memoryJournal) Load() ([]byte, error) { return bytes.Clone(j.data), nil }
 func (j *memoryJournal) Save(v []byte) error {
 	if j.fail {
@@ -48,6 +64,37 @@ func TestProxyRestoresOnlyItsOwnChanges(t *testing.T) {
 	registry.value.Server = "new-client:7891"
 	if err := manager.Disable(); err != nil || registry.value.Server != "new-client:7891" {
 		t.Fatal("overwrote another client's later change")
+	}
+}
+
+func TestMaintenanceProxyResumeChecksForeignEditsAcrossRelaunch(t *testing.T) {
+	for _, foreign := range []bool{false, true} {
+		original := Config{Enabled: 1, Server: "other:8123", PAC: "https://other/pac", Present: 11}
+		r, j := &memoryRegistry{value: original}, &memoryJournal{}
+		m := New(r, j)
+		if err := m.Enable(7899); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.PauseForService(); err != nil || r.value != original {
+			t.Fatal("did not preserve original WinINet values", err)
+		}
+		if foreign {
+			r.value.Server = "foreign:9999"
+		}
+		want := r.value
+		n := New(r, j)
+		if err := n.Recover(); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.ResumeAfterService(7899); err != nil {
+			t.Fatal(err)
+		}
+		if foreign && r.value != want || !foreign && r.value.Server != "127.0.0.1:7899" {
+			t.Fatalf("wrong proxy after handoff %+v", r.value)
+		}
+		if err := n.Disable(); err != nil || r.value != want {
+			t.Fatalf("lost original proxy after shutdown %+v %v", r.value, err)
+		}
 	}
 }
 

@@ -29,19 +29,25 @@ func Compile(s spec.RunSpec) (option.Options, error) {
 }
 
 func CompileWithBridge(s spec.RunSpec, bridges map[string]BridgeEndpoint) (option.Options, error) {
+	options, _, err := CompileWithRuleMeta(s, bridges)
+	return options, err
+}
+
+// CompileWithRuleMeta builds both products from the same ordered matcher table.
+func CompileWithRuleMeta(s spec.RunSpec, bridges map[string]BridgeEndpoint) (option.Options, []RuleMeta, error) {
 	if err := s.Validate(); err != nil {
-		return option.Options{}, err
+		return option.Options{}, nil, err
 	}
 	if len(s.Nodes) == 0 {
-		return option.Options{}, errors.New("请先配置至少一个代理节点")
+		return option.Options{}, nil, errors.New("请先配置至少一个代理节点")
 	}
 	outbounds, endpoints, err := compileOutbounds(s, bridges)
 	if err != nil {
-		return option.Options{}, err
+		return option.Options{}, nil, err
 	}
-	route, err := compileRoute(s)
+	route, meta, err := compileRoute(s)
 	if err != nil {
-		return option.Options{}, err
+		return option.Options{}, nil, err
 	}
 	inbounds := compileInbounds(s)
 	config := map[string]any{
@@ -54,13 +60,13 @@ func CompileWithBridge(s spec.RunSpec, bridges map[string]BridgeEndpoint) (optio
 	}
 	data, err := json.Marshal(config)
 	if err != nil {
-		return option.Options{}, errors.New("无法生成内核配置")
+		return option.Options{}, nil, errors.New("无法生成内核配置")
 	}
 	var options option.Options
 	if err := corejson.UnmarshalContext(include.Context(context.Background()), data, &options); err != nil {
-		return option.Options{}, errors.New("当前内核不支持此节点配置")
+		return option.Options{}, nil, errors.New("当前内核不支持此节点配置")
 	}
-	return options, nil
+	return options, meta, nil
 }
 
 func compileInbounds(s spec.RunSpec) []any {

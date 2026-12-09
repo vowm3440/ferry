@@ -119,6 +119,24 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 	}
 	session.mu.Unlock()
 
+	// Property 1b: Settings.SetTheme updates only Theme and never touches RunSpec.
+	if err := settings.SetTheme(ctx, "dark"); err != nil {
+		t.Fatalf("Settings.SetTheme: %v", err)
+	}
+	if err := settings.SetTheme(ctx, "neon"); err == nil {
+		t.Fatal("Settings.SetTheme accepted invalid theme")
+	}
+	afterTheme, _ := settings.Get(ctx)
+	if afterTheme.Theme != "dark" {
+		t.Fatalf("Settings.SetTheme did not persist theme: got %q", afterTheme.Theme)
+	}
+	session.mu.Lock()
+	if !session.config.Inbound.Tun.Enabled || len(session.config.DNS.Hosts) != 1 {
+		session.mu.Unlock()
+		t.Fatal("Settings.SetTheme mutated RunSpec")
+	}
+	session.mu.Unlock()
+
 	// Property 2: EvaluateScene(EnableIntranetDNS=false) disables ONLY corp DNS rule, never dns-preset-cn or Hosts.
 	fp := netmon.NetworkFingerprint{SSID: "Home-WiFi", Hash: "fp-home-1"}
 	if _, err := session.EvaluateScene(ctx, fp, true); err != nil {
@@ -279,5 +297,38 @@ func TestTunZeroSpuriousRestartOnRouteChatter(t *testing.T) {
 
 	if remote.starts != 1 || session.TunHealCount() != 0 {
 		t.Fatalf("expected zero spurious restarts (starts=1, healCount=0), got starts=%d healCount=%d", remote.starts, session.TunHealCount())
+	}
+}
+
+func TestRoundTripFilterRestoresDeclaredReferences(t *testing.T) {
+	for _, method := range []string{"restart", "portable", "account"} {
+		t.Run(method, func(t *testing.T) {
+			ctx := context.Background()
+			f := seedDeclarations(t)
+			f.filter(t)
+			assertHiddenProjection(t, f)
+			f.Session = restoreFilteredSession(t, f, method)
+			assertHiddenProjection(t, f)
+			_, _, settings := f.Services()
+			v, err := settings.Get(ctx)
+			mustRef(t, err)
+			v.Theme = "dark"
+			mustRef(t, settings.Set(ctx, v))
+			mustRef(t, f.Subs().SetFilter(ctx, f.sub, SubFilter{}))
+			mustRef(t, f.config.Validate())
+			if f.config.Rules[1].TargetID != f.tail || f.config.Inbound.ExtraInbounds[0].Target != f.exit ||
+				!f.favorites[f.hop] || f.selected["pick"] != f.hop || f.settings.Scenes[0].PrimaryOutbound != f.hop {
+				t.Fatal("declared references did not survive filter, restore and unrelated settings edit")
+			}
+			if !slices.Equal(nodeIDs(f.config.Nodes), []string{f.hop, f.exit, f.spare, f.tail}) ||
+				f.config.Nodes[0].Alias != "My Hop" || f.config.Nodes[1].Detour != f.hop || f.config.Nodes[3].Detour != f.exit {
+				t.Fatal("node order, alias or detour chain changed")
+			}
+			for id, want := range map[string][]string{"only": {f.tail, f.hop}, "pick": {f.exit, f.spare, f.hop}, f.remoteGroup: {f.exit, f.spare, f.hop, f.tail}} {
+				if got := findSpecGroup(f.config.Groups, id).Members; !slices.Equal(got, want) {
+					t.Errorf("group %s members %v, want %v", id, got, want)
+				}
+			}
+		})
 	}
 }

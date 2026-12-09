@@ -127,7 +127,9 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
       name: group.name,
       type: group.type,
       members: [...group.members],
+      ...(group.declaredMembers ? { declaredMembers: [...group.declaredMembers] } : {}),
       selected: s.selected.get(group.id) ?? group.members[0] ?? '',
+      implicitBlock: group.type === 'select' && group.members[0] === '__block' && !s.selected.has(group.id),
       testUrl: group.testUrl ?? '',
       intervalMin: 0,
     }));
@@ -281,6 +283,10 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
       if (!['zh-CN', 'en-US'].includes(lang)) throw new Rejected('语言设置无效');
       s.settings = { ...s.settings, language: lang };
     },
+    'Settings.SetTheme': (theme) => {
+      if (!['system', 'dark', 'light'].includes(theme)) throw new Rejected('主题设置无效');
+      s.settings = { ...s.settings, theme };
+    },
   };
 
   for (const build of extra) Object.assign(methods, build({ s, Rejected, state }));
@@ -291,7 +297,7 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
     res.end(type === 'application/json' ? JSON.stringify(body) : body);
   };
 
-  function call(res, { methodName, args = [] }) {
+  async function call(res, { methodName, args = [] }) {
     const short = String(methodName).startsWith(PREFIX) ? methodName.slice(PREFIX.length) : methodName;
     s.calls.push(short);
     s.log.push({ method: short, args });
@@ -304,7 +310,7 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
     if (method === undefined) return reply(res, 422, { kind: 'ReferenceError', message: `unknown bound method name '${methodName}'` });
     if (args.length !== method.length) return reply(res, 422, { kind: 'TypeError', message: `${methodName} expects ${method.length} arguments, got ${args.length}` });
     try {
-      const result = method(...args);
+      const result = await method(...args);
       // 只返回 error 的 Go 方法成功时没有内容。
       return result === undefined ? reply(res, 200, '', 'text/plain') : reply(res, 200, result);
     } catch (error) {
@@ -321,7 +327,7 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (body.object === 0) {
-      call(res, body.args);
+      await call(res, body.args);
       return true;
     }
     s.calls.push(`object${body.object}.method${body.method}`);

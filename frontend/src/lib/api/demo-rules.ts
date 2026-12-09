@@ -8,6 +8,8 @@
  */
 
 import { appProblem, hostProblem, isValidId, isValidLabel, isValidRuleApp, isValidRuleSetUrl, MAX_APP_GROUPS, MAX_CUSTOM_RULE_SETS, MAX_RULE_ITEMS, MAX_RULES, portProblem } from '../rules-validate';
+import { parseRule } from './parse-rules';
+import { demoPackAPI, importDemoPackAssets } from './demo-pack';
 import type { RulesApi } from './backend';
 import { rejected, unsupported, type DemoWorld } from './demo-world';
 import { EVENT_RULES_APPLIED } from './types';
@@ -133,19 +135,25 @@ export function createDemoRules(world: DemoWorld): RulesApi {
   };
 
   /** 校验整份规则与分组，通过后提交、重建内核并推送 rules:applied。 */
-  async function commit(nextRules: readonly Rule[], nextGroups: readonly AppGroup[]): Promise<void> {
+  async function commit(nextRules: readonly Rule[], nextGroups: readonly AppGroup[], assets?: ReturnType<typeof importDemoPackAssets>): Promise<void> {
     if (nextGroups.length > MAX_APP_GROUPS) throw rejected('应用分组数量超过限制');
     for (const group of nextGroups) {
       const problem = groupProblem(group);
       if (problem !== '') throw rejected(problem);
     }
     if (nextRules.length > MAX_RULES) throw rejected('规则数量超过限制');
-    const ids = targets();
-    const customIds = new Set(customSets.map((item) => item.id));
+    const ids = new Set(targets());
+    for (const g of assets?.strategyGroups ?? []) ids.add(g.id);
+    const customIds = new Set((assets?.ruleSets ?? customSets).map((item) => item.id));
     for (const rule of nextRules) {
       if (isBuiltin(rule.id)) continue;
       const problem = ruleProblem(rule, nextGroups, ids, customIds);
       if (problem !== '') throw rejected(problem);
+    }
+    if (assets) {
+      customSets = assets.ruleSets;
+      world.setSettings(assets.settings);
+      world.setGroups(assets.strategyGroups);
     }
     rules = nextRules;
     groups = nextGroups;
@@ -270,21 +278,7 @@ export function createDemoRules(world: DemoWorld): RulesApi {
       return { ruleCount: rules.length, ruleSetCount: customSets.length, appGroupCount: groups.length, dnsRuleCount: opts.enableSplitDns ? 2 : 0, missingRuleSets: [] };
     },
 
-    async rulesExportPack(name, description) {
-      return JSON.stringify(
-        {
-          format: 'ferry-pack-v1',
-          name: name.trim() || 'Ferry 分流配置包',
-          description: description.trim(),
-          ruleSets: customSets,
-          appGroups: groups,
-          preRules: rules.filter((r) => !isBuiltin(r.id)),
-          hosts: world.settings.dns.hosts ?? [],
-        },
-        null,
-        2,
-      );
-    },
+    ...demoPackAPI(world, () => ({ sets: customSets, groups, rules: rules.filter((r) => !isBuiltin(r.id)) })),
 
     async rulesPreviewPack(content) {
       let parsed: Record<string, unknown>;
@@ -310,24 +304,25 @@ export function createDemoRules(world: DemoWorld): RulesApi {
     },
 
     async rulesImportPack(content, mode) {
-      const preview = await this.rulesPreviewPack(content);
-      const parsed = JSON.parse(content) as { preRules?: Rule[]; postRules?: Rule[] };
-      const incoming = [...(parsed.preRules ?? []), ...(parsed.postRules ?? [])].map((r) =>
-        cloneRule({ ...r, id: randomId('r-'), pinned: false }),
-      );
+      await this.rulesPreviewPack(content);
+      const assets = importDemoPackAssets(content, world, customSets, groups);
+      const parsed = JSON.parse(content) as { preRules?: unknown[]; postRules?: unknown[] };
       const [lan, def] = builtinRules();
       const existing = mode === 'replace' ? [] : rules.filter((r) => !isBuiltin(r.id));
-      const next = mode === 'append' ? [lan!, ...existing, ...incoming, def!] : [lan!, ...incoming, ...existing, def!];
-      await commit(next, groups);
-      return {
-        addedRules: incoming.length,
-        addedRuleSets: preview.ruleSetCount,
-        addedAppGroups: preview.appGroupCount,
-        addedGroups: preview.groupCount,
-        addedHosts: preview.hostCount,
-        addedDnsServers: preview.dnsServerCount,
-        addedDnsRules: preview.dnsRuleCount,
-      };
+      const used = new Set([RULE_ID_LAN, RULE_ID_DEFAULT, ...existing.map((r) => r.id)]);
+      const available = new Set([...targets(), ...assets.strategyGroups.map((g) => g.id), DEFAULT_TARGET_ID, '']);
+      const incoming = (items: unknown[] = []) => items.map((item) => {
+        const r = parseRule(item);
+        const id = r.id && !used.has(r.id) ? r.id : randomId('r-');
+        used.add(id);
+        const targetId = r.action === 'proxy' && !available.has(r.targetId ?? '') ? DEFAULT_TARGET_ID : r.targetId;
+        return { ...r, id, targetId, pinned: false };
+      });
+      const pre = incoming(parsed.preRules);
+      const post = incoming(parsed.postRules);
+      const next = mode === 'append' ? [lan!, ...existing, ...pre, ...post, def!] : [lan!, ...pre, ...existing, ...post, def!];
+      await commit(next, assets.appGroups, assets);
+      return { addedRules: pre.length + post.length, ...assets.counts };
     },
 
     async appGroupsList() {

@@ -177,6 +177,7 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
+    contain: layout paint;
   }
 
   .hero-top {

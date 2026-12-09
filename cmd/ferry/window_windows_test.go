@@ -2,9 +2,15 @@
 
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"ferry/internal/ipc"
+)
 
 type fakeManagedWindow struct {
+	state   windowPhase
 	shown   int
 	focused int
 	hidden  int
@@ -12,8 +18,9 @@ type fakeManagedWindow struct {
 	onClose func() bool // returns true if close was cancelled
 }
 
-func (f *fakeManagedWindow) ShowFocus() { f.shown++; f.focused++ }
-func (f *fakeManagedWindow) HideWin()   { f.hidden++ }
+func (f *fakeManagedWindow) ShowFocus()                    { f.shown++; f.focused++; f.state = windowFocused }
+func (f *fakeManagedWindow) observe(_ uintptr) windowPhase { return f.state }
+func (f *fakeManagedWindow) HideWin()                      { f.hidden++; f.state = windowHidden }
 func (f *fakeManagedWindow) CloseWin() {
 	if f.onClose != nil && f.onClose() {
 		return
@@ -24,7 +31,7 @@ func (f *fakeManagedWindow) CloseWin() {
 func TestLightweightWindowControllerLifecycle(t *testing.T) {
 	created := 0
 	var lastWin *fakeManagedWindow
-	ctrl := newWindowController(true, true, func(attachClose func() bool) managedWindow {
+	ctrl := newWindowController(true, true, (&fakeWindowClock{}).runtime(&fakeWindowMemory{}), func(_ uint64, attachClose func() bool) managedWindow {
 		created++
 		w := &fakeManagedWindow{onClose: attachClose}
 		lastWin = w
@@ -86,5 +93,51 @@ func TestTrayLabelsBilingual(t *testing.T) {
 	en := trayLabelsFor("en-US")
 	if en.show != "Show Ferry" || en.start != "Start Core" || en.quit != "Quit Ferry" {
 		t.Fatalf("unexpected en tray labels: %+v", en)
+	}
+}
+
+func TestTrafficThrottleRules(t *testing.T) {
+	th := newTrafficThrottle()
+	now := time.Unix(1000, 0)
+	decide := func(page string, traffic ipc.Traffic) (ipc.Traffic, bool) {
+		now = now.Add(time.Second)
+		return th.Decide(page, traffic, now)
+	}
+	active := ipc.Traffic{Up: 1024, Down: 2048, ActiveConns: 3, UpHistory: []int64{1024}, DownHistory: []int64{2048}}
+	// Overview with traffic keeps strict 1 Hz.
+	for i := 0; i < 3; i++ {
+		out, ok := decide("overview", active)
+		if !ok || out.Summary || len(out.UpHistory) != 1 {
+			t.Fatalf("tick %d: expected full 1Hz traffic on overview, got ok=%v out=%+v", i, ok, out)
+		}
+	}
+	// Overview with unchanged zero traffic sleeps to a 10-second heartbeat.
+	zero := ipc.Traffic{ActiveConns: 3, UpHistory: []int64{0, 0}, DownHistory: []int64{0, 0}}
+	if _, ok := decide("overview", zero); !ok {
+		t.Fatal("first all-zero tick should emit to clear graph")
+	}
+	for i := 1; i < 10; i++ {
+		if _, ok := decide("overview", zero); ok {
+			t.Fatalf("idle tick %d should be suppressed", i)
+		}
+	}
+	if _, ok := decide("overview", zero); !ok {
+		t.Fatal("10th idle tick should emit heartbeat")
+	}
+	// Non-overview emits compact summary without histories.
+	out, ok := decide("nodes", active)
+	if !ok || !out.Summary || len(out.UpHistory) != 0 || out.TopApps != nil {
+		t.Fatalf("expected compact summary on nodes page, got ok=%v out=%+v", ok, out)
+	}
+}
+
+func TestIdleHeartbeatMeasuresWallTimeAcrossUnfocusedSamples(t *testing.T) {
+	th := newTrafficThrottle()
+	now := time.Unix(1000, 0)
+	for sec := 0; sec <= 12; sec += 2 {
+		_, emit := th.Decide("overview", ipc.Traffic{}, now.Add(time.Duration(sec)*time.Second))
+		if emit != (sec == 0 || sec == 10) {
+			t.Fatalf("after %ds, emit %v", sec, emit)
+		}
 	}
 }

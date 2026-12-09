@@ -8,6 +8,7 @@ import (
 	"errors"
 	"ferry/internal/release"
 	"ferry/internal/wintrust"
+	"math"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -21,9 +22,9 @@ import (
 )
 
 var (
-	kernel32DLL                 = windows.NewLazySystemDLL("kernel32.dll")
-	procGetNamedPipeClientPID   = kernel32DLL.NewProc("GetNamedPipeClientProcessId")
-	procGetNamedPipeServerPID   = kernel32DLL.NewProc("GetNamedPipeServerProcessId")
+	kernel32DLL               = windows.NewLazySystemDLL("kernel32.dll")
+	procGetNamedPipeClientPID = kernel32DLL.NewProc("GetNamedPipeClientProcessId")
+	procGetNamedPipeServerPID = kernel32DLL.NewProc("GetNamedPipeServerProcessId")
 )
 
 type peerContextKey struct{}
@@ -52,7 +53,7 @@ type WinPeerVerifier struct {
 	ExpectedCorePath   string
 	ExpectedCoreSHA256 string
 	Pins               []string
-	VerifyFile         func(path string, pins []string) (*wintrust.VerifiedFile, error)
+	verifySigner       func(*wintrust.VerifiedFile, []string) (string, error)
 }
 
 // NewHashPeerVerifier authenticates clients by Windows SID, canonical path,
@@ -68,7 +69,6 @@ func NewHashPeerVerifier(meta ServiceMeta, corePath string) (*WinPeerVerifier, e
 		ExpectedCorePath:   filepath.Clean(corePath),
 		ExpectedCoreSHA256: meta.CoreExeSHA256,
 		Pins:               release.SignerPins(),
-		VerifyFile:         wintrust.Verify,
 	}, nil
 }
 
@@ -82,7 +82,6 @@ func NewClientHashPeerVerifier(corePath, coreSHA256 string) (*WinPeerVerifier, e
 		ExpectedCorePath:   filepath.Clean(corePath),
 		ExpectedCoreSHA256: coreSHA256,
 		Pins:               release.SignerPins(),
-		VerifyFile:         wintrust.Verify,
 	}, nil
 }
 
@@ -119,31 +118,31 @@ func (v *WinPeerVerifier) VerifyServer(conn net.Conn, expectedPID uint32) (PeerI
 }
 
 func (v *WinPeerVerifier) verifyImage(pid uint32, sid, imgPath, expectedSHA256 string) (PeerIdentity, func() error, error) {
-	if len(v.Pins) > 0 {
-		verify := v.VerifyFile
-		if verify == nil {
-			verify = wintrust.Verify
-		}
-		verified, err := verify(imgPath, v.Pins)
-		if err != nil {
-			return PeerIdentity{}, nil, errors.New("对端程序发行签名验证失败")
-		}
-		id := PeerIdentity{PID: pid, UserSID: sid, ImagePath: verified.FinalPath(), SignerPin: verified.SignerSPKI()}
-		return id, verified.Close, nil
-	}
-	if expectedSHA256 == "" {
+	if !hex64Pattern.MatchString(expectedSHA256) {
 		return PeerIdentity{}, nil, errors.New("缺少对端程序完整性指纹")
 	}
-	digest, finalPath, release, err := HashFileLocked(imgPath)
+	file, err := wintrust.Open(imgPath)
 	if err != nil {
 		return PeerIdentity{}, nil, err
 	}
-	if subtle.ConstantTimeCompare([]byte(digest), []byte(expectedSHA256)) != 1 {
-		_ = release()
+	digest, _, err := file.Digest(math.MaxInt64 - 1)
+	if err != nil || subtle.ConstantTimeCompare([]byte(digest), []byte(expectedSHA256)) != 1 {
+		_ = file.Close()
 		return PeerIdentity{}, nil, errors.New("对端程序完整性校验失败，请重新修复系统服务")
 	}
-	id := PeerIdentity{PID: pid, UserSID: sid, ImagePath: finalPath, SignerPin: "sha256:" + digest}
-	return id, release, nil
+	signer := "sha256:" + digest
+	if len(v.Pins) > 0 {
+		verify := v.verifySigner
+		if verify == nil {
+			verify = (*wintrust.VerifiedFile).VerifySigner
+		}
+		signer, err = verify(file, v.Pins)
+		if err != nil {
+			_ = file.Close()
+			return PeerIdentity{}, nil, errors.New("对端程序发行签名验证失败")
+		}
+	}
+	return PeerIdentity{PID: pid, UserSID: sid, ImagePath: file.FinalPath(), SignerPin: signer}, file.Close, nil
 }
 
 func pipePeerPID(conn net.Conn, proc *windows.LazyProc) (uint32, error) {

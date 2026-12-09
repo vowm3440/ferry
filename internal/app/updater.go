@@ -3,13 +3,12 @@ package app
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"ferry/internal/release"
 	"ferry/internal/update"
+	"ferry/internal/wintrust"
 	"io"
 	"net/http"
 	"net/url"
@@ -47,11 +46,25 @@ type UpdateSource struct {
 // the running desktop application should exit immediately so files can be replaced.
 type UpdateInstallerFunc func(stagedPath string) (shouldQuit bool, err error)
 
+type stagedUpdate struct {
+	path     string
+	manifest update.Manifest
+}
+
+var errInstallerPending = errors.New("正在等待 Windows 确认安装程序启动，请检查授权窗口")
+
+type pendingUpdateLaunch struct{ decision <-chan error }
+
+func (*pendingUpdateLaunch) Error() string { return errInstallerPending.Error() }
+
 type updateRuntime struct {
+	operation sync.Mutex
+	pending   *pendingUpdateLaunch // guarded by operation
 	source    *UpdateSource
 	state     UpdateState
+	channel   string // requested channel; a beta check may select a stable release
 	manifest  *update.Manifest
-	staged    string
+	staged    *stagedUpdate
 	installer UpdateInstallerFunc
 	quit      func()
 }
@@ -61,9 +74,18 @@ type Update struct{ session *Session }
 func (s *Session) Update() *Update { return &Update{session: s} }
 
 func (s *Session) SetUpdateSource(src *UpdateSource) {
+	s.updater.operation.Lock()
+	defer s.updater.operation.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.updater.source = src
+	s.updater.source = nil
+	s.updater.channel = ""
+	s.updater.manifest, s.updater.staged = nil, nil
+	if src != nil {
+		copied := *src
+		copied.PublicKey = append(ed25519.PublicKey(nil), src.PublicKey...)
+		s.updater.source = &copied
+	}
 }
 
 func (s *Session) SetUpdateInstaller(installer UpdateInstallerFunc, quit func()) {
@@ -105,10 +127,20 @@ func (s *Session) resolveUpdateSource() (UpdateSource, error) {
 }
 
 func (s *System) CheckUpdate(ctx context.Context, channel string) (UpdateInfo, error) {
+	s.session.updater.operation.Lock()
+	defer s.session.updater.operation.Unlock()
+	if s.session.updater.pending != nil {
+		return UpdateInfo{}, errInstallerPending
+	}
 	if channel != "stable" && channel != "beta" {
 		return UpdateInfo{}, errors.New("更新通道无效")
 	}
 	s.session.mu.Lock()
+	if s.session.updater.channel != channel {
+		s.session.updater.manifest, s.session.updater.staged = nil, nil
+		s.session.updater.channel = channel
+	}
+	stage := s.session.updater.staged
 	src, err := s.session.resolveUpdateSource()
 	s.session.mu.Unlock()
 	if err != nil {
@@ -119,13 +151,23 @@ func (s *System) CheckUpdate(ctx context.Context, channel string) (UpdateInfo, e
 	manifest, err := checkUpdateCandidate(ctx, src, channel)
 	if err != nil {
 		if errors.Is(err, update.ErrVersionNotNewer) {
+			s.session.mu.Lock()
+			s.session.updater.manifest, s.session.updater.staged = nil, nil
+			s.session.mu.Unlock()
 			s.session.setUpdateState(UpdateState{Phase: "idle", Version: release.Version})
 			return UpdateInfo{Available: false, Version: release.Version, Channel: channel, Configured: true}, nil
 		}
-		s.session.setUpdateState(UpdateState{Phase: "error", Error: err.Error()})
+		state := UpdateState{Phase: "error", Error: err.Error()}
+		if stage != nil {
+			state.Phase, state.Version, state.Progress = "staged", stage.manifest.Version(), 100
+		}
+		s.session.setUpdateState(state)
 		return UpdateInfo{Channel: channel, Configured: true}, err
 	}
 	s.session.mu.Lock()
+	if stage := s.session.updater.staged; stage != nil && stage.manifest != manifest {
+		s.session.updater.staged = nil
+	}
 	s.session.updater.manifest = &manifest
 	s.session.mu.Unlock()
 	s.session.setUpdateState(UpdateState{Phase: "available", Version: manifest.Version()})
@@ -185,13 +227,20 @@ func pickHigherManifest(m1 update.Manifest, e1 error, m2 update.Manifest, e2 err
 	if e2 == nil {
 		return m2, nil
 	}
-	if errors.Is(e1, update.ErrVersionNotNewer) || errors.Is(e2, update.ErrVersionNotNewer) {
-		return update.Manifest{}, update.ErrVersionNotNewer
+	// A current stable feed cannot establish that an unavailable beta feed
+	// also has no newer release (and vice versa).
+	if errors.Is(e1, update.ErrVersionNotNewer) {
+		return update.Manifest{}, e2
 	}
 	return update.Manifest{}, e1
 }
 
 func (s *System) ApplyUpdate(ctx context.Context) error {
+	s.session.updater.operation.Lock()
+	defer s.session.updater.operation.Unlock()
+	if s.session.updater.pending != nil {
+		return errInstallerPending
+	}
 	s.session.mu.Lock()
 	src, err := s.session.resolveUpdateSource()
 	manifest := s.session.updater.manifest
@@ -205,50 +254,95 @@ func (s *System) ApplyUpdate(ctx context.Context) error {
 	if src.StageDir == "" || !filepath.IsAbs(src.StageDir) {
 		return errors.New("更新暂存目录无效")
 	}
-	if err := os.MkdirAll(src.StageDir, 0o700); err != nil {
-		return errors.New("无法创建更新暂存目录")
+	dir, err := wintrust.PrivateStageDirectory(src.StageDir, true)
+	if err != nil {
+		return err
 	}
+	defer dir.Close()
 	target := filepath.Join(src.StageDir, stagedFilename(*manifest))
-	if verifyStagedArtifact(target, *manifest) != nil {
+	file, err := lockStagedArtifact(target, *manifest)
+	if err != nil {
 		_ = os.Remove(target)
 		s.session.setUpdateState(UpdateState{Phase: "downloading", Version: manifest.Version(), Progress: 10})
 		if err := update.NewDownloader(src.Client).Download(ctx, *manifest, target); err != nil {
 			s.session.setUpdateState(UpdateState{Phase: "error", Version: manifest.Version(), Error: "更新包下载或完整性校验失败"})
 			return errors.New("更新包下载或完整性校验失败")
 		}
+	} else {
+		file.Close()
 	}
 	s.session.mu.Lock()
-	s.session.updater.staged = target
+	s.session.updater.staged = &stagedUpdate{target, *manifest}
 	s.session.mu.Unlock()
 	s.session.setUpdateState(UpdateState{Phase: "staged", Version: manifest.Version(), Progress: 100})
 	return nil
 }
 
-func (s *System) InstallUpdate(_ context.Context) error {
+func (s *System) InstallUpdate(ctx context.Context) error {
+	s.session.updater.operation.Lock()
+	defer s.session.updater.operation.Unlock()
+	if s.session.updater.pending != nil {
+		return errInstallerPending
+	}
 	s.session.mu.Lock()
-	manifest := s.session.updater.manifest
-	staged := s.session.updater.staged
-	installer := s.session.updater.installer
-	quit := s.session.updater.quit
+	stage := s.session.updater.staged
+	installer, quit := s.session.updater.installer, s.session.updater.quit
 	s.session.mu.Unlock()
-	if manifest == nil || staged == "" {
+	if stage == nil {
 		return errors.New("尚未下载并暂存可用更新包")
 	}
-	if err := verifyStagedArtifact(staged, *manifest); err != nil {
-		s.session.setUpdateState(UpdateState{Phase: "error", Version: manifest.Version(), Error: err.Error()})
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if installer == nil {
-		installer = defaultLaunchUpdate
+	shouldQuit, err := s.launchStagedUpdate(ctx, stage, installer)
+	var pending *pendingUpdateLaunch
+	if errors.As(err, &pending) {
+		s.session.updater.pending = pending
+		go func() {
+			outcome := <-pending.decision
+			s.session.updater.operation.Lock()
+			defer s.session.updater.operation.Unlock()
+			s.session.updater.pending = nil
+			s.session.finishInstall(stage, quit, outcome == nil, outcome)
+		}()
+		return errInstallerPending
 	}
-	s.session.setUpdateState(UpdateState{Phase: "installing", Version: manifest.Version(), Progress: 100})
-	shouldQuit, err := installer(staged)
+	return s.session.finishInstall(stage, quit, shouldQuit, err)
+}
+
+func (s *System) launchStagedUpdate(ctx context.Context, stage *stagedUpdate, installer UpdateInstallerFunc) (bool, error) {
+	dir, err := wintrust.PrivateStageDirectory(filepath.Dir(stage.path), false)
 	if err != nil {
-		s.session.setUpdateState(UpdateState{Phase: "error", Version: manifest.Version(), Error: "无法启动更新安装程序"})
-		return errors.New("无法启动更新安装程序")
+		return false, err
 	}
-	if shouldQuit && quit != nil {
-		quit()
+	defer dir.Close()
+	file, err := lockStagedArtifact(stage.path, stage.manifest)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	s.session.setUpdateState(UpdateState{Phase: "installing", Version: stage.manifest.Version(), Progress: 100})
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if installer != nil {
+		return installer(file.FinalPath())
+	}
+	return defaultLaunchUpdate(ctx, file, stage.manifest)
+}
+
+func (s *Session) finishInstall(stage *stagedUpdate, quit func(), shouldQuit bool, err error) error {
+	if err != nil {
+		s.setUpdateState(UpdateState{Phase: "error", Version: stage.manifest.Version(), Error: err.Error()})
+		return err
+	}
+	if shouldQuit {
+		s.mu.Lock()
+		s.updater.staged = nil
+		s.mu.Unlock()
+		if quit != nil {
+			quit()
+		}
 	}
 	return nil
 }
@@ -266,36 +360,28 @@ func stagedFilename(m update.Manifest) string {
 	return "Ferry-" + m.Version() + ext
 }
 
-func verifyStagedArtifact(path string, m update.Manifest) error {
-	file, err := os.Open(filepath.Clean(path))
+func lockStagedArtifact(path string, m update.Manifest) (*wintrust.VerifiedFile, error) {
+	if filepath.Base(path) != stagedFilename(m) {
+		return nil, errors.New("更新包文件名与签名清单不一致")
+	}
+	file, err := wintrust.Open(path)
 	if err != nil {
-		return errors.New("未找到已暂存的更新包")
+		return nil, errors.New("无法锁定暂存的更新包")
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() != m.Size() {
-		return errors.New("更新包大小与签名清单不一致，请重新下载")
+	digest, size, err := file.Digest(m.Size())
+	if err != nil || size != m.Size() || subtle.ConstantTimeCompare([]byte(digest), []byte(m.SHA256())) != 1 {
+		file.Close()
+		return nil, errors.New("更新包大小或 SHA-256 与签名清单不一致")
 	}
-	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(file, m.Size()+1)); err != nil {
-		return errors.New("无法读取更新包校验完整性")
-	}
-	digest := hex.EncodeToString(h.Sum(nil))
-	if subtle.ConstantTimeCompare([]byte(digest), []byte(m.SHA256())) != 1 {
-		return errors.New("更新包 SHA-256 校验失败，拒绝安装")
-	}
-	return nil
+	return file, nil
 }
 
-func defaultLaunchUpdate(path string) (bool, error) {
-	clean := filepath.Clean(path)
-	if !filepath.IsAbs(clean) {
-		return false, errors.New("invalid path")
+func defaultLaunchUpdate(ctx context.Context, file *wintrust.VerifiedFile, m update.Manifest) (bool, error) {
+	if strings.EqualFold(filepath.Ext(file.FinalPath()), ".exe") {
+		err := launchGuardedInstaller(ctx, file, m)
+		return err == nil, err
 	}
-	if strings.HasSuffix(strings.ToLower(clean), ".exe") {
-		return true, launchInstallerExecutable(clean)
-	}
-	return false, exec.Command("explorer.exe", "/select,"+clean).Start()
+	return false, exec.Command("explorer.exe", "/select,"+file.FinalPath()).Start()
 }
 
 func (s *Session) setUpdateState(st UpdateState) {

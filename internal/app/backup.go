@@ -49,30 +49,18 @@ func (s *System) RestoreBackup(ctx context.Context, path string) error {
 	if ctx.Err() != nil {
 		return errors.New("恢复已取消")
 	}
-	if !filepath.IsAbs(path) {
-		return errors.New("备份路径须为绝对路径")
+	raw, err := readBoundedBackup(path)
+	if err != nil {
+		return err
 	}
-	if raw, err := readBoundedBackup(path); err == nil && store.DetectBackupFormat(raw) == "portable" {
+	if store.DetectBackupFormat(raw) == "portable" {
 		return errors.New("此备份为跨机口令加密格式，请使用口令恢复")
 	}
-	data, err := store.New(path).Load()
+	data, err := store.OpenDPAPI(raw)
 	if err != nil {
 		return err
 	}
-	if len(data) == 0 {
-		return errors.New("备份为空或不存在")
-	}
-	next, err := decodeSession(data)
-	if err != nil {
-		return err
-	}
-	if err = validateImportedConfig(next.Config); err != nil {
-		return errors.New("备份配置超过内核支持范围")
-	}
-	s.session.mu.Lock()
-	defer s.session.mu.Unlock()
-	s.session.savePreRestoreSnapshot()
-	return s.session.reconfigure(ctx, next)
+	return s.restoreBackupPayload(ctx, data)
 }
 
 // Diagnostics deliberately include only a small allowlist of non-identifying

@@ -79,8 +79,8 @@ func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
 	}
 	h.updateTraffic(snapshot)
 	result := h.traffic
-	result.UpHistory = append([]int64(nil), result.UpHistory...)
-	result.DownHistory = append([]int64(nil), result.DownHistory...)
+	result.UpHistory = append([]int64{}, result.UpHistory...)
+	result.DownHistory = append([]int64{}, result.DownHistory...)
 	result.TopApps = computeTopApps(payload.Connections)
 	return result, nil
 }
@@ -127,19 +127,30 @@ func computeTopApps(conns []rawConnection) []AppUsage {
 }
 
 func (h *Host) updateTraffic(snapshot connectionSnapshot) {
+	h.updateTrafficAt(snapshot, time.Now())
+}
+
+func (h *Host) updateTrafficAt(snapshot connectionSnapshot, now time.Time) {
 	if snapshot.UploadTotal < h.totalUpload || snapshot.DownloadTotal < h.totalDownload {
 		return
 	}
 	if snapshot.HasProxyTotals && (snapshot.ProxyDownloadTotal < h.traffic.TotalDown || snapshot.ProxyUploadTotal < h.traffic.TotalUp) {
 		return
 	}
-	now := time.Now()
-	seconds := now.Sub(h.sampledAt).Seconds()
-	if seconds >= 1 {
+	elapsed := now.Sub(h.sampledAt)
+	if elapsed >= time.Second {
+		seconds := elapsed.Seconds()
 		h.traffic.Up = max(0, int64(float64(snapshot.UploadTotal-h.rateUpload)/seconds))
 		h.traffic.Down = max(0, int64(float64(snapshot.DownloadTotal-h.rateDownload)/seconds))
-		pushHistory(h.traffic.UpHistory, h.traffic.Up, int(seconds))
-		pushHistory(h.traffic.DownHistory, h.traffic.Down, int(seconds))
+		bins := int(now.Unix() - h.sampledAt.Unix())
+		// Two seconds is the regular unfocused cadence. After a gap beyond its scheduling
+		// tolerance, cumulative counters cannot describe the recent per-second history.
+		if elapsed > 3*time.Second {
+			bins = 0
+			h.traffic.Up, h.traffic.Down = 0, 0
+		}
+		h.traffic.UpHistory = pushHistory(h.traffic.UpHistory, h.traffic.Up, bins)
+		h.traffic.DownHistory = pushHistory(h.traffic.DownHistory, h.traffic.Down, bins)
 		h.sampledAt = now
 		h.rateUpload, h.rateDownload = snapshot.UploadTotal, snapshot.DownloadTotal
 	}
@@ -153,11 +164,18 @@ func (h *Host) updateTraffic(snapshot connectionSnapshot) {
 	h.state.MemoryBytes = snapshot.Memory
 }
 
-func pushHistory(history []int64, value int64, seconds int) {
-	seconds = min(seconds, len(history))
-	copy(history, history[seconds:])
-	clear(history[len(history)-seconds:])
-	history[len(history)-1] = value
+func pushHistory(history []int64, value int64, seconds int) []int64 {
+	if seconds <= 0 {
+		return history[:0]
+	}
+	seconds = min(seconds, 60)
+	keep := min(len(history), 60-seconds)
+	copy(history, history[len(history)-keep:])
+	history = history[:keep]
+	for range seconds {
+		history = append(history, value)
+	}
+	return history
 }
 
 func zeroTraffic() Traffic {

@@ -10,6 +10,7 @@
 
 import {
   CAP_LOGS,
+  CAP_TELEMETRY_STREAM,
   EVENT_LOGS,
   messageOfError,
   parseLogEntries,
@@ -22,10 +23,37 @@ import { LOG_RING_MAX, lastSeq, mergeEntries } from '../logs-view';
 import { SUCCESS, failure, failureMessage, type ActionResult } from '../result';
 import { caps } from './caps.svelte';
 import { settings } from './settings.svelte';
+import { viewDemand } from '../view-demand';
 
 const NONE: readonly LogEntry[] = [];
 const notConnected = (): string => tr('未连接到桌面后端', 'Not connected to desktop backend');
 const busyMsg = (): string => tr('上一个操作还在进行中，请稍候', 'Previous operation in progress; please wait');
+
+// Browser visibility and native resume can announce the same wake. A later
+// accepted demand during a read schedules one more read after it settles.
+function logDemandReader(load: () => Promise<void>, invalidate: () => void, failed: (error: unknown) => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let reading = false;
+  let wanted = false;
+  async function drain(): Promise<void> {
+    if (reading) return;
+    reading = true;
+    try {
+      while (wanted) {
+        wanted = false;
+        await load();
+      }
+    } finally { reading = false; }
+  }
+  return {
+    ready() {
+      clearTimeout(timer);
+      timer = setTimeout(() => { wanted = true; void drain(); }, 32);
+    },
+    invalidate() { clearTimeout(timer); wanted = false; invalidate(); },
+    failed,
+  };
+}
 
 class LogsStore {
   /** 按 seq 升序，最多 LOG_RING_MAX 条。 */
@@ -42,6 +70,10 @@ class LogsStore {
   #offs: Unsubscribe[] = [];
   #wanted = false;
   #live = false;
+  #generation = 0;
+  #pauseWrites: Promise<void> = Promise.resolve();
+  #readRevision = 0;
+  #demandReader: ReturnType<typeof logDemandReader> | null = null;
   /** 「清空显示」时记下的位置：seq 不大于它的日志不再显示。只影响界面，后端的日志不受影响。 */
   #floor = 0;
 
@@ -78,6 +110,10 @@ class LogsStore {
   async refresh(): Promise<void> {
     const backend = this.#backend;
     if (backend === null || !this.#live) return;
+    if (this.#demandReader && !this.paused) {
+      viewDemand.resend();
+      return;
+    }
     await this.#load(backend);
   }
 
@@ -91,18 +127,27 @@ class LogsStore {
     const backend = this.#backend;
     if (backend === null || !this.#live) return failureMessage(notConnected());
     if (this.pausing) return failureMessage(busyMsg());
+    const generation = this.#generation;
     this.pausing = true;
     try {
-      await backend.logsPause(on);
-      if (this.#backend !== backend || !this.#live) return SUCCESS;
+      if (this.#demandReader) viewDemand.logsMounted(!on, on ? null : this.#demandReader);
+      else await this.#writePause(backend, on);
+      if (this.#backend !== backend || this.#generation !== generation) return SUCCESS;
       this.paused = on;
-      if (!on) await this.#load(backend);
+      this.#readRevision++;
+      if (!on && !this.#demandReader) await this.#load(backend);
       return SUCCESS;
     } catch (error: unknown) {
       return failure(error);
     } finally {
-      this.pausing = false;
+      if (this.#generation === generation) this.pausing = false;
     }
+  }
+
+  #writePause(backend: Backend, on: boolean): Promise<void> {
+    const write = this.#pauseWrites.then(() => backend.logsPause(on));
+    this.#pauseWrites = write.catch(() => undefined);
+    return write;
   }
 
   /** 修改内核的日志级别。后端会把它写进设置，所以随后重新读取设置。 */
@@ -144,38 +189,54 @@ class LogsStore {
     const backend = this.#backend;
     if (this.#live || backend === null || !caps.has(CAP_LOGS)) return;
     this.#live = true;
+    const generation = ++this.#generation;
     this.#offs = [
       backend.on(EVENT_LOGS, (payload) => {
         // 运行时会把只有一个元素的数组负载拆成单个对象，这里还原成数组再解析。
-        if (!this.paused) this.#merge(parseLogEntries(Array.isArray(payload) ? payload : [payload]));
+        if (this.#generation === generation && !this.paused) this.#merge(parseLogEntries(Array.isArray(payload) ? payload : [payload]));
       }),
     ];
-    void this.#open(backend);
+    if (caps.has(CAP_TELEMETRY_STREAM)) {
+      this.#demandReader = logDemandReader(
+        () => this.#load(backend), () => this.#readRevision++,
+        (error) => { this.loaded = true; this.error = messageOfError(error); },
+      );
+      viewDemand.logsMounted(true, this.#demandReader);
+    } else {
+      const resume = () => {
+        if (document.visibilityState === 'visible' && !this.paused) void this.refresh();
+      };
+      document.addEventListener('visibilitychange', resume);
+      this.#offs.push(() => document.removeEventListener('visibilitychange', resume));
+      void this.#open(backend, generation);
+    }
   }
 
-  async #open(backend: Backend): Promise<void> {
+  async #open(backend: Backend, generation: number): Promise<void> {
     try {
       // 暂停开关在后端是全局的，界面重新加载后可能还留着上一次的暂停。
-      await backend.logsPause(false);
+      await this.#writePause(backend, false);
     } catch (error: unknown) {
-      if (this.#backend === backend && this.#live) {
+      if (this.#backend === backend && this.#generation === generation) {
         this.error = messageOfError(error);
         this.loaded = true;
       }
       return;
     }
-    if (this.#backend === backend && this.#live) await this.#load(backend);
+    if (this.#backend === backend && this.#generation === generation) await this.#load(backend);
   }
 
   async #load(backend: Backend): Promise<void> {
+    const generation = this.#generation;
+    const revision = ++this.#readRevision;
     try {
       const list = await backend.logsSnapshot(LOG_RING_MAX);
-      if (this.#backend !== backend || !this.#live) return;
+      if (this.#backend !== backend || this.#generation !== generation || this.#readRevision !== revision) return;
       this.#merge(list);
       this.loaded = true;
       this.error = '';
     } catch (error: unknown) {
-      if (this.#backend !== backend || !this.#live) return;
+      if (this.#backend !== backend || this.#generation !== generation || this.#readRevision !== revision) return;
       this.error = messageOfError(error);
       this.loaded = true;
     }
@@ -186,12 +247,15 @@ class LogsStore {
   }
 
   #stop(): void {
+    this.#generation++;
+    viewDemand.logsMounted(false);
+    this.#demandReader = null;
     for (const off of this.#offs) off();
     this.#offs = [];
     const backend = this.#backend;
-    if (this.#live && this.paused && backend !== null) {
+    if (this.#live && (this.paused || this.pausing) && backend !== null && !caps.has(CAP_TELEMETRY_STREAM)) {
       // 离开页面时恢复后端的推送。失败了也没有可以提示的地方，下次进入页面时会再取消一次暂停。
-      void backend.logsPause(false).catch(() => undefined);
+      void this.#writePause(backend, false).catch(() => undefined);
     }
     this.#live = false;
     this.entries = NONE;

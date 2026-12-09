@@ -8,6 +8,23 @@ import (
 	"testing"
 )
 
+func TestInvalidStagedBinaryPreservesExisting(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "invalid.exe"), filepath.Join(dir, "current.exe")
+	if err := os.WriteFile(src, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte("previous"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFileAtomic(src, dst); err == nil {
+		t.Fatal("accepted empty staged core")
+	}
+	if got, _ := os.ReadFile(dst); string(got) != "previous" {
+		t.Fatal("previous core was replaced")
+	}
+}
+
 func TestStageServiceValidationAndCopyAtomic(t *testing.T) {
 	if err := Install("S-1-5-18", `C:\missing\ferry-core.exe`, `C:\missing\Ferry.exe`); err == nil {
 		t.Fatal("expected SYSTEM sid to be rejected")
@@ -46,8 +63,15 @@ func TestRefreshIfInstalledValidation(t *testing.T) {
 	if err := os.WriteFile(coreExe, []byte("core-binary"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Point ProgramData meta check via non-existent metadata path helper so test stays unprivileged & side-effect free.
-	if err := refreshIfInstalledAt(coreExe, filepath.Join(dir, "missing-service-meta.json")); err != nil {
-		t.Fatalf("missing service metadata should be a clean no-op, got %v", err)
+	// A missing registration alone makes refresh a no-op. Missing metadata for
+	// a registered service must fail before touching its files or running state.
+	m := maintenance{action: "refresh-installed-service", core: coreExe}
+	paths := fixturePaths(dir)
+	if err := m.change(paths, &recoverySCM{}); err != nil {
+		t.Fatalf("absent service should be a clean no-op, got %v", err)
+	}
+	s := &recoverySCM{live: registrationImage{Exists: true, Running: true, StartType: 3, Command: "original"}}
+	if err := m.change(paths, s); err == nil || !s.live.Running || s.live.StartType != 3 {
+		t.Fatalf("incomplete registration was treated as absent: %+v %v", s, err)
 	}
 }

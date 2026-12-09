@@ -398,6 +398,24 @@ async function capsSection(browser) {
   });
 }
 
+
+async function packExportSection(page) {
+  await goPage(page, 4);
+  await page.clickText('配置包');
+  await page.clickText('导出分享包', DIALOG + ' button');
+  await page.clickText('生成配置包', FOOT);
+  check('R 私有规则集导出先确认相关路由和 DNS 规则', await has(page, DIALOG, '路由 1 条，DNS 1 条'));
+  check('R 预览不含原始查询凭据', !(await page.text(DIALOG)).includes('private-smoke-ticket'));
+  await page.clickText('确认范围并生成', FOOT);
+  const text = await page.eval("document.querySelector('[role=dialog] textarea[readonly]').value");
+  check('R 未提供替代地址时导出完整排除选项', text.includes('ferry-pack-v1') && !text.includes('private-smoke-ticket')
+    && lastCall('Rules.ExportPackWithOptions')?.args?.[2]?.ruleSetURLs?.office === '');
+  await page.clickText('复制 JSON', FOOT);
+  check('R 剪贴板仅有脱敏结果', fake.s.clipboard === text);
+  await page.clickText('关闭', FOOT);
+  await gone(page, DIALOG);
+}
+
 const server = await startServer(fake.handle);
 const browser = await launchBrowser();
 let passed = false;
@@ -409,6 +427,7 @@ try {
   await page.eval(FILE_INPUT_STUB);
 
   await tableSection(page);
+  await packExportSection(page);
   await testerSection(page);
   await importSection(page);
   await groupsSection(page);

@@ -32,11 +32,12 @@ type NodeDetail struct {
 func (n *Nodes) Get(_ context.Context, id string) (NodeDetail, error) {
 	n.session.mu.Lock()
 	defer n.session.mu.Unlock()
-	idx := slices.IndexFunc(n.session.config.Nodes, func(node spec.Node) bool { return node.ID == id })
+	state := n.session.declaredSnapshot()
+	idx := slices.IndexFunc(state.Config.Nodes, func(node spec.Node) bool { return node.ID == id })
 	if idx < 0 {
 		return NodeDetail{}, errors.New("节点不存在")
 	}
-	node := n.session.config.Nodes[idx]
+	node := state.Config.Nodes[idx]
 	var pretty bytes.Buffer
 	if json.Indent(&pretty, node.Outbound, "", "  ") != nil {
 		pretty.Write(node.Outbound)
@@ -55,22 +56,18 @@ func (n *Nodes) SaveNode(ctx context.Context, input NodeInput) (Node, error) {
 	}
 	n.session.mu.Lock()
 	defer n.session.mu.Unlock()
-	next := n.session.snapshot()
+	next := n.session.declaredSnapshot()
+	delete(next.Declarations.Unavailable, specNode.ID)
 	next.Config.Nodes = upsertSpecNode(next.Config.Nodes, specNode, isNew)
-	if len(next.Config.Nodes) > spec.MaxNodes {
-		return Node{}, errors.New("节点数量超过限制")
+	next.DeveloperAssets.claimNode(specNode.ID)
+	if isNew && input.GroupID != "" {
+		next.DeveloperAssets.claimGroup(strings.TrimSpace(input.GroupID))
 	}
 	if isNew {
 		attachNewNodeToGroup(&next.Config, specNode.ID, strings.TrimSpace(input.GroupID))
 	}
 	syncDynamicGroups(&next)
-	if err := next.Config.Validate(); err != nil {
-		return Node{}, err
-	}
-	if err := validateImportedConfig(next.Config); err != nil {
-		return Node{}, err
-	}
-	if err := n.session.reconfigure(ctx, next); err != nil {
+	if err := n.session.reconfigureDeclared(ctx, next); err != nil {
 		return Node{}, err
 	}
 	return n.buildNodeView(specNode, nil, n.detourLabelMap())
@@ -96,17 +93,11 @@ func (n *Nodes) CloneNode(ctx context.Context, id, newTag, detour string) (Node,
 		return Node{}, err
 	}
 	cloned := spec.Node{ID: cloneID, Tag: tag, Detour: strings.TrimSpace(detour), Outbound: slices.Clone(src.Outbound)}
-	next := n.session.snapshot()
+	next := n.session.declaredSnapshot()
 	next.Config.Nodes = append(slices.Clone(next.Config.Nodes), cloned)
 	mirrorStaticGroupMembership(&next.Config, src.ID, cloned.ID)
 	syncDynamicGroups(&next)
-	if err := next.Config.Validate(); err != nil {
-		return Node{}, err
-	}
-	if err := validateImportedConfig(next.Config); err != nil {
-		return Node{}, err
-	}
-	if err := n.session.reconfigure(ctx, next); err != nil {
+	if err := n.session.reconfigureDeclared(ctx, next); err != nil {
 		return Node{}, err
 	}
 	return n.buildNodeView(cloned, nil, n.detourLabelMap())
@@ -116,19 +107,17 @@ func (n *Nodes) RemoveNode(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 	n.session.mu.Lock()
 	defer n.session.mu.Unlock()
-	next := n.session.snapshot()
+	next := n.session.declaredSnapshot()
 	idx := slices.IndexFunc(next.Config.Nodes, func(node spec.Node) bool { return node.ID == id })
 	if idx < 0 {
 		return errors.New("节点不存在")
 	}
-	next.Config.Nodes = slices.Delete(slices.Clone(next.Config.Nodes), idx, idx+1)
-	detachNodeReferences(&next, id)
-	syncDynamicGroups(&next)
-	if err := next.Config.Validate(); err != nil {
+	if protectedNodeRefs(n.session.config)[id] {
 		return errors.New("其它节点前置代理、额外入站或规则仍引用此节点，请先移除对应引用")
 	}
-	next.Selected = filterValidSelections(next.Config, next.Selected)
-	return n.session.reconfigure(ctx, next)
+	next.Config.Nodes = slices.Delete(next.Config.Nodes, idx, idx+1)
+	detachNodeReferences(&next, id)
+	return n.session.reconfigureDeclared(ctx, next)
 }
 
 func (n *Nodes) SetAlias(ctx context.Context, id, alias string) error {
@@ -138,20 +127,20 @@ func (n *Nodes) SetAlias(ctx context.Context, id, alias string) error {
 	}
 	n.session.mu.Lock()
 	defer n.session.mu.Unlock()
-	next := n.session.snapshot()
+	next := n.session.declaredSnapshot()
 	idx := slices.IndexFunc(next.Config.Nodes, func(node spec.Node) bool { return node.ID == id })
 	if idx < 0 {
 		return errors.New("节点不存在")
 	}
 	nodes := slices.Clone(next.Config.Nodes)
+	next.DeveloperAssets.claimNode(id)
 	nodes[idx].Alias = alias
 	next.Config.Nodes = nodes
-	groupsChanged := syncDynamicGroups(&next)
-	if err := next.Config.Validate(); err != nil {
+	syncDynamicGroups(&next)
+	if err := projectReferences(&next); err != nil {
 		return err
 	}
-	if groupsChanged {
-		next.Selected = filterValidSelections(next.Config, next.Selected)
+	if !slices.EqualFunc(n.session.config.Groups, next.Config.Groups, func(a, b spec.Group) bool { return slices.Equal(a.Members, b.Members) }) {
 		return n.session.reconfigure(ctx, next)
 	}
 	return n.session.commit(next)
@@ -234,25 +223,9 @@ func mirrorStaticGroupMembership(cfg *spec.RunSpec, srcID, dstID string) {
 }
 
 func detachNodeReferences(state *savedSession, id string) {
-	delete(state.Favorites, id)
-	for i := range state.Subs {
-		nextIDs := slices.DeleteFunc(slices.Clone(state.Subs[i].NodeIDs), func(nid string) bool { return nid == id })
-		state.Subs[i].NodeIDs = nextIDs
-		state.Subs[i].View.NodeCount = len(nextIDs)
-		if len(state.Subs[i].RawNodes) > 0 {
-			state.Subs[i].RawNodes = slices.DeleteFunc(cloneSpecNodes(state.Subs[i].RawNodes), func(n spec.Node) bool { return n.ID == id })
-		}
-	}
-	groups := slices.Clone(state.Config.Groups)
-	for i := range groups {
-		if isDynamicGroup(groups[i]) {
-			continue
-		}
-		filtered := slices.DeleteFunc(slices.Clone(groups[i].Members), func(m string) bool { return m == id })
-		if len(filtered) == 0 {
-			filtered = []string{"__direct"}
-		}
-		groups[i].Members = filtered
-	}
-	state.Config.Groups = groups
+	state.DeveloperAssets.claimNode(id)
+	// Raw snapshots remain the source baseline. Absence from the complete
+	// declared graph records an explicit deletion while that source ID exists.
+	purgeReferences(state, map[string]bool{id: true})
+	syncOwnership(state)
 }

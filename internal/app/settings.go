@@ -104,6 +104,7 @@ func (s *Settings) Get(context.Context) (SettingsValue, error) {
 	defer s.session.mu.Unlock()
 	v := s.session.settings
 	v.ExtraInbounds = cloneExtraInbounds(v.ExtraInbounds)
+	restoreInboundTargets(v.ExtraInbounds, s.session.declarations.InboundTargets)
 	v.Scenes = cloneScenes(v.Scenes)
 	v.Tun.Excludes = slices.Clone(v.Tun.Excludes)
 	v.DNS.Servers = cloneDNSServers(v.DNS.Servers)
@@ -122,12 +123,13 @@ func (s *Settings) SetLanguage(_ context.Context, lang string) error {
 		return errors.New("语言设置无效")
 	}
 	s.session.mu.Lock()
-	if s.session.settings.Language == lang {
+	if s.session.settings.Language == lang && s.session.bootPrefs.LanguageChosen {
 		s.session.mu.Unlock()
 		return nil
 	}
 	next := s.session.snapshot()
 	next.Settings.Language = lang
+	next.BootPreferences.LanguageChosen = true
 	langHook := s.session.languageHook
 	err := s.session.commit(next)
 	s.session.mu.Unlock()
@@ -140,19 +142,42 @@ func (s *Settings) SetLanguage(_ context.Context, lang string) error {
 	return nil
 }
 
+// SetTheme persists the UI theme immediately without stopping or reloading the core.
+func (s *Settings) SetTheme(_ context.Context, theme string) error {
+	if theme != "system" && theme != "dark" && theme != "light" {
+		return errors.New("主题设置无效")
+	}
+	s.session.mu.Lock()
+	if s.session.settings.Theme == theme && s.session.bootPrefs.ThemeChosen {
+		s.session.mu.Unlock()
+		return nil
+	}
+	next := s.session.snapshot()
+	next.Settings.Theme = theme
+	next.BootPreferences.ThemeChosen = true
+	err := s.session.commit(next)
+	s.session.mu.Unlock()
+	return err
+}
+
 func (s *Settings) Set(ctx context.Context, v SettingsValue) error {
 	if err := validateSettings(v); err != nil {
 		return err
 	}
 	v = normalizeSettingsInput(v)
 	s.session.mu.Lock()
-	config := applySettingsToConfig(s.session.config, v)
-	if err := config.Validate(); err != nil {
+	next := s.session.declaredSnapshot()
+	if v.Theme != next.Settings.Theme {
+		next.BootPreferences.ThemeChosen = true
+	}
+	if v.Language != next.Settings.Language {
+		next.BootPreferences.LanguageChosen = true
+	}
+	next.Config, next.Settings = applySettingsToConfig(next.Config, v), v
+	if err := projectReferences(&next); err != nil {
 		s.session.mu.Unlock()
 		return err
 	}
-	next := s.session.snapshot()
-	next.Config, next.Settings = config, v
 	syncInheritedSubUA(&next)
 	prevPort := s.session.config.Inbound.MixedPort
 	lightweightChanged, langChanged := v.Lightweight != s.session.settings.Lightweight, v.Language != s.session.settings.Language

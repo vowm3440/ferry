@@ -4,6 +4,8 @@ import { CLIPPED, NO_OVERFLOW, createChecks, launchBrowser, sleep, startServer }
 import { createFakeBackend } from './fake-backend.mjs';
 import { consoleReport, createTicker, dispatch, openBridgePage } from './bridge-kit.mjs';
 import { appendLogs, connectionsEvent, fakeInspect, makeConnection } from './fake-inspect.mjs';
+import { streamSection } from './stream-inspect.mjs';
+import { legacyDemandConnections } from './legacy-demand-conns.mjs';
 
 const { check, summary } = createChecks();
 const NODES = [
@@ -336,6 +338,8 @@ try {
   page.close();
 
   await ruleSection(browser, server);
+  await streamSection(browser, server, check);
+  await legacyDemandConnections(browser, server, check);
   passed = summary();
 } catch (error) {
   console.error('冒烟脚本自身出错：', error);

@@ -122,6 +122,17 @@ export interface RuleSetInfo {
   updateHours?: number;
 }
 
+export interface PackExportReview {
+  revision: string;
+  ruleSets: { id: string; routeRules: number; dnsRules: number }[];
+  probeGroups: string[];
+}
+
+export interface PackExportOptions {
+  revision: string;
+  ruleSetURLs: Record<string, string>;
+}
+
 export interface PackPreview {
   name: string;
   description?: string;

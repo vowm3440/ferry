@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"golang.org/x/sys/windows/registry"
+	"ferry/internal/testutil/reghive"
 )
 
 type memoryStorage struct {
@@ -160,21 +158,8 @@ func TestCustomGroupsSaveCycleAndRemove(t *testing.T) {
 }
 
 func TestRegistryDeepLinkRegisterAndUnregister(t *testing.T) {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		t.Fatal(err)
-	}
-	rootKey := `Software\FerryTestClasses-` + hex.EncodeToString(b[:]) + `\ferry`
-	parentKey := filepath.Dir(rootKey)
-	exePath := filepath.Join(t.TempDir(), "Ferry.exe")
-	reg := &RegistryDeepLink{
-		KeyPath:    rootKey,
-		Executable: exePath,
-	}
-	t.Cleanup(func() {
-		_ = reg.SetRegistered(false)
-		_ = registry.DeleteKey(registry.CURRENT_USER, parentKey)
-	})
+	reg := NewWindowsDeepLinkRegistrar(filepath.Join(t.TempDir(), "Ferry.exe"))
+	reg.userRoot, reg.machineRoot = reghive.New(t), reghive.New(t)
 
 	s, _ := emptySession()
 	s.SetDeepLinkRegistrar(reg)

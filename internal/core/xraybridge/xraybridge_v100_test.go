@@ -10,7 +10,10 @@ import (
 
 func TestV100SandboxSetsGoMemoryEnvAndRestrictedTokenBuilder(t *testing.T) {
 	cmd := exec.Command(`C:\Tools\xray.exe`, "run", "-c", "stdin:")
-	configureSandboxCmd(cmd, `C:\Tools\xray.exe`, []byte(`{}`))
+	if err := configureSandboxCmd(cmd, `C:\Tools\xray.exe`, []byte(`{}`), false); err != nil {
+		t.Fatal(err)
+	}
+	defer closeSandboxCmdToken(cmd)
 
 	var hasMemLimit, hasGC bool
 	for _, kv := range cmd.Env {

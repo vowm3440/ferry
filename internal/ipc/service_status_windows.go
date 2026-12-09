@@ -15,12 +15,14 @@ import (
 
 // ServiceInfo reports the read-only SCM status of FerryCore.
 type ServiceInfo struct {
-	Installed  bool   `json:"installed"`
-	Running    bool   `json:"running"`
-	StartType  string `json:"startType"`
-	Version    string `json:"version"`
-	PID        uint32 `json:"-"`
-	BinaryPath string `json:"-"`
+	unconfirmed bool
+	knownAbsent bool
+	Installed   bool   `json:"installed"`
+	Running     bool   `json:"running"`
+	StartType   string `json:"startType"`
+	Version     string `json:"version"`
+	PID         uint32 `json:"-"`
+	BinaryPath  string `json:"-"`
 }
 
 // QueryServiceStatus performs a read-only SCM query safe for unprivileged users.
@@ -50,11 +52,16 @@ func QueryServiceStatus(name string) (ServiceInfo, error) {
 	info.Installed = true
 	if status, err := s.Query(); err == nil {
 		info.Running = status.State == svc.Running
+		info.unconfirmed = status.State != svc.Running && status.State != svc.Stopped
 		info.PID = status.ProcessId
+	} else {
+		return info, err
 	}
 	if cfg, err := s.Config(); err == nil {
 		info.StartType = mapStartType(cfg.StartType)
 		info.BinaryPath = cfg.BinaryPathName
+	} else {
+		return info, err
 	}
 	return info, nil
 }

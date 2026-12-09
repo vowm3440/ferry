@@ -11,12 +11,13 @@ import (
 const settingsKey = `Software\Microsoft\Windows\CurrentVersion\Internet Settings`
 
 type windowsRegistry struct {
-	keyPath    string
-	skipNotify bool
+	root    registry.Key
+	keyPath string
+	notify  func() error
 }
 
 func NewWindows(journal Journal) *Manager {
-	return New(windowsRegistry{keyPath: settingsKey}, journal)
+	return New(windowsRegistry{root: registry.CURRENT_USER, keyPath: settingsKey, notify: notify}, journal)
 }
 
 func (r windowsRegistry) targetKey() string {
@@ -28,7 +29,7 @@ func (r windowsRegistry) targetKey() string {
 
 func (r windowsRegistry) Read() (Config, error) {
 	var result Config
-	key, err := registry.OpenKey(registry.CURRENT_USER, r.targetKey(), registry.QUERY_VALUE)
+	key, err := registry.OpenKey(r.root, r.targetKey(), registry.QUERY_VALUE)
 	if errors.Is(err, registry.ErrNotExist) {
 		return result, nil
 	}
@@ -60,7 +61,7 @@ func (r windowsRegistry) Read() (Config, error) {
 }
 
 func (r windowsRegistry) Write(value Config) error {
-	key, _, err := registry.CreateKey(registry.CURRENT_USER, r.targetKey(), registry.SET_VALUE)
+	key, _, err := registry.CreateKey(r.root, r.targetKey(), registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
@@ -86,10 +87,10 @@ func (r windowsRegistry) Write(value Config) error {
 			return err
 		}
 	}
-	if r.skipNotify {
-		return nil
+	if r.notify != nil {
+		return r.notify()
 	}
-	return notify()
+	return nil
 }
 
 func deleteValue(key registry.Key, name string) error {

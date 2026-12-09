@@ -6,7 +6,7 @@
   import { onMount, untrack } from 'svelte';
   import EmptyState from '../../lib/components/EmptyState.svelte';
   import Icon from '../../lib/components/Icon.svelte';
-  import { CAP_RULES, type Connection } from '../../lib/api';
+  import { CAP_RULES, CAP_TELEMETRY_STREAM, type Connection } from '../../lib/api';
   import { tr } from '../../lib/i18n/index.svelte';
   import {
     filterConnections,
@@ -22,6 +22,7 @@
   import { core } from '../../lib/stores/core.svelte';
   import { nav } from '../../lib/stores/nav.svelte';
   import { ruleDraft } from '../../lib/stores/rule-draft.svelte';
+  import { rules } from '../../lib/stores/rules.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
   import ConnRuleDialog from './ConnRuleDialog.svelte';
   import ConnTable from './ConnTable.svelte';
@@ -82,12 +83,17 @@
     return () => conns.deactivate();
   });
 
+  const canReadRules = $derived(caps.has(CAP_RULES));
+  $effect(() => {
+    if (canReadRules) rules.ensureLoaded();
+  });
+
   // 内核启停之后重新读取一次：停止后后端不再推送，列表不能停在旧数据上。
   let seenRunning: boolean | null = null;
   $effect(() => {
     const running = core.running;
     untrack(() => {
-      if (seenRunning !== null && seenRunning !== running) void conns.refresh();
+      if (seenRunning !== null && seenRunning !== running && !caps.has(CAP_TELEMETRY_STREAM)) void conns.refresh();
       seenRunning = running;
     });
   });
@@ -125,6 +131,14 @@
     if (!result.ok) toasts.error(result.message);
   }
 </script>
+
+{#if canReadRules && rules.error !== ''}
+  <div class="inline-error gap" role="alert">
+    <Icon name="alert" />
+    <span class="grow">{tr(`读取规则失败：${rules.error}`, `Failed to load rules: ${rules.error}`)}</span>
+    <button type="button" class="btn sm" disabled={rules.loading} onclick={() => void rules.refresh()}>{tr('重试', 'Retry')}</button>
+  </div>
+{/if}
 
 {#if !core.running}
   <div class="card">

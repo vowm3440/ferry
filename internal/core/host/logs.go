@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -25,6 +26,7 @@ var (
 
 type logBuffer struct {
 	mu           sync.Mutex
+	source       string
 	entries      []telemetry.LogEntry
 	start        int
 	seq          int64
@@ -33,7 +35,7 @@ type logBuffer struct {
 	level        log.Level
 }
 
-func newLogBuffer() *logBuffer { return &logBuffer{level: log.LevelInfo} }
+func newLogBuffer() *logBuffer { return &logBuffer{level: log.LevelInfo, source: rand.Text()} }
 
 func (b *logBuffer) configure(s spec.RunSpec) {
 	b.mu.Lock()
@@ -128,26 +130,45 @@ func (b *logBuffer) WriteMessage(level log.Level, message string) {
 	}
 	b.seq++
 	entry := telemetry.LogEntry{Seq: b.seq, Time: time.Now().UnixMilli(), Level: log.FormatLevel(level), Message: message}
-	if len(b.entries) < 5000 {
+	if len(b.entries) < telemetry.LogCapacity {
 		b.entries = append(b.entries, entry)
 	} else {
 		b.entries[b.start] = entry
-		b.start = (b.start + 1) % 5000
+		b.start = (b.start + 1) % telemetry.LogCapacity
 	}
 }
 
 func (b *logBuffer) snapshot(after int64, limit int) []telemetry.LogEntry {
+	page, _ := b.page(telemetry.LogPageRequest{After: after, Limit: min(max(limit, 1), telemetry.LogPageSize)})
+	return page.Entries
+}
+
+func (b *logBuffer) page(q telemetry.LogPageRequest) (telemetry.LogPage, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	result := []telemetry.LogEntry{}
-	limit = min(max(limit, 1), 200)
-	for j := 0; j < len(b.entries) && len(result) < limit; j++ {
-		entry := b.entries[(b.start+j)%len(b.entries)]
-		if entry.Seq > after {
-			result = append(result, entry)
-		}
+	if q.After < 0 || q.Through < 0 || q.Limit < 1 || q.Limit > telemetry.LogPageSize {
+		return telemetry.LogPage{}, errors.New("日志查询范围无效")
 	}
-	return result
+	p := telemetry.LogPage{Source: b.source, Oldest: b.seq - int64(len(b.entries)) + 1, High: b.seq, Entries: []telemetry.LogEntry{}}
+	if q.Through != 0 {
+		if q.Source != b.source || q.Through > b.seq {
+			return telemetry.LogPage{}, errors.New("日志来源已更换，请重新读取")
+		}
+		p.High = q.Through
+	} else if q.Source != "" && q.Source != b.source {
+		q.After = 0
+	}
+	for i := max(q.After-p.Oldest+1, 0); i < int64(len(b.entries)) && p.Oldest+i <= p.High && len(p.Entries) < q.Limit; i++ {
+		p.Entries = append(p.Entries, b.entries[(b.start+int(i))%len(b.entries)])
+	}
+	return p, nil
+}
+
+func (h *Host) LogPage(ctx context.Context, q telemetry.LogPageRequest) (telemetry.LogPage, error) {
+	if ctx.Err() != nil {
+		return telemetry.LogPage{}, errCanceled
+	}
+	return h.logs.page(q)
 }
 
 func (h *Host) Logs(ctx context.Context, after int64, limit int) ([]telemetry.LogEntry, error) {

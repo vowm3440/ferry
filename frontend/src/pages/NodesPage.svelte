@@ -3,9 +3,11 @@
   import ConfirmDialog from '../lib/components/ConfirmDialog.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import LazyView from '../lib/components/LazyView.svelte';
   import Segmented from '../lib/components/Segmented.svelte';
   import Switch from '../lib/components/Switch.svelte';
   import { i18n, tr } from '../lib/i18n/index.svelte';
+  import { lazyComponent } from '../lib/lazy-component';
   import { buildGroupViews, latencyTargets, type MemberView, type NodeFilter, type NodeSort } from '../lib/nodes-view';
   import { caps } from '../lib/stores/caps.svelte';
   import { core } from '../lib/stores/core.svelte';
@@ -15,8 +17,8 @@
   import GroupDialog from './nodes/GroupDialog.svelte';
   import GroupSection from './nodes/GroupSection.svelte';
   import NodeDetourDialog from './nodes/NodeDetourDialog.svelte';
-  import NodeEditorDialog from './nodes/NodeEditorDialog.svelte';
-  import NodeInspectDialog from './nodes/NodeInspectDialog.svelte';
+  const loadEditor = lazyComponent(() => import('./nodes/NodeEditorDialog.svelte'));
+  const loadInspector = lazyComponent(() => import('./nodes/NodeInspectDialog.svelte'));
 
   let query = $state('');
   let sort = $state<NodeSort>('default');
@@ -331,33 +333,39 @@
   {/if}
 </section>
 
-<GroupDialog
-  open={groupDialogOpen}
-  target={editingGroup}
-  list={nodes.list}
-  onclose={() => (groupDialogOpen = false)}
-/>
+{#if groupDialogOpen}
+  <GroupDialog
+    open={groupDialogOpen}
+    target={editingGroup}
+    list={nodes.list}
+    onclose={() => (groupDialogOpen = false)}
+  />
+{/if}
 
-<NodeDetourDialog
-  open={detourDialogOpen}
-  target={editingDetourNode}
-  list={nodes.list}
-  onclose={() => (detourDialogOpen = false)}
-/>
+{#if detourDialogOpen}
+  <NodeDetourDialog
+    open={detourDialogOpen}
+    target={editingDetourNode}
+    list={nodes.list}
+    onclose={() => (detourDialogOpen = false)}
+  />
+{/if}
 
-<NodeEditorDialog
-  open={nodeDialogOpen}
-  target={editingNode}
-  {cloneMode}
-  list={nodes.list}
-  onclose={() => (nodeDialogOpen = false)}
-/>
+{#if nodeDialogOpen}
+  <LazyView load={loadEditor} title={tr('节点编辑器', 'Node Editor')} onclose={() => (nodeDialogOpen = false)}>
+    {#snippet children(NodeEditorDialog)}
+      <NodeEditorDialog open target={editingNode} {cloneMode} list={nodes.list} onclose={() => (nodeDialogOpen = false)} />
+    {/snippet}
+  </LazyView>
+{/if}
 
-<NodeInspectDialog
-  open={inspectDialogOpen}
-  target={inspectingNode}
-  onclose={() => (inspectDialogOpen = false)}
-/>
+{#if inspectDialogOpen}
+  <LazyView load={loadInspector} title={tr('节点检查', 'Node Inspector')} onclose={() => (inspectDialogOpen = false)}>
+    {#snippet children(NodeInspectDialog)}
+      <NodeInspectDialog open target={inspectingNode} onclose={() => (inspectDialogOpen = false)} />
+    {/snippet}
+  </LazyView>
+{/if}
 
 <ConfirmDialog
   open={confirmPrune}

@@ -53,6 +53,7 @@
   .traffic {
     display: flex;
     flex-direction: column;
+    contain: layout paint;
   }
 
   /* 与左侧卡片等高时，曲线贴底，不在卡片底部留一块空白。 */

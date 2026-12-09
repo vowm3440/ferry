@@ -16,6 +16,7 @@ export interface CoreState {
   coreVersion: string;
   serviceMode: boolean;
   restartCount?: number;
+  coreInstanceId?: string;
   error?: string;
 }
 
@@ -36,6 +37,7 @@ export interface Traffic {
   upHistory: number[];
   downHistory: number[];
   topApps?: AppUsage[];
+  summary?: boolean;
 }
 
 /** Nodes.List() 里的节点（internal/app.Node）。 */
@@ -84,6 +86,8 @@ export interface Group {
   name: string;
   type: string;
   members: string[];
+  declaredMembers?: string[];
+  implicitBlock?: boolean;
   selected?: string;
   testUrl: string;
   intervalMin: number;
@@ -261,6 +265,8 @@ export interface SettingsValue {
 export const EVENT_CORE_STATE = 'core:state';
 export const EVENT_TRAFFIC = 'traffic';
 export const EVENT_CONNECTIONS = 'connections:snapshot';
+export const EVENT_CONNECTION_FRAME = 'connections:frame';
+export const EVENT_TELEMETRY_RESUME = 'telemetry:resume';
 export const EVENT_LOGS = 'logs:entry';
 export const EVENT_LATENCY = 'nodes:latency';
 export const EVENT_SUBS_PROGRESS = 'subs:progress';
@@ -273,6 +279,8 @@ export type BackendEvent =
   | typeof EVENT_CORE_STATE
   | typeof EVENT_TRAFFIC
   | typeof EVENT_CONNECTIONS
+  | typeof EVENT_CONNECTION_FRAME
+  | typeof EVENT_TELEMETRY_RESUME
   | typeof EVENT_LOGS
   | typeof EVENT_LATENCY
   | typeof EVENT_SUBS_PROGRESS

@@ -1,6 +1,6 @@
 <!-- 配置包工坊（.ferry-pack.json）：无凭据导出/分享/预览/覆写导入规则集、前后置规则、动态正则策略组与 Hosts。 -->
 <script lang="ts">
-  import { copyText, messageOfError, type PackPreview } from '../../lib/api';
+  import { copyText, messageOfError, type PackExportReview, type PackPreview } from '../../lib/api';
   import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import Segmented from '../../lib/components/Segmented.svelte';
@@ -21,6 +21,8 @@
   let packName = $state(tr('我的 Ferry 分流方案', 'My Ferry Routing Pack'));
   let packDesc = $state('');
   let exportedText = $state('');
+  let exportReview = $state.raw<PackExportReview | null>(null);
+  let replacements = $state<Record<string, string>>({});
   let importText = $state('');
   let importMode = $state<'prepend' | 'append' | 'replace'>('prepend');
   let preview = $state.raw<PackPreview | null>(null);
@@ -43,9 +45,23 @@
     busy = true;
     error = '';
     try {
-      exportedText = await backend.rulesExportPack(packName, packDesc);
+      exportedText = '';
+      let review = exportReview;
+      if (review === null) {
+        review = await backend.rulesPreviewPackExport();
+        if (review.ruleSets.length || review.probeGroups.length) {
+          replacements = Object.fromEntries(review.ruleSets.map((item) => [item.id, '']));
+          exportReview = review;
+          return;
+        }
+      }
+      exportedText = await backend.rulesExportPackWithOptions(packName, packDesc, {
+        revision: review.revision, ruleSetURLs: { ...replacements },
+      });
       toasts.ok(tr('已生成不含节点凭据的 .ferry-pack.json 配置包', 'Generated credential-free .ferry-pack.json'));
     } catch (e: unknown) {
+      exportReview = null;
+      replacements = {};
       error = messageOfError(e);
     } finally {
       busy = false;
@@ -102,20 +118,35 @@
 
 <Dialog open title={tr('配置包工坊 (.ferry-pack.json)', 'Ferry Pack Workshop (.ferry-pack.json)')} {busy} width={580} onclose={onclose}>
   <div class="box">
-    <Segmented options={tabOptions} value={tab} label={tr('配置包操作', 'Pack action')} onchange={(v) => { tab = v; error = ''; }} />
+    <Segmented options={tabOptions} value={tab} label={tr('配置包操作', 'Pack action')} onchange={(v) => { tab = v; error = ''; exportReview = null; replacements = {}; exportedText = ''; }} />
 
     {#if tab === 'export'}
       <p class="muted desc">{tr('导出当前自定义规则、规则集、应用分组、动态正则策略组模板、分流 DNS 与 Hosts（绝不包含任何节点地址或密码）。', 'Exports custom rules, rule-sets, app groups, dynamic regex groups, split DNS, and hosts (zero node credentials).')}</p>
       <div class="row2">
         <label class="field">
           <span class="label">{tr('方案名称', 'Pack Name')}</span>
-          <input class="control" type="text" maxlength="128" bind:value={packName} />
+          <input class="control" type="text" maxlength="128" bind:value={packName} oninput={() => { exportedText = ''; }} />
         </label>
         <label class="field">
           <span class="label">{tr('简短说明（可选）', 'Description (optional)')}</span>
-          <input class="control" type="text" maxlength="256" bind:value={packDesc} />
+          <input class="control" type="text" maxlength="256" bind:value={packDesc} oninput={() => { exportedText = ''; }} />
         </label>
       </div>
+      {#if exportReview !== null}
+        <div class="preview" role="group" aria-label={tr('私有链接导出范围', 'Private link export choices')}>
+          <p>{tr('输入无查询串的公开替代地址，或留空以排除该规则集及整条关联规则。', 'Enter a public replacement without a query, or leave it blank to omit the set and every dependent rule.')}</p>
+          {#each exportReview.ruleSets as item (item.id)}
+            <label class="field">
+              <span class="label">{item.id} · {tr(`路由 ${item.routeRules} 条，DNS ${item.dnsRules} 条`, `${item.routeRules} routing and ${item.dnsRules} DNS rules`)}</span>
+              <input class="control" type="url" autocomplete="off" maxlength="2048" placeholder="https://example.org/public.srs"
+                bind:value={replacements[item.id]} oninput={() => { exportedText = ''; }} />
+            </label>
+          {/each}
+          {#if exportReview.probeGroups.length}
+            <p>{tr('这些组将使用默认测速地址', 'These groups will use the default probe URL')} · {exportReview.probeGroups.join(', ')}</p>
+          {/if}
+        </div>
+      {/if}
       {#if exportedText !== ''}
         <textarea class="control mono area" rows="9" readonly value={exportedText}></textarea>
       {/if}
@@ -157,7 +188,7 @@
       {#if exportedText !== ''}
         <button type="button" class="btn" onclick={() => void copyExport()}><Icon name="copy" />{tr('复制 JSON', 'Copy JSON')}</button>
       {/if}
-      <button type="button" class="btn primary" disabled={busy} onclick={() => void doExport()}><Icon name="export" />{tr('生成配置包', 'Generate Pack')}</button>
+      <button type="button" class="btn primary" disabled={busy} onclick={() => void doExport()}><Icon name="export" />{exportReview ? tr('确认范围并生成', 'Confirm and Generate') : tr('生成配置包', 'Generate Pack')}</button>
     {:else}
       <button type="button" class="btn" disabled={busy || importText.trim() === ''} onclick={() => void doPreview()}>{tr('校验预览', 'Preview')}</button>
       <button type="button" class="btn primary" disabled={busy || importText.trim() === ''} onclick={() => void doImport()}><Icon name="import" />{tr('安全导入并应用', 'Import & Apply')}</button>

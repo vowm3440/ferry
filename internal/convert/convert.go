@@ -16,12 +16,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"ferry/internal/safefetch"
 	"ferry/internal/spec"
 	"ferry/internal/spec/policy"
 )
 
 // MaxBytes bounds pasted text and downloaded subscription bodies.
-const MaxBytes = 10 << 20
+const MaxBytes = safefetch.MaxSubscriptionBytes
 
 const maxLabelBytes = 256
 

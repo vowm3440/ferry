@@ -18,14 +18,14 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/sys/windows/registry"
+	"ferry/internal/testutil/reghive"
 )
 
 type step3FakeProxy struct{ enabled bool }
 
-func (p *step3FakeProxy) Enable(int) error               { p.enabled = true; return nil }
-func (p *step3FakeProxy) Disable() error                 { p.enabled = false; return nil }
-func (p *step3FakeProxy) Status() (bool, string, error)  { return p.enabled, "127.0.0.1:7890", nil }
+func (p *step3FakeProxy) Enable(int) error              { p.enabled = true; return nil }
+func (p *step3FakeProxy) Disable() error                { p.enabled = false; return nil }
+func (p *step3FakeProxy) Status() (bool, string, error) { return p.enabled, "127.0.0.1:7890", nil }
 
 type fakeAutoStart struct {
 	enabled bool
@@ -218,16 +218,8 @@ func TestServiceAndTunStatusAndIsolatedRegistryAutoStart(t *testing.T) {
 	if err != nil || tun.Enabled || tun.Running {
 		t.Fatalf("unexpected TunStatus: %+v %v", tun, err)
 	}
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		t.Fatal(err)
-	}
-	auto := &RegistryAutoStart{
-		KeyPath:    `Software\FerryTestAutoStart-` + hex.EncodeToString(b[:]),
-		ValueName:  "Ferry",
-		Executable: filepath.Join(t.TempDir(), "Ferry.exe"),
-	}
-	t.Cleanup(func() { _ = registry.DeleteKey(registry.CURRENT_USER, auto.KeyPath) })
+	auto := NewWindowsAutoStart(filepath.Join(t.TempDir(), "Ferry.exe"))
+	auto.root = reghive.New(t)
 	if on, err := auto.Enabled(); err != nil || on {
 		t.Fatalf("expected disabled initial state: %v %v", on, err)
 	}

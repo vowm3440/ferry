@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"ferry/internal/spec"
 )
 
 func TestHotReloadSettingsAndImmediateLanguage(t *testing.T) {
@@ -105,9 +104,9 @@ func TestAddFromURLWithUAAndUpdateReferenceMigrationWhileRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Add a custom group referencing Tokyo.
-	s.mu.Lock()
-	s.config.Groups = append(s.config.Groups, spec.Group{ID: "my-jp", Name: "MyJP", Type: "select", Members: []string{tokyoID}})
-	s.mu.Unlock()
+	if _,err:=nodesSvc.SaveGroup(ctx,Group{ID:"my-jp",Name:"MyJP",Type:"select",Members:[]string{tokyoID}});err!=nil {
+		t.Fatal(err)
+	}
 
 	version.Store(2)
 	if err := s.Subs().Update(ctx, sub.ID); err != nil {

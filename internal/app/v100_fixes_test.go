@@ -12,7 +12,7 @@ import (
 
 type maintenanceAwareRemote struct {
 	remoteFixture
-	maintaining atomic.Bool
+	maintaining  atomic.Bool
 	svcInstalled atomic.Bool
 	svcStops     atomic.Int32
 	userStarts   atomic.Int32
@@ -57,6 +57,15 @@ func (m *maintenanceAwareRemote) Start(_ context.Context, raw json.RawMessage) e
 
 type uninstallTestSvcCtrl struct {
 	installed *atomic.Bool
+}
+
+func (u *uninstallTestSvcCtrl) Begin(context.Context, string) (ipc.ServiceTransaction, error) {
+	state := u.installed.Load()
+	return &fakeServiceTransaction{apply: u.Uninstall, restore: func() { u.installed.Store(state) }}, nil
+}
+
+func (m *maintenanceAwareRemote) StartInMode(ctx context.Context, raw json.RawMessage, _ bool) error {
+	return m.Start(ctx, raw)
 }
 
 func (u *uninstallTestSvcCtrl) Status() (ServiceStatus, error) {
@@ -163,4 +172,3 @@ type inMemoryStore struct{ data []byte }
 
 func (m *inMemoryStore) Load() ([]byte, error) { return append([]byte(nil), m.data...), nil }
 func (m *inMemoryStore) Save(b []byte) error   { m.data = append([]byte(nil), b...); return nil }
-

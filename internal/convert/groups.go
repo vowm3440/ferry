@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"ferry/internal/safefetch"
 	"ferry/internal/spec"
 	"fmt"
 	"slices"
@@ -40,6 +41,18 @@ type groupResolver struct {
 	visiting map[string]bool
 	failed   map[string]bool
 	skipped  []Skipped
+}
+
+func (r *Result) normalizeImportedProbes() {
+	replaced := false
+	for i := range r.Groups {
+		if safefetch.NormalizeImportedProbe(&r.Groups[i].TestURL) {
+			replaced = true
+		}
+	}
+	if replaced {
+		r.Warnings = append(r.Warnings, safefetch.ProbeReplacementWarning)
+	}
 }
 
 func convertGroups(items []any, format string, names map[string]string) ([]spec.Group, []Skipped, error) {
@@ -171,7 +184,7 @@ func readGroupProbeFields(raw map[string]any, format string, isFallback bool, g 
 	if value, exists := raw["url"]; exists && value != nil {
 		text, ok := value.(string)
 		if !ok {
-			return "分组测速地址无效，已跳过"
+			text = "invalid"
 		}
 		g.url = text
 	}

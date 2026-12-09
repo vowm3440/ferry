@@ -31,7 +31,8 @@
   const busy = $derived(nodes.isSwitching(groupId, member.id));
   /** 任意一次切换进行中时所有「使用」按钮都暂不响应；用 aria-disabled 才不会丢掉键盘焦点。 */
   const waiting = $derived(nodes.switching !== '');
-  const canClickCard = $derived(manual && isNode && !member.selected && selectable && !waiting);
+  const canChoose = $derived(manual && (isNode || member.kind === 'builtin') && (!member.selected || member.implicitBlock === true));
+  const canClickCard = $derived(canChoose && selectable && !waiting);
   const favoriteLabel = $derived(
     member.favorite ? tr(`取消收藏 ${member.name}`, `Unfavorite ${member.name}`) : tr(`收藏 ${member.name}`, `Favorite ${member.name}`),
   );
@@ -188,16 +189,16 @@
         <span class="pill" title={tr('分组里引用了不存在的成员 id', 'Group references a missing member ID')}>{tr('未识别', 'Missing')}</span>
       {/if}
 
-      {#if manual && isNode && !member.selected}
+      {#if canChoose}
         <button
           type="button"
           class="btn sm use"
           disabled={!selectable}
           aria-disabled={waiting}
-          aria-label={tr(`使用节点 ${member.name}`, `Use node ${member.name}`)}
+          aria-label={member.implicitBlock ? tr('保持拦截', 'Keep blocking') : tr(`使用节点 ${member.name}`, `Use node ${member.name}`)}
           onclick={() => void use()}
         >
-          {busy ? tr('切换中…', 'Switching…') : tr('使用', 'Use')}
+          {busy ? tr('切换中…', 'Switching…') : member.implicitBlock ? tr('保持拦截', 'Keep blocking') : tr('使用', 'Use')}
         </button>
       {/if}
     </div>

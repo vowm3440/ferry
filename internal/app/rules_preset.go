@@ -89,8 +89,8 @@ func (r *Rules) preparePresetRuleSets(ctx context.Context, config spec.RunSpec) 
 
 func (r *Rules) commitPreset(ctx context.Context, opts routing.LazyPresetOptions) (spec.RunSpec, error) {
 	r.session.mu.Lock()
-	next := r.session.snapshot()
-	built, err := routing.BuildLazyPreset(next.Config, opts)
+	next := r.session.declaredSnapshot()
+	built, err := routing.BuildDeclaredLazyPreset(next.Config, opts)
 	if err == nil {
 		next.Config = built
 		syncDynamicGroups(&next)
@@ -99,10 +99,7 @@ func (r *Rules) commitPreset(ctx context.Context, opts routing.LazyPresetOptions
 		if next.Settings.RuleSetUpdateHours <= 0 {
 			next.Settings.RuleSetUpdateHours = 24
 		}
-		err = validateImportedConfig(next.Config)
-	}
-	if err == nil {
-		err = r.session.reconfigure(ctx, next)
+		err = r.session.reconfigureDeclared(ctx, next)
 	}
 	version := r.session.revision
 	sets := slices.Clone(next.Config.RuleSets)

@@ -30,23 +30,8 @@ func (p *Process) CloseConnection(ctx context.Context, id string) error {
 	return client.CloseConnection(ctx, id)
 }
 func (p *Process) Logs(ctx context.Context, after int64, limit int) ([]telemetry.LogEntry, error) {
-	p.mu.Lock()
-	client, base := p.client, p.logBase
-	p.mu.Unlock()
-	if client == nil {
-		return []telemetry.LogEntry{}, nil
-	}
-	entries, err := client.Logs(ctx, max(0, after-base), limit)
-	if err != nil {
-		return nil, err
-	}
-	p.mu.Lock()
-	for i := range entries {
-		entries[i].Seq += base
-		p.logHigh = max(p.logHigh, entries[i].Seq)
-	}
-	p.mu.Unlock()
-	return entries, nil
+	page, err := p.LogPage(ctx, telemetry.LogPageRequest{After: after, Limit: limit})
+	return page.Entries, err
 }
 func (p *Process) SetLogLevel(ctx context.Context, level string) error {
 	client := p.currentClient()

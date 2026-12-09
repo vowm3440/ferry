@@ -26,6 +26,8 @@ import { SUCCESS, failureMessage, type ActionResult } from '../result';
 export type CorePending = 'start' | 'stop' | 'restart' | 'mode' | 'configure';
 
 const UPTIME_TICK_MS = 1000;
+const UPTIME_SLOW_TICK_MS = 15_000;
+const ONE_HOUR_MS = 3_600_000;
 
 class CoreStore {
   state = $state.raw<CoreState | null>(null);
@@ -53,10 +55,18 @@ class CoreStore {
   #timer: number | null = null;
   #uptimeBase = 0;
   #uptimeAt = 0;
+  #overviewActive = true;
 
   readonly #onVisible = (): void => {
+    this.#syncTimer();
     if (document.visibilityState === 'visible') void this.refresh();
   };
+
+  setOverviewActive(active: boolean): void {
+    if (this.#overviewActive === active) return;
+    this.#overviewActive = active;
+    this.#syncTimer();
+  }
 
   async attach(backend: Backend): Promise<void> {
     this.detach();
@@ -64,10 +74,19 @@ class CoreStore {
     this.#offs = [
       backend.on(EVENT_CORE_STATE, (payload) => this.#applyState(parseCoreState(payload))),
       backend.on(EVENT_TRAFFIC, (payload) => {
-        this.traffic = parseTraffic(payload);
+        const next = parseTraffic(payload);
+        if (next.summary && this.traffic !== null) {
+          this.traffic = {
+            ...next,
+            upHistory: this.traffic.upHistory,
+            downHistory: this.traffic.downHistory,
+            ...(this.traffic.topApps ? { topApps: this.traffic.topApps } : {}),
+          };
+          return;
+        }
+        this.traffic = next;
       }),
     ];
-    this.#timer = window.setInterval(() => this.#tick(), UPTIME_TICK_MS);
     document.addEventListener('visibilitychange', this.#onVisible);
     await this.refresh();
   }
@@ -75,10 +94,7 @@ class CoreStore {
   detach(): void {
     for (const off of this.#offs) off();
     this.#offs = [];
-    if (this.#timer !== null) {
-      window.clearInterval(this.#timer);
-      this.#timer = null;
-    }
+    this.#clearTimer();
     document.removeEventListener('visibilitychange', this.#onVisible);
     this.#backend = null;
     this.state = null;
@@ -115,14 +131,28 @@ class CoreStore {
     this.#uptimeBase = state.uptimeMs;
     this.#uptimeAt = Date.now();
     this.uptimeMs = isCoreRunning(state.status) ? state.uptimeMs : 0;
+    this.#syncTimer();
   }
 
-  #tick(): void {
+  #clearTimer(): void {
+    if (this.#timer !== null) {
+      window.clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+  }
+
+  #syncTimer(): void {
+    this.#clearTimer();
     if (!this.running) {
       if (this.uptimeMs !== 0) this.uptimeMs = 0;
       return;
     }
+    if (!this.#overviewActive || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+      return;
+    }
     this.uptimeMs = this.#uptimeBase + (Date.now() - this.#uptimeAt);
+    const delay = this.uptimeMs >= ONE_HOUR_MS ? UPTIME_SLOW_TICK_MS : UPTIME_TICK_MS;
+    this.#timer = window.setTimeout(() => this.#syncTimer(), delay);
   }
 
   async #run(

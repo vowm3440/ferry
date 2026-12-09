@@ -16,7 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func loadSession(remote app.Remote) (*app.Session, error) {
+func loadSession(remote app.Remote, handoff bool) (*app.Session, error) {
 	directory := os.Getenv("FERRY_CONFIG_DIR")
 	if directory == "" {
 		local := os.Getenv("LOCALAPPDATA")
@@ -29,7 +29,20 @@ func loadSession(remote app.Remote) (*app.Session, error) {
 		return nil, errors.New("配置目录须为绝对路径")
 	}
 	proxy := sysproxy.NewWindows(store.New(filepath.Join(directory, "proxy-restore.dat")))
-	session, err := app.NewRecoveredSession(remote, store.New(filepath.Join(directory, "state.dat")), proxy)
+	var session *app.Session
+	var err error
+	storage := store.New(filepath.Join(directory, "state.dat"))
+	if handoff {
+		err = proxy.LoadForHandoff()
+		if err == nil {
+			session, err = app.NewPersistentSession(remote, storage)
+		}
+		if err == nil {
+			session.SetProxyController(proxy)
+		}
+	} else {
+		session, err = app.NewRecoveredSession(remote, storage, proxy)
+	}
 	if err != nil {
 		return nil, err
 	}

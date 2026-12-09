@@ -21,9 +21,10 @@ export interface NodeFilter {
   readonly sort: NodeSort;
 }
 
-export type MemberKind = 'node' | 'group' | 'unknown';
+export type MemberKind = 'node' | 'group' | 'builtin' | 'unknown';
 
 export interface MemberView {
+  readonly implicitBlock?: boolean;
   readonly id: string;
   readonly name: string;
   readonly kind: MemberKind;
@@ -183,13 +184,21 @@ function groupMember(group: Group, selected: boolean): MemberView {
   };
 }
 
-function unknownMember(id: string, selected: boolean): MemberView {
+export function builtinMemberName(id: string): string {
+  if (id === '__block') return t('拦截', 'Block');
+  if (id === '__direct') return t('直连', 'Direct');
+  return '';
+}
+
+function otherMember(id: string, selected: boolean, implicitBlock: boolean): MemberView {
+  const builtin = builtinMemberName(id);
   return {
     id,
-    name: id,
-    kind: 'unknown',
-    protocol: t('未知成员', 'Unknown'),
-    badge: '?',
+    name: builtin || id,
+    kind: builtin ? 'builtin' : 'unknown',
+    protocol: builtin ? t('内置出口', 'Built-in outbound') : t('未知成员', 'Unknown'),
+    badge: id === '__block' ? 'BLOCK' : id === '__direct' ? 'DIRECT' : '?',
+    ...(id === '__block' && selected && implicitBlock ? { implicitBlock: true } : {}),
     region: '',
     address: '',
     detour: '',
@@ -206,12 +215,12 @@ interface Lookup {
   readonly groups: ReadonlyMap<string, Group>;
 }
 
-function resolveMember(id: string, lookup: Lookup, selected: boolean): MemberView {
+function resolveMember(id: string, lookup: Lookup, selected: boolean, implicitBlock = false): MemberView {
   const node = lookup.nodes.get(id);
   if (node !== undefined) return nodeMember(node, selected);
   const group = lookup.groups.get(id);
   if (group !== undefined) return groupMember(group, selected);
-  return unknownMember(id, selected);
+  return otherMember(id, selected, implicitBlock);
 }
 
 /** 延迟排序的档位：有数值的在前（测速中沿用上一次的数值），然后是超时，最后是没测过的。 */
@@ -245,7 +254,7 @@ function applyFilter(members: readonly MemberView[], filter: NodeFilter): Member
 function toGroupView(group: Group, lookup: Lookup, filter: NodeFilter): GroupView {
   const kind = groupKind(group.type);
   const selectedId = kind === 'select' ? (group.selected ?? '') : '';
-  const members = group.members.map((id) => resolveMember(id, lookup, selectedId !== '' && id === selectedId));
+  const members = group.members.map((id) => resolveMember(id, lookup, selectedId === id, group.implicitBlock));
   const selected = members.find((member) => member.selected);
   const isDynamic = Boolean(group.matchRegex || group.excludeRegex || (group.sourceSubIds && group.sourceSubIds.length > 0));
   return {

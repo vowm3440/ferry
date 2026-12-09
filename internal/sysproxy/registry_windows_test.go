@@ -3,24 +3,15 @@
 package sysproxy
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"ferry/internal/store"
 	"path/filepath"
 	"testing"
 
-	"golang.org/x/sys/windows/registry"
+	"ferry/internal/testutil/reghive"
 )
 
 func TestWindowsRegistryIsolatedKeyRoundTrip(t *testing.T) {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		t.Fatal(err)
-	}
-	keyPath := `Software\FerryTestSysProxy-` + hex.EncodeToString(b[:])
-	t.Cleanup(func() { _ = registry.DeleteKey(registry.CURRENT_USER, keyPath) })
-
-	reg := windowsRegistry{keyPath: keyPath, skipNotify: true}
+	reg := windowsRegistry{root: reghive.New(t), keyPath: settingsKey}
 	empty, err := reg.Read()
 	if err != nil || empty.Present != 0 {
 		t.Fatalf("expected empty missing key read: %+v %v", empty, err)

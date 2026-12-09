@@ -25,51 +25,44 @@ const (
 // Subscription follows docs/plan/api.md. Skipped is only filled in the value
 // returned by an import; it explains lines that were not imported.
 type Subscription struct {
-	ID            string            `json:"id"`
-	Name          string            `json:"name"`
-	URLMasked     string            `json:"urlMasked"`
-	NodeCount     int               `json:"nodeCount"`
-	GroupCount    int               `json:"groupCount"`
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	URLMasked      string            `json:"urlMasked"`
+	NodeCount      int               `json:"nodeCount"`
+	GroupCount     int               `json:"groupCount"`
 	UsedBytes      int64             `json:"usedBytes"`
 	TotalBytes     int64             `json:"totalBytes"`
 	RemainingBytes int64             `json:"remainingBytes,omitempty"`
 	ExpiresAt      int64             `json:"expiresAt"`
-	LastUpdatedAt int64             `json:"lastUpdatedAt"`
-	IntervalHours int               `json:"intervalHours"`
-	AutoUpdate    bool              `json:"autoUpdate"`
-	UserAgent     string            `json:"userAgent"`
-	Status        string            `json:"status"`
-	Error         string            `json:"error,omitempty"`
-	Skipped       []convert.Skipped `json:"skipped,omitempty"`
-	Warnings      []string          `json:"warnings,omitempty"`
-	Filter        SubFilter         `json:"filter,omitempty"`
-	WebPageURL    string            `json:"webPageUrl,omitempty"`
-	SupportURL    string            `json:"supportUrl,omitempty"`
-	Announce      string            `json:"announce,omitempty"`
+	LastUpdatedAt  int64             `json:"lastUpdatedAt"`
+	IntervalHours  int               `json:"intervalHours"`
+	AutoUpdate     bool              `json:"autoUpdate"`
+	UserAgent      string            `json:"userAgent"`
+	Status         string            `json:"status"`
+	Error          string            `json:"error,omitempty"`
+	Skipped        []convert.Skipped `json:"skipped,omitempty"`
+	Warnings       []string          `json:"warnings,omitempty"`
+	Filter         SubFilter         `json:"filter,omitempty"`
+	WebPageURL     string            `json:"webPageUrl,omitempty"`
+	SupportURL     string            `json:"supportUrl,omitempty"`
+	Announce       string            `json:"announce,omitempty"`
 }
 
 // subscription is the session record: the public value plus the nodes it owns.
 type subscription struct {
-	view     Subscription
-	nodeIDs  []string
-	rawNodes []spec.Node
-	groupIDs []string
-	url      string
-	customUA string
-	filter   SubFilter
+	shadowedNodeIDs []string
+	sourceRefs      []string
+	rawGroups       []spec.Group
+	view            Subscription
+	nodeIDs         []string
+	rawNodes        []spec.Node
+	groupIDs        []string
+	url             string
+	customUA        string
+	filter          SubFilter
 }
 
-func cloneSpecNodes(nodes []spec.Node) []spec.Node {
-	if len(nodes) == 0 {
-		return nil
-	}
-	out := make([]spec.Node, len(nodes))
-	for i, n := range nodes {
-		n.Outbound = slices.Clone(n.Outbound)
-		out[i] = n
-	}
-	return out
-}
+func cloneSpecNodes(nodes []spec.Node) []spec.Node { return spec.CloneNodes(nodes) }
 
 type Subs struct{ session *Session }
 
@@ -82,7 +75,7 @@ func (s *Subs) List(context.Context) ([]Subscription, error) {
 	list := make([]Subscription, 0, len(s.session.subs))
 	for i := range s.session.subs {
 		backfillSubUsage(&s.session.subs[i], s.session.config.Nodes)
-		list = append(list, s.session.subs[i].view)
+		list = append(list, s.session.subs[i].view.clone())
 	}
 	return list, nil
 }
@@ -105,24 +98,16 @@ func (s *Subs) AddFromText(ctx context.Context, name, text string) (Subscription
 func (s *Subs) add(ctx context.Context, name string, parsed convert.Result, source, customUA string, view Subscription) (Subscription, error) {
 	s.session.mu.Lock()
 	defer s.session.mu.Unlock()
-	config := s.session.config
-	if len(s.session.subs) == 0 {
-		// Nodes that came from a developer configuration are replaced, not merged.
-		// Preserve arrays on the wire: the core deliberately rejects JSON null.
-		config.Nodes, config.Groups = []spec.Node{}, []spec.Group{}
+	next := s.session.declaredSnapshot()
+	if len(next.Subs) == 0 {
+		prepareFirstSubscription(&next)
 	}
-	fresh, skipped := withoutExisting(parsed, config.Nodes)
+	fresh, groups, skipped := uniqueSourceObjects(parsed, reservedSourceIDs(next, ""))
 	if len(fresh) == 0 {
 		return Subscription{}, noNodesError(skipped)
 	}
-	config.Nodes = append(slices.Clone(config.Nodes), fresh...)
-	groupIDs := mergeImportedGroups(&config, parsed.Groups)
-	if len(config.Nodes) > spec.MaxNodes {
-		return Subscription{}, errors.New("节点数量超过限制（最多 " + strconv.Itoa(spec.MaxNodes) + " 个）")
-	}
-	if err := validateImportedConfig(config); err != nil {
-		return Subscription{}, err
-	}
+	next.Config.Nodes = append(next.Config.Nodes, spec.CloneNodes(fresh)...)
+	groupIDs := mergeImportedGroups(&next.Config, spec.CloneGroups(groups))
 	id, err := newSubID()
 	if err != nil {
 		return Subscription{}, err
@@ -131,15 +116,18 @@ func (s *Subs) add(ctx context.Context, name string, parsed convert.Result, sour
 	view.GroupCount = len(groupIDs)
 	view.Warnings = mergeSubWarnings(view.Warnings, parsed.Warnings)
 	view.LastUpdatedAt, view.Status = time.Now().UnixMilli(), "ok"
-	next := s.session.snapshot()
-	next.Config = config
 	next.Subs = append(next.Subs, savedSubscription{
-		View: view, NodeIDs: nodeIDs(fresh), RawNodes: cloneSpecNodes(fresh),
-		GroupIDs: groupIDs, URL: source, CustomUA: customUA, Filter: view.Filter,
+		View: view, NodeIDs: nodeIDs(fresh), RawNodes: cloneSpecNodes(fresh), SourceRefs: sourceReferences(fresh, groups),
+		GroupIDs: groupIDs, RawGroups: spec.CloneGroups(groups), URL: source, CustomUA: customUA, Filter: view.Filter,
 	})
+	if !validSourceFragment(next.Subs[len(next.Subs)-1]) {
+		return Subscription{}, errReferences
+	}
+	deleted := map[string]bool{}
+	includeDeletedSources(next, deleted)
+	purgeReferences(&next, deleted)
 	syncDynamicGroups(&next)
-	next.Selected = filterValidSelections(next.Config, next.Selected)
-	if err := s.session.reconfigure(ctx, next); err != nil {
+	if err := s.session.reconfigureDeclared(ctx, next); err != nil {
 		return Subscription{}, err
 	}
 	view.Skipped = skipped
@@ -148,13 +136,14 @@ func (s *Subs) add(ctx context.Context, name string, parsed convert.Result, sour
 
 func filterValidSelections(cfg spec.RunSpec, sel map[string]string) map[string]string {
 	out := map[string]string{}
-	if len(cfg.Groups) == 0 {
+	if !slices.ContainsFunc(cfg.Groups, func(g spec.Group) bool { return g.ID == "proxy" }) {
+		// The built-in selector preference is retained when custom groups
+		// temporarily take its place. Only actual groups reach the core.
 		if target := sel["proxy"]; target != "" {
 			if slices.ContainsFunc(cfg.Nodes, func(n spec.Node) bool { return n.ID == target }) {
 				out["proxy"] = target
 			}
 		}
-		return out
 	}
 	for _, g := range cfg.Groups {
 		if g.Type == "select" {
@@ -201,21 +190,28 @@ func (s *Subs) Remove(ctx context.Context, id string) error {
 	if index < 0 {
 		return errors.New("订阅不存在")
 	}
-	owned := s.session.subs[index].nodeIDs
-	next := s.session.snapshot()
-	next.Config.Nodes = slices.DeleteFunc(slices.Clone(next.Config.Nodes), func(node spec.Node) bool { return slices.Contains(owned, node.ID) })
-	ownedGroups := s.session.subs[index].groupIDs
-	next.Config.Groups = slices.DeleteFunc(slices.Clone(next.Config.Groups), func(group spec.Group) bool { return slices.Contains(ownedGroups, group.ID) })
+	next := s.session.declaredSnapshot()
+	sub := next.Subs[index]
+	removed := map[string]bool{}
+	for _, n := range sub.ownedSourceNodes() {
+		removed[n.ID] = true
+	}
+	for _, id := range sub.NodeIDs {
+		removed[id] = true
+	}
+	for _, g := range sub.RawGroups {
+		removed[g.ID] = true
+	}
+	for _, id := range sub.GroupIDs {
+		removed[id] = true
+	}
+	next.Config.Nodes = slices.DeleteFunc(next.Config.Nodes, func(n spec.Node) bool { return removed[n.ID] })
+	next.Config.Groups = slices.DeleteFunc(next.Config.Groups, func(g spec.Group) bool { return removed[g.ID] })
 	next.Subs = slices.Delete(next.Subs, index, index+1)
+	purgeReferences(&next, removed)
+	removeDynamicSource(&next, id)
 	syncDynamicGroups(&next)
-	if err := next.Config.Validate(); err != nil {
-		return errors.New("其它分组、前置代理、额外入站或规则仍引用此订阅，请先移除对应引用")
-	}
-	for _, nodeID := range owned {
-		delete(next.Favorites, nodeID)
-	}
-	next.Selected = filterValidSelections(next.Config, next.Selected)
-	return s.session.reconfigure(ctx, next)
+	return s.session.reconfigureDeclared(ctx, next)
 }
 
 func subName(name string) (string, error) {
@@ -229,22 +225,54 @@ func subName(name string) (string, error) {
 	return name, nil
 }
 
-// withoutExisting drops nodes the session already has and records why.
-func withoutExisting(parsed convert.Result, existing []spec.Node) ([]spec.Node, []convert.Skipped) {
-	known := make(map[string]bool, len(existing))
-	for _, node := range existing {
-		known[node.ID] = true
+// IDs remain reserved by the upstream owner even when its active projection
+// omits an object. A second subscription cannot acquire one by racing a filter.
+func reservedSourceIDs(state savedSession, replacing string) map[string]bool {
+	known := map[string]bool{}
+	for _, n := range state.Config.Nodes {
+		known[n.ID] = true
 	}
-	fresh := make([]spec.Node, 0, len(parsed.Nodes))
+	for _, g := range state.Config.Groups {
+		known[g.ID] = true
+	}
+	for _, sub := range state.Subs {
+		for _, n := range sub.ownedSourceNodes() {
+			known[n.ID] = true
+		}
+		for _, g := range sub.RawGroups {
+			known[g.ID] = true
+		}
+	}
+	if i := savedSubIndex(state, replacing); i >= 0 {
+		for _, n := range state.Subs[i].ownedSourceNodes() {
+			delete(known, n.ID)
+		}
+		for _, g := range state.Subs[i].RawGroups {
+			delete(known, g.ID)
+		}
+	}
+	return known
+}
+
+func uniqueSourceObjects(parsed convert.Result, known map[string]bool) ([]spec.Node, []spec.Group, []convert.Skipped) {
+	var fresh []spec.Node
+	var groups []spec.Group
 	skipped := slices.Clone(parsed.Skipped)
-	for _, node := range parsed.Nodes {
-		if known[node.ID] {
-			skipped = append(skipped, convert.Skipped{Reason: "节点已存在：" + node.Tag})
+	for _, n := range parsed.Nodes {
+		if known[n.ID] {
+			skipped = append(skipped, convert.Skipped{Reason: "节点已存在：" + n.Tag})
 			continue
 		}
-		fresh = append(fresh, node)
+		known[n.ID] = true
+		fresh = append(fresh, n)
 	}
-	return fresh, skipped
+	for _, g := range parsed.Groups {
+		if !known[g.ID] {
+			groups = append(groups, g)
+			known[g.ID] = true
+		}
+	}
+	return fresh, groups, skipped
 }
 
 func noNodesError(skipped []convert.Skipped) error {

@@ -24,7 +24,7 @@
   });
 </script>
 
-<section class="card" aria-labelledby="top-apps-title">
+<section class="card top-apps" aria-labelledby="top-apps-title">
   <div class="card-head">
     <span id="top-apps-title">{tr('活跃应用 Top 5', 'Top 5 Active Apps')}</span>
     <button type="button" class="btn sm right" onclick={() => nav.go('conns')}>{tr('查看连接', 'Connections')}</button>
@@ -50,6 +50,10 @@
 </section>
 
 <style>
+  .top-apps {
+    contain: layout paint;
+  }
+
   .list {
     list-style: none;
     margin: 0;

@@ -49,8 +49,8 @@ func TestCompileDetourAndExtraInbounds(t *testing.T) {
 	if len(meta) != len(opts.Route.Rules) {
 		t.Fatalf("CompiledRuleMeta(%d) 与 Route.Rules(%d) 数量不对齐", len(meta), len(opts.Route.Rules))
 	}
-	if meta[2].Kind != "inbound" || meta[2].RuleID != "in-bind-jp" {
-		t.Fatalf("期望第 3 条规则为入站绑定 in-bind-jp，实际 %+v", meta[2])
+	if meta[0].RuleID != "in-bind-blk" || meta[3].Kind != "inbound" || meta[3].RuleID != "in-bind-jp" {
+		t.Fatalf("额外入站阻断及绑定规则顺序不正确: %+v", meta)
 	}
 
 	ctx, cancel := context.WithCancel(service.ExtendContext(include.Context(context.Background())))

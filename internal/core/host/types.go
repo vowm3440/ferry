@@ -2,15 +2,18 @@
 package host
 
 type State struct {
-	Status       string `json:"status"`
-	Mode         string `json:"mode"`
-	UptimeMs     int64  `json:"uptimeMs"`
-	MemoryBytes  int64  `json:"memoryBytes"`
-	Version      string `json:"version"`
-	CoreVersion  string `json:"coreVersion"`
-	ServiceMode  bool   `json:"serviceMode"`
-	RestartCount int    `json:"restartCount,omitempty"`
-	Error        string `json:"error,omitempty"`
+	Status         string `json:"status"`
+	Mode           string `json:"mode"`
+	UptimeMs       int64  `json:"uptimeMs"`
+	MemoryBytes    int64  `json:"memoryBytes"`
+	Version        string `json:"version"`
+	CoreVersion    string `json:"coreVersion"`
+	ServiceMode    bool   `json:"serviceMode"`
+	TunEnabled     bool   `json:"tunEnabled"`
+	MixedPort      uint16 `json:"mixedPort,omitempty"`
+	RestartCount   int    `json:"restartCount"`
+	CoreInstanceID string `json:"coreInstanceId,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 type AppUsage struct {

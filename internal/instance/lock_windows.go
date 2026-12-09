@@ -13,6 +13,8 @@ import (
 
 var ErrRunning = errors.New("Ferry 已在运行，请从系统托盘打开")
 
+var compareObjectHandles = windows.NewLazySystemDLL("kernelbase.dll").NewProc("CompareObjectHandles")
+
 type Lock struct {
 	mu     sync.Mutex
 	handle windows.Handle
@@ -86,4 +88,45 @@ func (l *Lock) Close() error {
 	}
 	l.handle = 0
 	return nil
+}
+
+// Both GUIs retain the same named kernel object until the replacement is ready.
+func (l *Lock) DuplicateForChild() (windows.Handle, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var duplicate windows.Handle
+	process := windows.CurrentProcess()
+	err := windows.DuplicateHandle(process, l.handle, process, &duplicate, windows.SYNCHRONIZE, true, 0)
+	return duplicate, err
+}
+
+func AdoptLease(inherited windows.Handle) (*Lock, error) {
+	name, err := userMutexName()
+	if err != nil {
+		return nil, err
+	}
+	return adoptLease(name, inherited)
+}
+
+func adoptLease(name string, inherited windows.Handle) (*Lock, error) {
+	encoded, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, err
+	}
+	expected, err := windows.OpenMutex(windows.SYNCHRONIZE, false, encoded)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(expected)
+	if err := compareObjectHandles.Find(); err != nil {
+		return nil, err
+	}
+	same, _, _ := compareObjectHandles.Call(uintptr(inherited), uintptr(expected))
+	if same == 0 {
+		return nil, errors.New("窗口交接未持有当前用户实例锁")
+	}
+	if err := windows.SetHandleInformation(inherited, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+		return nil, err
+	}
+	return &Lock{handle: inherited}, nil
 }

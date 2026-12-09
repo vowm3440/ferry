@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createDemoCore } from '../src/lib/api/demo-core.ts';
+import { DemoWorld } from '../src/lib/api/demo-world.ts';
 import {
   ORPHAN_GROUP_ID,
   buildGroupViews,
@@ -60,6 +62,33 @@ const LIST = deepFreeze({
 });
 
 const names = (view) => view.members.map((member) => member.name);
+
+test('blocked selector distinguishes an automatic fallback from a saved block choice', () => {
+  const view = (implicitBlock) => buildGroupViews({
+    groups: [group({ members: ['__block', '__direct'], selected: '__block', implicitBlock })],
+    nodes: [],
+  }, ALL)[0];
+  const implicit = view(true);
+  assert.equal(implicit.selectedName, '拦截');
+  assert.deepEqual(implicit.members.map((member) => [member.id, member.kind, member.name]), [
+    ['__block', 'builtin', '拦截'], ['__direct', 'builtin', '直连'],
+  ]);
+  assert.equal(implicit.members[0].implicitBlock, true);
+  assert.equal(Boolean(view(false).members[0].implicitBlock), false);
+});
+
+test('demo can pin a blocked dynamic group and later choose a matching proxy', async () => {
+  const api = createDemoCore(new DemoWorld());
+  const draft = group({ id: 'filtered', matchRegex: '^never-match$' });
+  const saved = await api.nodesSaveGroup(draft);
+  assert.equal(saved.implicitBlock, true);
+  await api.coreSelectNode('filtered', '__block');
+  const matching = await api.nodesSaveGroup({ ...draft, matchRegex: '.' });
+  assert.equal(matching.selected, '__block');
+  const nodeId = matching.members.find((id) => id !== '__block');
+  await api.coreSelectNode('filtered', nodeId);
+  assert.equal((await api.nodesList()).groups[0].selected, nodeId);
+});
 
 test('协议名称与徽标：已知协议用约定写法，未知协议原样显示', () => {
   assert.equal(protocolLabel('shadowsocks'), 'Shadowsocks');

@@ -90,3 +90,53 @@ func TestTelemetryDeltasPauseAndLogExport(t *testing.T) {
 		t.Fatal("paused logs should remain queryable")
 	}
 }
+
+func TestTelemetryDemandGateAndZeroChangeSkip(t *testing.T) {
+	s, fixture := configured(t)
+	remote := &inspectedRemote{remoteFixture: *fixture}
+	s.remote = remote
+	s.EnableTelemetryDemandGate()
+	ctx := context.Background()
+
+	var deltas []connectionDelta
+	var logBatches [][]telemetry.LogEntry
+	s.SetEmitter(func(name string, value any) {
+		switch name {
+		case "connections:snapshot":
+			deltas = append(deltas, value.(connectionDelta))
+		case "logs:entry":
+			logBatches = append(logBatches, value.([]telemetry.LogEntry))
+		}
+	})
+
+	remote.connections = []telemetry.Connection{{ID: "c1", Host: "a.example", Port: 443, Chain: []string{}}}
+	remote.logs = []telemetry.LogEntry{{Seq: 1, Level: "info", Message: "boot"}}
+
+	// Default overview page: both conns and logs are gated off -> zero pushes.
+	s.PollTelemetry(ctx)
+	s.AppendAppLog("info", "gui-note")
+	if len(deltas) != 0 || len(logBatches) != 0 {
+		t.Fatalf("expected zero telemetry events on overview page, got deltas=%d logs=%d", len(deltas), len(logBatches))
+	}
+
+	// Activate conns page: receives delta-only payload (Items omitted, Delta=true).
+	_ = s.Window().SetViewState(ctx, "conns", true, false)
+	s.PollTelemetry(ctx)
+	if len(deltas) != 1 || !deltas[0].Delta || len(deltas[0].Items) != 0 || len(deltas[0].Added) != 1 {
+		t.Fatalf("expected delta-only added payload, got %+v", deltas)
+	}
+
+	// Unchanged connections: zero-change skip -> no extra event emitted.
+	s.PollTelemetry(ctx)
+	if len(deltas) != 1 {
+		t.Fatalf("expected unchanged poll to skip emit, got %d deltas", len(deltas))
+	}
+
+	// Activate logs page: logs resume pushing while conns stops.
+	_ = s.Window().SetViewState(ctx, "logs", false, true)
+	remote.connections[0].Up = 999
+	s.PollTelemetry(ctx)
+	if len(deltas) != 1 || len(logBatches) != 1 {
+		t.Fatalf("expected logs push and conns gated off, got deltas=%d logs=%d", len(deltas), len(logBatches))
+	}
+}

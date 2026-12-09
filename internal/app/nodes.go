@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"time"
 
 	"ferry/internal/spec"
 	"ferry/internal/spec/policy"
@@ -30,19 +29,21 @@ type Node struct {
 	Favorite      bool   `json:"favorite"`
 }
 type Group struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	Type           string   `json:"type"`
-	Members        []string `json:"members"`
-	Selected       string   `json:"selected,omitempty"`
-	TestURL        string   `json:"testUrl"`
-	IntervalMin    int      `json:"intervalMin"`
-	Tolerance      uint16   `json:"tolerance,omitempty"`
-	InterruptExist bool     `json:"interruptExist,omitempty"`
-	StickyFallback bool     `json:"stickyFallback,omitempty"`
-	MatchRegex     string   `json:"matchRegex,omitempty"`
-	ExcludeRegex   string   `json:"excludeRegex,omitempty"`
-	SourceSubIDs   []string `json:"sourceSubIds,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Type            string   `json:"type"`
+	Members         []string `json:"members"`
+	DeclaredMembers []string `json:"declaredMembers,omitempty"`
+	ImplicitBlock   bool     `json:"implicitBlock,omitempty"`
+	Selected        string   `json:"selected,omitempty"`
+	TestURL         string   `json:"testUrl"`
+	IntervalMin     int      `json:"intervalMin"`
+	Tolerance       uint16   `json:"tolerance,omitempty"`
+	InterruptExist  bool     `json:"interruptExist,omitempty"`
+	StickyFallback  bool     `json:"stickyFallback,omitempty"`
+	MatchRegex      string   `json:"matchRegex,omitempty"`
+	ExcludeRegex    string   `json:"excludeRegex,omitempty"`
+	SourceSubIDs    []string `json:"sourceSubIds,omitempty"`
 }
 type NodeList struct {
 	Groups []Group `json:"groups"`
@@ -59,14 +60,10 @@ func (n *Nodes) List(context.Context) (NodeList, error) {
 		if selected == "" && len(g.Members) > 0 {
 			selected = g.Members[0]
 		}
-		interval, _ := time.ParseDuration(g.Interval) // already validated by RunSpec.
-		list.Groups = append(list.Groups, Group{
-			ID: g.ID, Name: g.Name, Type: g.Type, Members: slices.Clone(g.Members), Selected: selected,
-			TestURL: g.TestURL, IntervalMin: int(interval.Minutes()), Tolerance: g.Tolerance,
-			InterruptExist: g.InterruptExist, StickyFallback: g.StickyFallback,
-			MatchRegex: g.MatchRegex, ExcludeRegex: g.ExcludeRegex,
-			SourceSubIDs: slices.Clone(g.SourceSubIDs),
-		})
+		view := n.groupView(g)
+		view.Selected = selected
+		view.ImplicitBlock = g.Type == "select" && selected == "__block" && n.session.selected[g.ID] == ""
+		list.Groups = append(list.Groups, view)
 	}
 	if len(list.Groups) == 0 && len(n.session.config.Nodes) > 0 {
 		list.Groups = n.defaultGroup()
@@ -80,6 +77,12 @@ func (n *Nodes) List(context.Context) (NodeList, error) {
 		list.Nodes = append(list.Nodes, v)
 	}
 	return list, nil
+}
+
+func (n *Nodes) groupView(g spec.Group) Group {
+	view := specGroupToView(g)
+	view.DeclaredMembers = slices.Clone(n.session.declarations.Members[g.ID])
+	return view
 }
 
 func (n *Nodes) detourLabelMap() map[string]string {
@@ -146,6 +149,17 @@ func (n *Nodes) SetFavorite(_ context.Context, id string, on bool) error {
 		if node.ID == id {
 			next := n.session.snapshot()
 			next.Favorites[id] = on
+			return n.session.commit(next)
+		}
+	}
+	for _, h := range n.session.declarations.HiddenNodes {
+		if h.id() == id {
+			next := n.session.snapshot()
+			if on {
+				saveRef(&next.Declarations.Favorites, id, true)
+			} else {
+				delete(next.Declarations.Favorites, id)
+			}
 			return n.session.commit(next)
 		}
 	}

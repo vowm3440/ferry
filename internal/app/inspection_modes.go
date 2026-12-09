@@ -147,7 +147,7 @@ func (n *Nodes) PruneTimedOut(ctx context.Context) (PruneResult, error) {
 	}
 	n.session.mu.Lock()
 	defer n.session.mu.Unlock()
-	next := n.session.snapshot()
+	next := n.session.declaredSnapshot()
 	protected := protectedNodeRefs(next.Config)
 	removed, skipped := 0, 0
 	for _, id := range timedOut {
@@ -165,11 +165,8 @@ func (n *Nodes) PruneTimedOut(ctx context.Context) (PruneResult, error) {
 		return PruneResult{Removed: 0, Skipped: skipped}, nil
 	}
 	syncDynamicGroups(&next)
-	if err := next.Config.Validate(); err != nil {
-		return PruneResult{}, err
-	}
 	next.Selected = filterValidSelections(next.Config, next.Selected)
-	if err := n.session.reconfigure(ctx, next); err != nil {
+	if err := n.session.reconfigureDeclared(ctx, next); err != nil {
 		return PruneResult{}, err
 	}
 	return PruneResult{Removed: removed, Skipped: skipped}, nil

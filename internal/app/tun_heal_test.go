@@ -125,7 +125,7 @@ func TestNetworkEventsAvoidStartupSelfKillAndDoubleRestart(t *testing.T) {
 	session.mu.Lock()
 	rt := session.ensureSceneRuntimeLocked()
 	rt.lastFingerprint = fpHome
-	rt.lastEvaluatedHash = fpHome.Hash
+	rt.lastAppliedHash = fpHome.Hash
 	rt.fingerprintFn = func() netmon.NetworkFingerprint { return curFP.Load().(netmon.NetworkFingerprint) }
 	session.mu.Unlock()
 

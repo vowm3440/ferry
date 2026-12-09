@@ -1,11 +1,13 @@
-// Package wintrust verifies Windows Authenticode signatures on locked files.
-// A trusted signature proves publisher identity, not a protected installation
-// directory. Callers must separately authorize final paths, directory reparse
-// points, ownership and DACLs, and keep VerifiedFile open while using identity.
+// Package wintrust reads and authenticates local files. On Windows it locks
+// their directory chain and opens the file without write or delete sharing.
 package wintrust
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
+	"math"
 	"sync"
 )
 
@@ -31,6 +33,9 @@ type VerifiedFile struct {
 	identity   FileIdentity
 	signerSPKI string
 	release    *fileRelease
+	reader     io.ReaderAt
+	size       int64
+	verify     func([]spkiPin) (string, error)
 }
 
 type fileRelease struct {
@@ -49,6 +54,40 @@ func Verify(path string, pins []string) (*VerifiedFile, error) {
 		return nil, err
 	}
 	return verifyNative(path, allowed)
+}
+
+// CopyTo reads the complete file from the retained handle, including the last
+// byte. The caller's limit is checked before and during the read.
+func (file *VerifiedFile) CopyTo(dst io.Writer, limit int64) (int64, error) {
+	if file.size < 0 || file.size > limit || limit < 1 || limit == math.MaxInt64 {
+		return 0, ErrUnsafeFile
+	}
+	n, err := io.Copy(dst, io.NewSectionReader(file.reader, 0, limit+1))
+	if err != nil || n != file.size || n > limit {
+		return 0, ErrFileAccess
+	}
+	return n, nil
+}
+
+func (file *VerifiedFile) Digest(limit int64) (string, int64, error) {
+	hash := sha256.New()
+	n, err := file.CopyTo(hash, limit)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), n, nil
+}
+
+// VerifySigner checks publisher trust on the same handle used by Digest.
+func (file *VerifiedFile) VerifySigner(pins []string) (string, error) {
+	allowed, err := parsePins(pins)
+	if err != nil {
+		return "", err
+	}
+	if file.verify == nil {
+		return "", ErrUnsupported
+	}
+	return file.verify(allowed)
 }
 
 // FinalPath is the normalized final DOS path of the locked file handle.

@@ -1,12 +1,15 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, untrack, type Component } from 'svelte';
+  import { CAP_TELEMETRY_DEMAND, CAP_TELEMETRY_STREAM } from './lib/api';
+  import { viewDemand } from './lib/view-demand';
   import BackendNotice from './lib/components/BackendNotice.svelte';
-  import DeepLinkDialog from './lib/components/DeepLinkDialog.svelte';
   import DemoBanner from './lib/components/DemoBanner.svelte';
-  import ShareDialog from './lib/components/ShareDialog.svelte';
+  import LazyView from './lib/components/LazyView.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
   import TitleBar from './lib/components/TitleBar.svelte';
   import Toasts from './lib/components/Toasts.svelte';
+  import { tr } from './lib/i18n/index.svelte';
+  import { lazyComponent, type ComponentLoader } from './lib/lazy-component';
   import { caps } from './lib/stores/caps.svelte';
   import { connection } from './lib/stores/connection.svelte';
   import { conns } from './lib/stores/conns.svelte';
@@ -14,7 +17,7 @@
   import { deepLink } from './lib/stores/deeplink.svelte';
   import { logs } from './lib/stores/logs.svelte';
   import { modal } from './lib/stores/modal.svelte';
-  import { nav, PAGES, type PageId } from './lib/stores/nav.svelte';
+  import { nav, PAGES, pageTitle, type PageId } from './lib/stores/nav.svelte';
   import { nodes } from './lib/stores/nodes.svelte';
   import { rules } from './lib/stores/rules.svelte';
   import { scenes } from './lib/stores/scenes.svelte';
@@ -22,13 +25,20 @@
   import { shareRequest } from './lib/stores/share-request.svelte';
   import { subs } from './lib/stores/subs.svelte';
   import { system } from './lib/stores/system.svelte';
-  import ConnsPage from './pages/ConnsPage.svelte';
-  import LogsPage from './pages/LogsPage.svelte';
-  import NodesPage from './pages/NodesPage.svelte';
   import OverviewPage from './pages/OverviewPage.svelte';
-  import RulesPage from './pages/RulesPage.svelte';
-  import SettingsPage from './pages/SettingsPage.svelte';
-  import SubsPage from './pages/SubsPage.svelte';
+
+  type LazyPageId = Exclude<PageId, 'overview'>;
+
+  const PAGE_LOADERS: Record<LazyPageId, ComponentLoader<Component>> = {
+    nodes: lazyComponent(() => import('./pages/NodesPage.svelte')),
+    subs: lazyComponent(() => import('./pages/SubsPage.svelte')),
+    rules: lazyComponent(() => import('./pages/RulesPage.svelte')),
+    conns: lazyComponent(() => import('./pages/ConnsPage.svelte')),
+    logs: lazyComponent(() => import('./pages/LogsPage.svelte')),
+    settings: lazyComponent(() => import('./pages/SettingsPage.svelte')),
+  };
+  const loadShareDialog = lazyComponent(() => import('./lib/components/ShareDialog.svelte'));
+  const loadDeepLinkDialog = lazyComponent(() => import('./lib/components/DeepLinkDialog.svelte'));
 
   let contentEl = $state<HTMLElement | null>(null);
 
@@ -39,7 +49,14 @@
   const ready = $derived(connection.phase === 'ready');
 
   onMount(() => {
+    const visibility = () => viewDemand.visibility(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', visibility);
+    visibility();
     void connection.connect();
+    return () => {
+      document.removeEventListener('visibilitychange', visibility);
+      viewDemand.configure(null, null, 'overview', '', '');
+    };
   });
 
   // 后端就绪后挂接各 store；断开或退出演示时解除订阅并清空数据。
@@ -74,6 +91,20 @@
       logs.detach();
       system.detach();
     };
+  });
+
+  // 同步当前激活页面到 core 计时器与桌面后端遥测门禁（按需启停连接/日志推送）。
+  $effect(() => {
+    const page = nav.current;
+    const backend = connection.backend;
+    const version = caps.has(CAP_TELEMETRY_STREAM) ? 'v2' : caps.has(CAP_TELEMETRY_DEMAND) ? 'v1' : null;
+    const state = core.state;
+    const instance = [state?.status, state?.coreInstanceId, state?.restartCount].join('/');
+    const lease = document.querySelector('script[data-telemetry-lease]')?.getAttribute('data-telemetry-lease') ?? '';
+    untrack(() => {
+      core.setOverviewActive(page === 'overview');
+      viewDemand.configure(backend, version, page, instance, lease);
+    });
   });
 
   // 内核启动或停止会改变分组的实际选中项，重新读取节点列表。
@@ -119,25 +150,29 @@
       <div class="page"><BackendNotice /></div>
     {:else if nav.current === 'overview'}
       <OverviewPage />
-    {:else if nav.current === 'nodes'}
-      <NodesPage />
-    {:else if nav.current === 'subs'}
-      <SubsPage />
-    {:else if nav.current === 'rules'}
-      <RulesPage />
-    {:else if nav.current === 'conns'}
-      <ConnsPage />
-    {:else if nav.current === 'logs'}
-      <LogsPage />
     {:else}
-      <SettingsPage />
+      {#key nav.current}
+        <LazyView load={PAGE_LOADERS[nav.current]} title={pageTitle(nav.meta)}>
+          {#snippet children(ActivePage)}<ActivePage />{/snippet}
+        </LazyView>
+      {/key}
     {/if}
   </main>
 </div>
 
-{#if ready}
-  <ShareDialog />
-  <DeepLinkDialog />
+{#if ready && shareRequest.target !== null}
+  {#key shareRequest.target}
+    <LazyView load={loadShareDialog} title={tr('分享', 'Share')} onclose={() => shareRequest.close()}>
+      {#snippet children(ShareDialog)}<ShareDialog />{/snippet}
+    </LazyView>
+  {/key}
+{/if}
+{#if ready && deepLink.pending !== null}
+  {#key deepLink.pending}
+    <LazyView load={loadDeepLinkDialog} title={tr('确认导入外部深链', 'Confirm External Deep Link')} onclose={() => deepLink.dismiss()}>
+      {#snippet children(DeepLinkDialog)}<DeepLinkDialog />{/snippet}
+    </LazyView>
+  {/key}
 {/if}
 
 <Toasts />

@@ -237,11 +237,17 @@
   {/if}
 </section>
 
-<UrlImportDialog open={urlOpen} onclose={() => (urlOpen = false)} ondone={onUrlDone} />
-<Dialog open={pasteOpen} title={tr('粘贴节点链接或配置', 'Paste Node URIs or Config')} width={540} busy={subs.importing} backdropClose={false} onclose={() => (pasteOpen = false)}>
-  <PasteImport {locked} {unavailable} embedded ondone={(sub) => { pasteOpen = false; outcome = sub; }} />
-</Dialog>
-<SubEditDialog target={editTarget} onclose={() => (editId = '')} />
+{#if urlOpen}
+  <UrlImportDialog open={urlOpen} onclose={() => (urlOpen = false)} ondone={onUrlDone} />
+{/if}
+{#if pasteOpen}
+  <Dialog open={pasteOpen} title={tr('粘贴节点链接或配置', 'Paste Node URIs or Config')} width={540} busy={subs.importing} backdropClose={false} onclose={() => (pasteOpen = false)}>
+    <PasteImport {locked} {unavailable} embedded ondone={(sub) => { pasteOpen = false; outcome = sub; }} />
+  </Dialog>
+{/if}
+{#if editTarget !== null}
+  <SubEditDialog target={editTarget} onclose={() => (editId = '')} />
+{/if}
 <ConfirmDialog
   open={screenQrConfirm}
   title={tr('屏幕二维码识别', 'Scan Screen QR Code')}

@@ -2,8 +2,7 @@
  * 主题。保存在前端本地（localStorage['ferry.theme']），与 index.html 里的
  * 首屏脚本共用同一个键，避免启动时闪烁。
  *
- * 不依赖 Settings.Set：P0 后端在内核运行时会拒绝一切设置修改，
- * 而切换主题不应受此限制。保存设置时会把当前选择一并写回后端。
+ * 桌面端使用启动偏好；SettingsStore 负责串行持久化并在后端拒绝时恢复已确认的主题。
  */
 
 import { tr } from '../i18n/index.svelte';
@@ -32,7 +31,22 @@ export function isThemeChoice(value: string): value is ThemeChoice {
   return value === 'system' || value === 'dark' || value === 'light';
 }
 
+interface FerryBootPrefs {
+  readonly theme?: string;
+  readonly language?: string;
+}
+
+function readBootPrefs(): FerryBootPrefs | null {
+  if (typeof window === 'undefined') return null;
+  const boot = (window as unknown as { __FERRY_BOOT__?: FerryBootPrefs }).__FERRY_BOOT__;
+  return boot && typeof boot === 'object' ? boot : null;
+}
+
 function readStored(): ThemeChoice {
+  const boot = readBootPrefs();
+  if (boot !== null) {
+    return typeof boot.theme === 'string' && isThemeChoice(boot.theme) ? boot.theme : 'system';
+  }
   try {
     const stored = window.localStorage.getItem(STORAGE_KEY) ?? '';
     return isThemeChoice(stored) ? stored : 'system';
@@ -42,6 +56,8 @@ function readStored(): ThemeChoice {
 }
 
 function writeStored(choice: ThemeChoice): void {
+  // 桌面端由 Go 侧 /theme-init.js 与 Settings.SetTheme 持久化，不触碰 localStorage 以避免启动 StorageService 进程。
+  if (readBootPrefs() !== null) return;
   try {
     window.localStorage.setItem(STORAGE_KEY, choice);
   } catch {
@@ -76,10 +92,14 @@ class ThemeStore {
     this.#apply();
   }
 
-  /** 侧栏的快捷切换：在深色与浅色之间来回。 */
-  toggle(): void {
-    this.set(this.resolved === 'dark' ? 'light' : 'dark');
+  syncFromBackend(value: string): void {
+    if (readBootPrefs() === null) return;
+    if (isThemeChoice(value) && value !== this.choice) {
+      this.choice = value;
+      this.#apply();
+    }
   }
+
 }
 
 export const theme = new ThemeStore();

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
 import { estimateLogRowHeight, variableVirtualRange, virtualRange } from '../src/lib/virtual.ts';
@@ -27,12 +28,45 @@ function contrastRatio(a, b) {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-test('WCAG AA contrast targets for primary button and muted text tokens', () => {
-  assert.ok(contrastRatio('#ffffff', '#4263eb') >= 4.5, 'dark primary button >= 4.5');
-  assert.ok(contrastRatio('#ffffff', '#3b5bdb') >= 4.5, 'dark primary button hover >= 4.5');
-  assert.ok(contrastRatio('#ffffff', '#3c63ef') >= 4.5, 'light primary button >= 4.5');
-  assert.ok(contrastRatio('#8b93a3', '#171a1f') >= 4.5, 'dark --text-3 on --surface >= 4.5');
-  assert.ok(contrastRatio('#666e7d', '#ffffff') >= 4.5, 'light --text-3 on --surface >= 4.5');
+function cssBlock(styles, selector) {
+  const start = styles.indexOf(selector + ' {');
+  assert.notEqual(start, -1, 'missing CSS selector ' + selector);
+  return styles.slice(start + selector.length + 2, styles.indexOf('}', start));
+}
+
+function cssProperty(block, name, fallback) {
+  const value = block.split(';').map((decl) => decl.trim()).find((decl) => decl.startsWith(name + ':'));
+  if (!value && fallback !== undefined) return fallback;
+  assert.ok(value, 'missing CSS declaration ' + name);
+  return value.slice(name.length + 1).trim();
+}
+
+function colorIn(theme, value, seen = new Set()) {
+  const variable = /^var\((--[\w-]+)\)$/.exec(value);
+  if (!variable) {
+    assert.match(value, /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i, 'unresolved theme color ' + value);
+    return value.length === 4 ? '#' + [...value.slice(1)].map((c) => c + c).join('') : value;
+  }
+  assert.ok(!seen.has(variable[1]), 'cyclic theme color');
+  return colorIn(theme, cssProperty(theme, variable[1]), seen.add(variable[1]));
+}
+
+test('WCAG AA contrast targets for shipped primary, hover, and muted text in both themes', () => {
+  const css = (name) => readFileSync(new URL('../src/styles/' + name, import.meta.url), 'utf8');
+  const tokens = css('tokens.css');
+  const base = css('base.css');
+  const primary = cssBlock(base, '.btn.primary');
+  const hover = cssBlock(base, ".btn.primary:hover:not(:disabled, [aria-disabled='true'])");
+  for (const mode of ['light', 'dark']) {
+    const theme = cssBlock(tokens, "[data-theme='" + mode + "']") + ';' + cssBlock(tokens, ':root');
+    const normalColor = cssProperty(primary, 'color');
+    for (const state of [primary, hover]) {
+      const foreground = colorIn(theme, cssProperty(state, 'color', normalColor));
+      const background = colorIn(theme, cssProperty(state, 'background'));
+      assert.ok(contrastRatio(foreground, background) >= 4.5, mode + ' primary button');
+    }
+    assert.ok(contrastRatio(colorIn(theme, 'var(--text-3)'), colorIn(theme, 'var(--surface)')) >= 4.5, mode + ' secondary text');
+  }
 });
 
 test('virtualRange windows large lists accurately and bypasses small lists', () => {
@@ -151,6 +185,12 @@ test('Part 3-4 workshop helpers: fallback & dynamic regex groups, direct_fragmen
 test('v0.5.1 runtime parsers preserve restartCount, region, latencySource, topApps, and pack/exit payloads', () => {
   const st = parseCoreState({ status: 'running', mode: 'rule', restartCount: 2 });
   assert.equal(st.restartCount, 2);
+  const first = parseCoreState({ restartCount: 0, coreInstanceId: 'first' });
+  assert.equal(first.restartCount, 0);
+  assert.equal(first.coreInstanceId, 'first');
+  for (const value of [{}, { restartCount: null }, { restartCount: -1 }]) {
+    assert.equal(parseCoreState(value).restartCount, undefined);
+  }
 
   const node = parseNode({ id: 'n1', tag: 'HK', region: 'HK', latencyMs: -1, latencyStatus: 'timeout', latencySource: 'tcp' });
   assert.equal(node.region, 'HK');

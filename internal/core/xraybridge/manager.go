@@ -26,15 +26,16 @@ type Process struct {
 
 // Start verifies the pinned xray binary, allocates authenticated loopback SOCKS5
 // ports for any Xray-only nodes in nodes, and launches the sandboxed child process.
-func Start(ctx context.Context, cfg spec.XrayBridgeConfig, nodes []spec.Node) (*Process, map[string]Endpoint, error) {
+func Start(ctx context.Context, cfg spec.XrayBridgeConfig, nodes []spec.Node, serviceMode bool) (*Process, map[string]Endpoint, error) {
 	bridged := filterBridgedNodes(nodes)
 	if len(bridged) == 0 || !cfg.Enabled {
 		return nil, nil, nil
 	}
-	binPath, err := xraypin.VerifyBinary(cfg.BinaryPath, cfg.SHA256)
+	binary, err := xraypin.LockBinary(cfg.BinaryPath, cfg.SHA256)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer binary.Close()
 	endpoints, epMap, err := allocateEndpoints(bridged)
 	if err != nil {
 		return nil, nil, err
@@ -43,7 +44,7 @@ func Start(ctx context.Context, cfg spec.XrayBridgeConfig, nodes []spec.Node) (*
 	if err != nil {
 		return nil, nil, err
 	}
-	proc, err := launchSandboxed(binPath, cfgJSON)
+	proc, err := launcher.launch(binary.FinalPath(), cfgJSON, serviceMode)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -131,21 +132,31 @@ func randomAuthPair() (string, string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf[:18]), base64.RawURLEncoding.EncodeToString(buf[18:]), nil
 }
 
-func launchSandboxed(binPath string, cfgJSON []byte) (*Process, error) {
+type sandboxLauncher struct {
+	configure func(*exec.Cmd, string, []byte, bool) error
+	start     func(*exec.Cmd) error
+	attach    func(int) (*sandboxHandle, error)
+}
+
+var launcher = sandboxLauncher{configureSandboxCmd, (*exec.Cmd).Start, attachSandbox}
+
+func (launch sandboxLauncher) launch(binPath string, cfgJSON []byte, serviceMode bool) (*Process, error) {
 	cmd := exec.Command(binPath, "run", "-c", "stdin:")
-	configureSandboxCmd(cmd, binPath, cfgJSON)
 	defer closeSandboxCmdToken(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := launch.configure(cmd, binPath, cfgJSON, serviceMode); err != nil {
+		return nil, err
+	}
+	if err := launch.start(cmd); err != nil {
 		return nil, errors.New("启动本地 Xray 辅核失败，请确认 xray.exe 版本正常")
 	}
-	sb, err := attachSandbox(cmd.Process.Pid)
+	sb, err := launch.attach(cmd.Process.Pid)
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		return nil, err
 	}
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() { done <- cmd.Wait(); close(done) }()
 	return &Process{cmd: cmd, sandbox: sb, done: done}, nil
 }
 

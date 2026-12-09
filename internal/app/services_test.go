@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -11,9 +12,10 @@ import (
 )
 
 type remoteFixture struct {
-	state  ipc.State
-	starts int
-	data   json.RawMessage
+	state      ipc.State
+	starts     int
+	data       json.RawMessage
+	selections map[string]string
 }
 
 func (r *remoteFixture) Status(context.Context) (ipc.State, error) {
@@ -24,12 +26,16 @@ func (r *remoteFixture) Status(context.Context) (ipc.State, error) {
 	return state, nil
 }
 func (r *remoteFixture) Start(_ context.Context, data json.RawMessage) error {
-	if _, err := spec.Decode(data); err != nil {
+	cfg, err := spec.Decode(data)
+	if err != nil {
 		return err
 	}
 	r.starts++
 	r.data = data
 	r.state.Status = "running"
+	r.state.Mode = cfg.Mode
+	r.state.TunEnabled = boolPtr(cfg.Inbound.Tun.Enabled)
+	r.selections = desiredSelections(cfg, nil)
 	return nil
 }
 func (r *remoteFixture) Stop(context.Context) error { r.state.Status = "stopped"; return nil }
@@ -37,7 +43,16 @@ func (r *remoteFixture) SetMode(_ context.Context, mode string) error {
 	r.state.Mode = mode
 	return nil
 }
-func (r *remoteFixture) SelectNode(context.Context, string, string) error { return nil }
+func (r *remoteFixture) SelectNode(_ context.Context, group, node string) error {
+	if r.selections == nil {
+		r.selections = map[string]string{}
+	}
+	r.selections[group] = node
+	return nil
+}
+func (r *remoteFixture) CurrentSelections(context.Context) (map[string]string, error) {
+	return maps.Clone(r.selections), nil
+}
 func (r *remoteFixture) Snapshot(context.Context) (ipc.Traffic, error) {
 	return ipc.Traffic{UpHistory: make([]int64, 60), DownHistory: make([]int64, 60)}, nil
 }

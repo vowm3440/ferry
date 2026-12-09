@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 
 	"ferry/internal/convert"
@@ -29,8 +28,7 @@ func (s *Subs) Update(ctx context.Context, id string) (err error) {
 	}()
 	s.progress(id, "fetch", "")
 	ua := effectiveSubUA(state.Subs[i].CustomUA, state.Settings.SubscriptionUA)
-	proxyURL := s.session.runningProxyURL(ctx)
-	body, headers, err := fetchSubscriptionWithOptions(ctx, state.Subs[i].URL, ua, proxyURL, state.Settings.GitHubMirror)
+	body, headers, err := s.session.downloadSubscription(ctx, state.Subs[i].URL, ua, state.Settings.GitHubMirror)
 	if err != nil {
 		return err
 	}
@@ -53,44 +51,40 @@ func (s *Subs) applyUpdate(ctx context.Context, id string, revision uint64, rawB
 	if revision != s.session.revision {
 		return errors.New("下载期间配置已变更，请重新更新订阅")
 	}
-	next := s.session.snapshot()
+	next := s.session.declaredSnapshot()
 	i := savedSubIndex(next, id)
 	if i < 0 {
 		return errors.New("订阅已删除")
 	}
-	sub := next.Subs[i]
-	oldNodes := slices.Clone(next.Config.Nodes)
-	other := slices.DeleteFunc(slices.Clone(next.Config.Nodes), func(node spec.Node) bool { return slices.Contains(sub.NodeIDs, node.ID) })
-	rawFresh, baseSkipped := withoutExisting(parsed, other)
-	fresh, filterSkipped, err := applySubFilter(rawFresh, sub.Filter)
+	sub := &next.Subs[i]
+	reserved := reservedSourceIDs(next, id)
+	// An overlapping legacy occurrence stays in this source snapshot. Its
+	// shadow marker keeps the active sibling in sole control of that node.
+	for _, nodeID := range sub.ShadowedNodeIDs {
+		delete(reserved, nodeID)
+	}
+	fresh, groups, skipped := uniqueSourceObjects(parsed, reserved)
+	if len(fresh) == 0 && len(parsed.Nodes) == 0 {
+		return noNodesError(skipped)
+	}
+	_, filtered, err := applySubFilter(fresh, sub.Filter)
 	if err != nil {
 		return err
 	}
-	skipped := append(baseSkipped, filterSkipped...)
-	if len(fresh) == 0 {
-		return noNodesError(skipped)
+	updateSource(&next, sub, fresh, groups)
+	if !validSourceFragment(*sub) {
+		return errReferences
 	}
-	idMap, carried := buildNodeMigrationMap(oldNodes, sub.RawNodes, sub.NodeIDs, rawFresh, fresh)
-	next.Config.Nodes = append(other, fresh...)
-	next.Config.Groups = slices.DeleteFunc(slices.Clone(next.Config.Groups), func(group spec.Group) bool { return slices.Contains(sub.GroupIDs, group.ID) })
-	groupIDs := mergeImportedGroups(&next.Config, parsed.Groups)
-	healWarnings := migrateSubscriptionRefs(&next, sub.NodeIDs, fresh, idMap, carried)
 	ua := effectiveSubUA(sub.CustomUA, next.Settings.SubscriptionUA)
 	view := subscriptionMetadata(headers, sub.URL, ua, sub.View.AutoUpdate, sub.View.IntervalHours)
-	applyDetectedUsage(&view, rawBody, rawFresh)
-	view.ID, view.Name, view.NodeCount, view.GroupCount = id, sub.View.Name, len(fresh), len(groupIDs)
-	view.Warnings = mergeSubWarnings(mergeSubWarnings(view.Warnings, parsed.Warnings), healWarnings)
-	view.Skipped, view.Filter = skipped, sub.Filter
+	applyDetectedUsage(&view, rawBody, fresh)
+	view.ID, view.Name, view.NodeCount, view.GroupCount = id, sub.View.Name, len(sub.NodeIDs), len(sub.GroupIDs)
+	view.Warnings = mergeSubWarnings(view.Warnings, parsed.Warnings)
+	view.Skipped, view.Filter = append(skipped, filtered...), sub.Filter
 	view.LastUpdatedAt, view.Status = time.Now().UnixMilli(), "ok"
-	next.Subs[i] = savedSubscription{
-		View: view, NodeIDs: nodeIDs(fresh), RawNodes: cloneSpecNodes(rawFresh),
-		GroupIDs: groupIDs, URL: sub.URL, CustomUA: sub.CustomUA, Filter: sub.Filter,
-	}
+	sub.View = view
 	syncDynamicGroups(&next)
-	if err := validateImportedConfig(next.Config); err != nil {
-		return err
-	}
-	return s.session.reconfigure(ctx, next)
+	return s.session.reconfigureDeclared(ctx, next)
 }
 
 func (s *Subs) updateError(id string, err error) {

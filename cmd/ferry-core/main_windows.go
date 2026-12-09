@@ -28,9 +28,12 @@ func main() {
 		fmt.Println("Ferry core " + release.Version + " / sing-box 1.14.7")
 		return
 	}
-	if len(os.Args) >= 2 && (os.Args[1] == "service" || os.Args[1] == "install-service" || os.Args[1] == "uninstall-service" || os.Args[1] == "repair-service" || os.Args[1] == "refresh-installed-service") {
+	if len(os.Args) >= 2 && (os.Args[1] == "service" || os.Args[1] == "maintain-service" || os.Args[1] == "install-service" || os.Args[1] == "uninstall-service" || os.Args[1] == "repair-service" || os.Args[1] == "refresh-installed-service") {
 		if err := runServiceCommand(os.Args[1], os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
+			if errors.Is(err, ipc.ErrServiceOutcomeUnknown) {
+				os.Exit(ipc.ServiceOutcomeUnknownExit)
+			}
 			os.Exit(1)
 		}
 		return

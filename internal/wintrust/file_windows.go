@@ -3,6 +3,9 @@
 package wintrust
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -10,24 +13,38 @@ import (
 
 type lockedFile struct {
 	handle    windows.Handle
+	reader    *os.File
+	parents   *DirectoryLock
+	size      int64
 	finalPath string
 	identity  FileIdentity
 }
 
 func openLockedFile(path string) (*lockedFile, error) {
+	path = filepath.Clean(path)
+	if !localDiskPath(path) {
+		return nil, ErrUnsafeFile
+	}
+	parents, err := lockDirectories(filepath.Dir(path), nil)
+	if err != nil {
+		return nil, err
+	}
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return nil, ErrFileAccess
+		return nil, errors.Join(ErrFileAccess, parents.Close())
 	}
 	handle, err := windows.CreateFile(name, windows.GENERIC_READ,
 		windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_SEQUENTIAL_SCAN, 0)
 	if err != nil {
-		return nil, ErrFileAccess
+		return nil, errors.Join(ErrFileAccess, parents.Close())
 	}
-	file := &lockedFile{handle: handle}
+	file := &lockedFile{handle: handle, reader: os.NewFile(uintptr(handle), path), parents: parents}
 	if err := file.readIdentity(); err != nil {
 		return nil, joinCleanup(err, file.close())
+	}
+	if !sameLongPath(path, file.finalPath) {
+		return nil, errors.Join(ErrUnsafeFile, file.close())
 	}
 	return file, nil
 }
@@ -46,6 +63,7 @@ func (file *lockedFile) readIdentity() error {
 	}
 	file.identity = FileIdentity{VolumeSerialNumber: info.VolumeSerialNumber,
 		Index: uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)}
+	file.size = int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow)
 	file.finalPath, err = finalPath(file.handle)
 	return err
 }
@@ -64,8 +82,5 @@ func finalPath(handle windows.Handle) (string, error) {
 }
 
 func (file *lockedFile) close() error {
-	if err := windows.CloseHandle(file.handle); err != nil {
-		return ErrCleanup
-	}
-	return nil
+	return errors.Join(file.reader.Close(), file.parents.Close())
 }

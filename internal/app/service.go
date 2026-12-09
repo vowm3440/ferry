@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"ferry/internal/ipc"
 	"slices"
 )
 
@@ -25,9 +26,7 @@ type TunStatus struct {
 
 type ServiceController interface {
 	Status() (ServiceStatus, error)
-	Install() error
-	Uninstall() error
-	Repair() error
+	Begin(context.Context, string) (ipc.ServiceTransaction, error)
 }
 
 type ServiceWakeController interface {
@@ -43,7 +42,14 @@ func (s *Session) SetServiceController(ctrl ServiceController) {
 func (s *Session) SetServiceRestarter(fn func(startCore, restoreProxy bool) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.serviceRestarter = fn
+	if fn == nil {
+		s.serviceRelaunch = nil
+		return
+	}
+	s.serviceRelaunch = func(_ context.Context, offer ServiceHandoff) (func(bool) error, error) {
+		return nil, fn(offer.Running, offer.Proxy)
+	}
+	s.serviceQuit = nil
 }
 
 func (s *Session) AutoStartAfterServiceInstall(ctx context.Context, restoreProxy bool) error {
@@ -52,16 +58,34 @@ func (s *Session) AutoStartAfterServiceInstall(ctx context.Context, restoreProxy
 	if len(s.config.Nodes) == 0 {
 		return nil
 	}
-	if err := (&Core{s}).start(ctx); err != nil {
+	st, err := s.remote.Status(ctx)
+	if err != nil {
 		return err
+	}
+	if st.Status == "stopped" {
+		c := serviceChange{s: s, selected: s.selected}
+		if err := c.start(ctx, s.config, true); err != nil {
+			return err
+		}
+		st, err = s.remote.Status(ctx)
+	}
+	if err != nil || st.Status != "running" || !st.ServiceMode {
+		return errors.New("无法确认系统服务内核已恢复")
 	}
 	s.recovery.desired = true
 	s.recovery.attempts = nil
-	if (restoreProxy || s.settings.SysProxyOnStart) && s.proxy != nil {
-		if err := s.proxy.Enable(int(s.config.Inbound.MixedPort)); err != nil {
+	if restoreProxy && s.proxy != nil {
+		port := st.MixedPort
+		if port == 0 {
+			port = s.config.Inbound.MixedPort
+		}
+		if err := resumeServiceProxy(s.proxy, int(port)); err != nil {
 			return err
 		}
-		s.recovery.proxyWanted = true
+		s.recovery.proxyWanted, _, err = s.proxy.Status()
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -95,93 +119,21 @@ func (s *System) TunStatus(ctx context.Context) (TunStatus, error) {
 }
 
 func (s *System) InstallService(ctx context.Context) error {
-	ctrl, err := s.requireServiceController()
-	if err != nil {
-		return err
-	}
-	return s.runServiceSetup(ctx, ctrl.Install)
+	return s.session.changeService(ctx, "install-service")
 }
-
-type ServiceMaintenanceController interface {
-	SetMaintenance(bool)
-}
-
-func (s *System) UninstallService(ctx context.Context) error {
-	ctrl, err := s.requireServiceController()
-	if err != nil {
-		return err
-	}
-	hasNodes, wasRunning, proxyWasOn, _, err := s.session.prepareServiceSetup(ctx)
-	if err != nil {
-		return err
-	}
-	_ = s.applyTun(ctx, false)
-	var uninstallErr error
-	if m, ok := s.session.remote.(ServiceMaintenanceController); ok {
-		m.SetMaintenance(true)
-		uninstallErr = ctrl.Uninstall()
-		m.SetMaintenance(false)
-	} else {
-		uninstallErr = ctrl.Uninstall()
-	}
-	if uninstallErr != nil {
-		return uninstallErr
-	}
-	if wasRunning && hasNodes {
-		_ = s.session.AutoStartAfterServiceInstall(ctx, proxyWasOn)
-	}
-	return nil
-}
-
 func (s *System) RepairService(ctx context.Context) error {
-	ctrl, err := s.requireServiceController()
-	if err != nil {
-		return err
-	}
-	return s.runServiceSetup(ctx, ctrl.Repair)
+	return s.session.changeService(ctx, "repair-service")
+}
+func (s *System) UninstallService(ctx context.Context) error {
+	return s.session.changeService(ctx, "uninstall-service")
 }
 
-func (s *System) runServiceSetup(ctx context.Context, op func() error) error {
-	hasNodes, wasRunning, proxyWasOn, restarter, err := s.session.prepareServiceSetup(ctx)
-	if err != nil {
-		return err
-	}
-	if m, ok := s.session.remote.(ServiceMaintenanceController); ok {
-		m.SetMaintenance(true)
-		defer m.SetMaintenance(false)
-	}
-	if err := op(); err != nil {
-		return err
-	}
-	if restarter != nil {
-		return restarter(hasNodes || wasRunning, proxyWasOn)
-	}
-	if wasRunning && hasNodes {
-		return s.session.AutoStartAfterServiceInstall(ctx, proxyWasOn)
-	}
-	return nil
-}
+type ServiceMaintenanceController interface{ SetMaintenance(bool) }
 
-func (s *Session) prepareServiceSetup(ctx context.Context) (hasNodes, wasRunning, proxyWasOn bool, restarter func(bool, bool) error, err error) {
+func (s *Session) SetServiceRelauncher(fn ServiceRelauncher, quit func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	hasNodes = len(s.config.Nodes) > 0
-	wasRunning = s.state(ctx).Status == "running"
-	restarter = s.serviceRestarter
-	if s.proxy != nil {
-		proxyWasOn, _, _ = s.proxy.Status()
-	}
-	s.recovery.desired = false
-	s.recovery.proxyWanted = false
-	if wasRunning {
-		if stopErr := s.remote.Stop(ctx); stopErr != nil {
-			return false, false, false, nil, stopErr
-		}
-	}
-	if proxyWasOn && s.proxy != nil {
-		_ = s.proxy.Disable()
-	}
-	return hasNodes, wasRunning, proxyWasOn, restarter, nil
+	s.serviceRelaunch, s.serviceQuit = fn, quit
 }
 
 func (s *System) SetTun(ctx context.Context, on bool) error {

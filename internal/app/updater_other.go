@@ -2,8 +2,13 @@
 
 package app
 
-import "os/exec"
+import (
+	"context"
+	"errors"
+	"ferry/internal/update"
+	"ferry/internal/wintrust"
+)
 
-func launchInstallerExecutable(clean string) error {
-	return exec.Command(clean).Start()
+func launchGuardedInstaller(context.Context, *wintrust.VerifiedFile, update.Manifest) error {
+	return errors.New("更新安装程序仅支持 Windows")
 }

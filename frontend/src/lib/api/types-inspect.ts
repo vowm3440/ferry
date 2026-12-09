@@ -271,3 +271,13 @@ export const CAP_AUTOMATION = 'settings.automation';
 export const CAP_SCENES_AUTO = 'scenes.auto';
 export const CAP_SYSTEM_TOOLS = 'system.tools';
 export const CAP_UPDATE_ONLINE = 'update.online';
+export const CAP_TELEMETRY_DEMAND = 'telemetry.demand';
+export const CAP_TELEMETRY_STREAM = 'telemetry.stream.v2';
+
+export interface ConnectionDelta {
+  readonly full: boolean;
+  readonly items: Connection[];
+  readonly added: Connection[];
+  readonly updated: Connection[];
+  readonly removed: string[];
+}

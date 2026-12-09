@@ -11,6 +11,7 @@ import (
 	"ferry/internal/spec"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/option"
+	F "github.com/sagernet/sing/common/format"
 	"github.com/sagernet/sing/service"
 	"net"
 	"net/http"
@@ -19,7 +20,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	F "github.com/sagernet/sing/common/format"
 )
 
 const maxControllerStartAttempts = 3
@@ -32,6 +32,7 @@ type instance struct {
 	secret          string
 	mixedPort       uint16
 	defaultProxyTag string
+	resolvers       include.ProbeResolvers
 	client          *http.Client
 	groups          map[string]map[string]bool
 	nodes           map[string]bool
@@ -40,9 +41,14 @@ type instance struct {
 	started         time.Time
 }
 
-func newInstance(options option.Options, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, error) {
+type instanceConfig struct {
+	options  option.Options
+	ruleMeta []compile.RuleMeta
+}
+
+func newInstance(config instanceConfig, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, error) {
 	inst, err := startWithControllerRetry(maxControllerStartAttempts, func() (*instance, string, error) {
-		return startInstanceOnce(options, s, logs, cachePath)
+		return startInstanceOnce(config, s, logs, cachePath)
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "bind") || errors.Is(err, syscall.EADDRINUSE) {
@@ -86,11 +92,12 @@ func isControllerBindError(err error, addr string) bool {
 		strings.Contains(lower, "bind:")
 }
 
-func startInstanceOnce(options option.Options, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, string, error) {
+func startInstanceOnce(config instanceConfig, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, string, error) {
 	address, secret, err := controllerCredentials()
 	if err != nil {
 		return nil, "", err
 	}
+	options := config.options
 	options.Experimental = &option.ExperimentalOptions{
 		ClashAPI: &option.ClashAPIOptions{
 			ExternalController: address, Secret: secret, DefaultMode: s.Mode,
@@ -98,7 +105,8 @@ func startInstanceOnce(options option.Options, s spec.RunSpec, logs *logBuffer, 
 		},
 		CacheFile: buildCacheFileOptions(cachePath),
 	}
-	ctx, cancel := context.WithCancel(service.ExtendContext(include.Context(context.Background())))
+	resolvers := include.ProbeResolvers{Remote: s.DNS.Remote, Bootstrap: s.DNS.Direct}
+	ctx, cancel := context.WithCancel(include.WithProbeResolvers(service.ExtendContext(include.Context(context.Background())), resolvers))
 	logs.configure(s)
 	core, err := box.New(box.Options{Context: ctx, Options: options})
 	options = option.Options{} // Release raw InlineOptions rule-sets immediately after router build.
@@ -121,10 +129,10 @@ func startInstanceOnce(options option.Options, s spec.RunSpec, logs *logBuffer, 
 		return nil, address, userError("内核启动失败，请检查代理端口是否被占用及节点参数")
 	}
 	inst := &instance{box: core, cancel: cancel, address: address, secret: secret, mixedPort: s.Inbound.MixedPort,
-		defaultProxyTag: defaultProxyTagForSpec(s),
-		client:          &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}},
-		groups:          selectionGroups(s), nodes: nodeSet(s), ruleLookup: buildRuleLookup(core, s),
-		proxyTraffic:    proxyTraffic, started: time.Now(),
+		defaultProxyTag: defaultProxyTagForSpec(s), resolvers: resolvers,
+		client: &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}},
+		groups: selectionGroups(s), nodes: nodeSet(s), ruleLookup: buildRuleLookup(core, config.ruleMeta),
+		proxyTraffic: proxyTraffic, started: time.Now(),
 	}
 	if cachePath != "" && s.Mode != "" {
 		syncCtx, syncCancel := context.WithTimeout(ctx, 2*time.Second)
@@ -157,7 +165,7 @@ func buildCacheFileOptions(cachePath string) *option.CacheFileOptions {
 	}
 }
 
-func buildRuleLookup(core *box.Box, s spec.RunSpec) map[string]compile.RuleMeta {
+func buildRuleLookup(core *box.Box, meta []compile.RuleMeta) map[string]compile.RuleMeta {
 	lookup := map[string]compile.RuleMeta{
 		"final": {RuleID: spec.BuiltinDefaultRuleID, RuleName: "默认规则", Kind: "rule"},
 	}
@@ -165,7 +173,6 @@ func buildRuleLookup(core *box.Box, s spec.RunSpec) map[string]compile.RuleMeta 
 		return lookup
 	}
 	compiled := core.Router().Rules()
-	meta := compile.CompiledRuleMeta(s)
 	for i := 0; i < len(compiled) && i < len(meta); i++ {
 		if meta[i].Kind == "system" || meta[i].Kind == "resolve" {
 			continue

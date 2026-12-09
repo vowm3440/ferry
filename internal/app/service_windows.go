@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"ferry/internal/ipc"
 	"ferry/internal/release"
@@ -12,16 +13,14 @@ import (
 // WindowsServiceController uses Clash Verge Rev's UAC ("runas") elevation flow
 // to install, repair, and uninstall FerryCore without Authenticode SPKI pins.
 type WindowsServiceController struct {
-	guiExe        string
-	coreExe       string
-	onModeChanged func() error
+	guiExe  string
+	coreExe string
 }
 
-func NewWindowsServiceController(guiExe, coreExe string, onModeChanged func() error) *WindowsServiceController {
+func NewWindowsServiceController(guiExe, coreExe string) *WindowsServiceController {
 	return &WindowsServiceController{
-		guiExe:        filepath.Clean(guiExe),
-		coreExe:       filepath.Clean(coreExe),
-		onModeChanged: onModeChanged,
+		guiExe:  filepath.Clean(guiExe),
+		coreExe: filepath.Clean(coreExe),
 	}
 }
 
@@ -47,41 +46,22 @@ func (c *WindowsServiceController) EnsureRunning() error {
 	if err != nil || !installed || !running || needsRepair {
 		return errors.New("系统服务异常或需要更新，请修复服务")
 	}
-	if c.onModeChanged != nil {
-		_ = c.onModeChanged()
-	}
 	return nil
 }
 
-func (c *WindowsServiceController) Install() error {
-	return c.runElevated("install-service", true)
-}
-
-func (c *WindowsServiceController) Repair() error {
-	return c.runElevated("repair-service", true)
-}
-
-func (c *WindowsServiceController) Uninstall() error {
-	return c.runElevated("uninstall-service", false)
-}
-
-func (c *WindowsServiceController) runElevated(subcommand string, withIdentity bool) error {
-	args := []string{subcommand}
-	if withIdentity {
+func (c *WindowsServiceController) Begin(ctx context.Context, action string) (ipc.ServiceTransaction, error) {
+	// Older helpers reject this command before performing any service action.
+	args := []string{"maintain-service", action}
+	switch action {
+	case "install-service", "repair-service":
 		sid, err := ipc.CurrentUserSID()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		args = append(args, "--user-sid", sid, "--gui-exe", c.guiExe)
+	case "uninstall-service":
+	default:
+		return nil, errors.New("不支持的服务操作")
 	}
-	if c.onModeChanged != nil {
-		_ = c.onModeChanged()
-	}
-	if err := ipc.RunElevated(c.coreExe, args); err != nil {
-		return err
-	}
-	if c.onModeChanged != nil {
-		_ = c.onModeChanged()
-	}
-	return nil
+	return ipc.BeginElevatedMaintenance(ctx, c.coreExe, args)
 }

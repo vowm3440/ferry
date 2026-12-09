@@ -58,6 +58,7 @@ func parseDocument(text string) (Result, error) {
 		return Result{}, err
 	}
 	result.Skipped = append(result.Skipped, groupSkipped...)
+	result.normalizeImportedProbes()
 	resolveDocumentDetours(&result, pending, names)
 	result.Warnings = append(result.Warnings, documentWarnings(document)...)
 	return result, nil

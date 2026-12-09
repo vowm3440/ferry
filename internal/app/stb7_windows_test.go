@@ -7,29 +7,14 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/sys/windows/registry"
+	"ferry/internal/testutil/reghive"
 )
 
 func TestSTB7DeepLinkDetectsMachineFallbackAndUserOverride(t *testing.T) {
-	base := `Software\FerryTest\` + strings.ReplaceAll(t.Name(), "/", "_")
-	userPath := base + `\UserClasses\ferry`
-	machinePath := base + `\MachineClasses\ferry`
-	t.Cleanup(func() {
-		_ = deleteDeepLinkTreeAt(registry.CURRENT_USER, userPath)
-		_ = deleteDeepLinkTreeAt(registry.CURRENT_USER, machinePath)
-		_ = registry.DeleteKey(registry.CURRENT_USER, base+`\UserClasses`)
-		_ = registry.DeleteKey(registry.CURRENT_USER, base+`\MachineClasses`)
-		_ = registry.DeleteKey(registry.CURRENT_USER, base)
-	})
-
 	exe := filepath.Join(t.TempDir(), "Ferry.exe")
 	otherExe := filepath.Join(t.TempDir(), "Other.exe")
-	reg := &RegistryDeepLink{
-		KeyPath:        userPath,
-		MachineKeyPath: machinePath,
-		machineRoot:    registry.CURRENT_USER,
-		Executable:     exe,
-	}
+	reg := NewWindowsDeepLinkRegistrar(exe)
+	reg.userRoot, reg.machineRoot = reghive.New(t), reghive.New(t)
 
 	// Initially neither user nor machine key exists.
 	if ok, err := reg.Registered(); err != nil || ok {
@@ -37,7 +22,7 @@ func TestSTB7DeepLinkDetectsMachineFallbackAndUserOverride(t *testing.T) {
 	}
 
 	// Installer writes machine key -> Registered() must detect it!
-	if err := writeDeepLinkTreeAt(registry.CURRENT_USER, machinePath, exe); err != nil {
+	if err := writeDeepLinkTreeAt(reg.machineRoot, reg.MachineKeyPath, exe); err != nil {
 		t.Fatalf("write machine key failed: %v", err)
 	}
 	if ok, err := reg.Registered(); err != nil || !ok {
@@ -45,7 +30,7 @@ func TestSTB7DeepLinkDetectsMachineFallbackAndUserOverride(t *testing.T) {
 	}
 
 	// HKCU pointing elsewhere overrides HKLM in Windows HKCR merged view.
-	if err := writeDeepLinkTreeAt(registry.CURRENT_USER, userPath, otherExe); err != nil {
+	if err := writeDeepLinkTreeAt(reg.userRoot, reg.KeyPath, otherExe); err != nil {
 		t.Fatalf("write user override key failed: %v", err)
 	}
 	if ok, err := reg.Registered(); err != nil || ok {

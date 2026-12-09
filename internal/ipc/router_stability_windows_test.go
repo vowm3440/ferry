@@ -4,6 +4,7 @@ package ipc
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -25,6 +26,9 @@ type fakeSvcBackend struct {
 	starts   atomic.Int32
 	logs     []telemetry.LogEntry
 	nextSeq  atomic.Int64
+	reserved string
+	claim    string
+	claimID  string
 }
 
 func newFakeSvcBackend() *fakeSvcBackend {
@@ -34,7 +38,62 @@ func newFakeSvcBackend() *fakeSvcBackend {
 func (f *fakeSvcBackend) Status() State {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return State{Status: f.status, Mode: "rule", ServiceMode: true, Version: "0.1.0"}
+	id := ""
+	if f.status == "running" {
+		id = fmt.Sprint(f.starts.Load())
+	}
+	return State{Status: f.status, Mode: "rule", ServiceMode: true, Version: "0.1.0", CoreInstanceID: id}
+}
+func (f *fakeSvcBackend) StartInstance(ctx context.Context, cfg json.RawMessage) (string, error) {
+	if err := f.Start(ctx, cfg); err != nil {
+		return "", err
+	}
+	return f.Status().CoreInstanceID, nil
+}
+func (f *fakeSvcBackend) ReserveStart(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.status == "running" {
+		return "", nil
+	}
+	f.reserved = rand.Text()
+	return f.reserved, nil
+}
+func (f *fakeSvcBackend) StartReserved(ctx context.Context, cfg json.RawMessage, claim string) (string, error) {
+	f.mu.Lock()
+	if f.status == "running" || claim == "" || claim != f.reserved {
+		f.mu.Unlock()
+		return "", nil
+	}
+	f.reserved = ""
+	f.mu.Unlock()
+	id, err := f.StartInstance(ctx, cfg)
+	f.mu.Lock()
+	f.claim, f.claimID = claim, id
+	f.mu.Unlock()
+	return id, err
+}
+func (f *fakeSvcBackend) CancelStart(ctx context.Context, claim string) error {
+	f.mu.Lock()
+	if claim == f.reserved {
+		f.reserved = ""
+	}
+	same := f.status == "running" && claim == f.claim && fmt.Sprint(f.starts.Load()) == f.claimID
+	f.mu.Unlock()
+	if same {
+		return f.Stop(ctx)
+	}
+	return nil
+}
+func (f *fakeSvcBackend) StopInstance(ctx context.Context, id string) error {
+	st := f.Status()
+	if st.Status == "stopped" {
+		return nil
+	}
+	if id != st.CoreInstanceID {
+		return fmt.Errorf("instance changed")
+	}
+	return f.Stop(ctx)
 }
 func (f *fakeSvcBackend) Start(context.Context, json.RawMessage) error {
 	f.starts.Add(1)
@@ -54,7 +113,7 @@ func (f *fakeSvcBackend) Stop(context.Context) error {
 	f.mu.Unlock()
 	return nil
 }
-func (f *fakeSvcBackend) SetMode(context.Context, string) error         { return nil }
+func (f *fakeSvcBackend) SetMode(context.Context, string) error            { return nil }
 func (f *fakeSvcBackend) SelectNode(context.Context, string, string) error { return nil }
 func (f *fakeSvcBackend) Snapshot(context.Context) (Traffic, error) {
 	return Traffic{UpHistory: make([]int64, 60), DownHistory: make([]int64, 60)}, nil
@@ -81,6 +140,21 @@ func (f *fakeSvcBackend) Logs(_ context.Context, after int64, limit int) ([]tele
 	return out, nil
 }
 func (f *fakeSvcBackend) SetLogLevel(context.Context, string) error { return nil }
+func (f *fakeSvcBackend) LogPage(ctx context.Context, q telemetry.LogPageRequest) (telemetry.LogPage, error) {
+	id := fmt.Sprintf("ring:%p", f)
+	if q.Source != "" && q.Source != id {
+		q.After = 0
+	}
+	rows, err := f.Logs(ctx, q.After, q.Limit)
+	p := telemetry.LogPage{Source: id, Oldest: 1, High: f.nextSeq.Load(), Entries: rows}
+	if q.Through > 0 {
+		p.High = q.Through
+		for len(p.Entries) > 0 && p.Entries[len(p.Entries)-1].Seq > p.High {
+			p.Entries = p.Entries[:len(p.Entries)-1]
+		}
+	}
+	return p, err
+}
 func (f *fakeSvcBackend) TestRule(context.Context, telemetry.RuleTestRequest) (telemetry.RuleTestResult, error) {
 	return telemetry.RuleTestResult{}, nil
 }

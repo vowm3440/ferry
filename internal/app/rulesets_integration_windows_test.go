@@ -16,8 +16,8 @@ import (
 )
 
 func TestRuleSetCacheThroughRealProcess(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("FERRY_CONFIG_DIR", root)
+	s, process, port := importProcessSession(t)
+	root := os.Getenv("FERRY_CONFIG_DIR")
 	if err := os.Mkdir(filepath.Join(root, "rulesets"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,6 @@ func TestRuleSetCacheThroughRealProcess(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "rulesets", "geosite-cn.srs"), data.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, process, port := importProcessSession(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	list, err := s.RuleSets().List(ctx, true)

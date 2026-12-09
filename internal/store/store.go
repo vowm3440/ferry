@@ -13,9 +13,11 @@ import (
 	"time"
 )
 
-const MaxBytes = 8 << 20
-
-var header = []byte("FERRY-STATE\x01")
+const (
+	MaxBytes      = 8 << 20
+	MaxDPAPIBytes = MaxBytes + (64 << 10)
+	DPAPIHeader   = "FERRY-STATE\x01"
+)
 
 type File struct {
 	mu   sync.Mutex
@@ -23,6 +25,8 @@ type File struct {
 }
 
 func New(path string) *File { return &File{path: path} }
+
+func (f *File) Path() string { return f.path }
 
 func (f *File) Load() ([]byte, error) {
 	f.mu.Lock()
@@ -35,11 +39,19 @@ func (f *File) Load() ([]byte, error) {
 		return nil, errors.New("无法读取已保存的配置")
 	}
 	defer file.Close()
-	cipher, err := io.ReadAll(io.LimitReader(file, MaxBytes+(64<<10)+1))
-	if err != nil || len(cipher) > MaxBytes+(64<<10) || !bytes.HasPrefix(cipher, header) {
+	cipher, err := io.ReadAll(io.LimitReader(file, MaxDPAPIBytes+1))
+	if err != nil {
+		return nil, errors.New("无法读取已保存的配置")
+	}
+	return OpenDPAPI(cipher)
+}
+
+// OpenDPAPI opens the same bounded file bytes the caller inspected.
+func OpenDPAPI(cipher []byte) ([]byte, error) {
+	if len(cipher) > MaxDPAPIBytes || !bytes.HasPrefix(cipher, []byte(DPAPIHeader)) {
 		return nil, errors.New("配置文件格式无效或超过大小限制")
 	}
-	plain, err := unprotect(cipher[len(header):])
+	plain, err := unprotect(cipher[len(DPAPIHeader):])
 	if err != nil || len(plain) == 0 || len(plain) > MaxBytes || !json.Valid(plain) {
 		return nil, errors.New("配置无法解密，请使用原 Windows 账户或恢复备份")
 	}
@@ -56,7 +68,7 @@ func (f *File) Save(plain []byte) error {
 	if err != nil {
 		return errors.New("无法加密配置，未写入文件")
 	}
-	if err := atomicWrite(f.path, append(bytes.Clone(header), cipher...)); err != nil {
+	if err := atomicWrite(f.path, append([]byte(DPAPIHeader), cipher...)); err != nil {
 		return errors.New("无法保存配置，原文件保持不变")
 	}
 	return nil

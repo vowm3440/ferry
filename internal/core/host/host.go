@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"crypto/rand"
 	"ferry/internal/core/rulesets"
 	"ferry/internal/release"
 	"ferry/internal/spec"
@@ -10,24 +11,27 @@ import (
 )
 
 type Host struct {
-	mu           sync.RWMutex
-	operation    chan struct{}
-	current      *instance
-	state        State
-	traffic      Traffic
-	sampledAt    time.Time
-	rateUpload   int64
-	rateDownload int64
-	totalUpload  int64
+	mu            sync.RWMutex
+	operation     chan struct{}
+	current       *instance
+	subscriptions *subscriptionLifetime
+	state         State
+	traffic       Traffic
+	sampledAt     time.Time
+	rateUpload    int64
+	rateDownload  int64
+	totalUpload   int64
 	totalDownload int64
-	logs         *logBuffer
-	ruleSets     *rulesets.Manager
-	cachePath    string
-	serviceMode  bool
-	hasIPv6      func() bool
-	connCacheAt  time.Time
-	connCache    *rawConnectionsPayload
-	startCount   int
+	logs          *logBuffer
+	ruleSets      *rulesets.Manager
+	cachePath     string
+	serviceMode   bool
+	hasIPv6       func() bool
+	connCacheAt   time.Time
+	connCache     *rawConnectionsPayload
+	startCount    int
+	reservedStart string
+	runningClaim  string
 }
 
 type userError string
@@ -42,7 +46,6 @@ func New() *Host {
 	return &Host{
 		operation: make(chan struct{}, 1),
 		state:     State{Status: "stopped", Mode: "rule", Version: release.Version, CoreVersion: "1.14.7"},
-		traffic:   zeroTraffic(),
 		logs:      newLogBuffer(),
 	}
 }
@@ -87,6 +90,88 @@ func (h *Host) Status() State {
 
 func (h *Host) Start(ctx context.Context, s spec.RunSpec) error {
 	return h.operate(ctx, func() error { return h.start(ctx, s) })
+}
+
+func (h *Host) StartInstance(ctx context.Context, s spec.RunSpec) (string, error) {
+	return h.startInstance(ctx, s, "")
+}
+
+// The caller learns its one-use claim before it sends a mutating start.
+func (h *Host) ReserveStart(ctx context.Context) (string, error) {
+	var claim string
+	err := h.operate(ctx, func() error {
+		if h.Status().Status != "running" {
+			claim = rand.Text()
+			h.reservedStart = claim
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return claim, nil
+}
+
+func (h *Host) StartReserved(ctx context.Context, s spec.RunSpec, claim string) (string, error) {
+	if claim == "" {
+		return "", userError("服务启动凭据无效")
+	}
+	return h.startInstance(ctx, s, claim)
+}
+
+func (h *Host) startInstance(ctx context.Context, s spec.RunSpec, claim string) (string, error) {
+	var id string
+	err := h.operate(ctx, func() error {
+		if claim != "" {
+			if h.reservedStart != claim || h.Status().Status == "running" {
+				return nil
+			}
+			h.reservedStart = ""
+		}
+		if err := h.start(ctx, s); err != nil {
+			return err
+		}
+		id = h.Status().CoreInstanceID
+		if claim != "" {
+			h.runningClaim = claim
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// Invalidate a queued start, or stop precisely the instance it created.
+func (h *Host) CancelStart(ctx context.Context, claim string) error {
+	return h.operate(ctx, func() error {
+		if claim == "" {
+			return userError("服务启动凭据无效")
+		}
+		if h.reservedStart == claim {
+			h.reservedStart = ""
+		}
+		if h.runningClaim == claim {
+			return h.stop()
+		}
+		return nil
+	})
+}
+
+// StopInstance compares and stops under the same operation lock used by Start.
+// A lost reply can be retried after the matching instance has already stopped.
+func (h *Host) StopInstance(ctx context.Context, expected string) error {
+	return h.operate(ctx, func() error {
+		st := h.Status()
+		if expected == "" || (st.Status != "stopped" && st.CoreInstanceID != expected) {
+			return userError("服务内核实例已变更，请重新确认运行状态")
+		}
+		if st.Status == "stopped" {
+			return nil
+		}
+		return h.stop()
+	})
 }
 
 func (h *Host) Stop(ctx context.Context) error {

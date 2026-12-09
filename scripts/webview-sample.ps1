@@ -1,0 +1,149 @@
+# Read-only WebView2 process and performance inventory.
+function Get-BenchProcesses {
+    Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,ExecutablePath,CreationDate,CommandLine
+}
+
+function Select-BenchTarget($Processes, [int]$Requested, [string]$ExpectedExe) {
+    $matches = @($Processes | Where-Object {
+        (!$Requested -or $_.ProcessId -eq $Requested) -and $_.Name -in 'Ferry.exe','Ferry-devtools.exe' -and
+        $_.ExecutablePath -and [IO.Path]::IsPathRooted($_.ExecutablePath) -and
+        [IO.Path]::GetFileName($_.ExecutablePath) -ieq $_.Name -and $_.CreationDate -is [datetime] -and
+        (!$ExpectedExe -or [IO.Path]::GetFullPath($ExpectedExe) -ieq [IO.Path]::GetFullPath($_.ExecutablePath))
+    })
+    if ($matches.Count -ne 1) { throw 'Specify one identifiable Ferry GUI using -TargetPid and/or -ExpectedExe.' }
+    return $matches[0]
+}
+
+function Assert-BenchOwner([string]$ExpectedSid, [string]$ReportedSid) {
+    if ([string]::IsNullOrEmpty($ExpectedSid) -or $ExpectedSid -ne $ReportedSid) { throw 'Target GUI does not belong to the benchmark user.' }
+}
+
+function Assert-BenchIdentity($Target, $Current) {
+    if (!$Current -or $Current.ProcessId -ne $Target.ProcessId -or $Current.CreationDate -ne $Target.CreationDate -or
+        $Current.Name -ine $Target.Name -or $Current.ExecutablePath -ine $Target.ExecutablePath) { throw 'Ferry process identity changed.' }
+}
+
+function Get-OwnedWebViews($Processes, $Target) {
+    $current = Select-BenchTarget $Processes $Target.ProcessId $Target.ExecutablePath
+    Assert-BenchIdentity $Target $current
+    $children = @{}
+    foreach ($processRow in $Processes) { $children[[int]$processRow.ParentProcessId] += @($processRow) }
+    $queue = [Collections.Generic.Queue[object]]::new()
+    $seen = [Collections.Generic.HashSet[int]]::new()
+    $queue.Enqueue($Target)
+    [void]$seen.Add([int]$Target.ProcessId)
+    while ($queue.Count) {
+        $parent = $queue.Dequeue()
+        foreach ($child in $children[[int]$parent.ProcessId]) {
+            if ($child.Name -ine 'msedgewebview2.exe' -or $child.CreationDate -isnot [datetime] -or
+                $child.CreationDate -lt $parent.CreationDate -or -not $seen.Add([int]$child.ProcessId)) { continue }
+            if (!$child.ExecutablePath -or ![IO.Path]::IsPathRooted($child.ExecutablePath) -or [IO.Path]::GetFileName($child.ExecutablePath) -ine $child.Name) {
+                throw 'Cannot identify WebView2 descendant image.'
+            }
+            # Renderer/utility children belong to the same runtime as their browser.
+            if ($parent.ProcessId -ne $Target.ProcessId -and $child.ExecutablePath -ine $parent.ExecutablePath) { continue }
+            $queue.Enqueue($child)
+            $child
+        }
+    }
+}
+
+function Get-WebViewRole([string]$Command) {
+    if ($Command -match '--type=renderer') {return 'Renderer'}
+    if ($Command -match '--type=gpu-process') {return 'GPU'}
+    if ($Command -match 'network\.mojom') {return 'Network service'}
+    if ($Command -match 'storage\.mojom') {return 'Storage service'}
+    if ($Command -match '--type=(\S+)') {return $Matches[1]}
+    return 'Browser'
+}
+
+function Get-BenchMemory($Before, $After, $Counters) {
+    $perf = @{}
+    $ending = @{}
+    foreach ($row in $Counters) { $perf[[int]$row.IDProcess] = $row }
+    foreach ($row in $After) { $ending[[int]$row.ProcessId] = $row }
+    $metrics = 'WorkingSetPrivate','WorkingSet','PrivateBytes'
+    $result = [ordered]@{Count=@($Before).Count; Rows=@(); WorkingSetPrivate=[long]0; WorkingSet=[long]0; PrivateBytes=[long]0}
+    foreach ($processRow in $Before) {
+        $number = [int]$processRow.ProcessId
+        $record = [ordered]@{ProcessId=$number; Role=Get-WebViewRole $processRow.CommandLine}
+        $survivor = $ending[$number]
+        $trusted = $survivor -and $survivor.CreationDate -eq $processRow.CreationDate -and $survivor.ExecutablePath -ieq $processRow.ExecutablePath
+        foreach ($name in $metrics) {
+            $row = $perf[$number]
+            if ($trusted -and $row -and $null -ne $row.$name) {
+                $record[$name] = [long]$row.$name
+                if ($null -ne $result[$name]) { $result[$name] += $record[$name] }
+            } else { $record[$name] = $null; $result[$name] = $null }
+        }
+        $result.Rows += [pscustomobject]$record
+    }
+    # A new renderer between snapshots also invalidates an aggregate.
+    if (@($After | Where-Object { $_.ProcessId -notin @($Before | ForEach-Object ProcessId) }).Count) {
+        foreach ($name in $metrics) { $result[$name] = $null }
+    }
+    return [pscustomobject]$result
+}
+
+function Test-OwnedCdpListener($Listeners, $Tree) {
+    $local = @($Listeners)
+    if (!$local.Count) { return $false }
+    $ids = @($Tree | ForEach-Object ProcessId)
+    foreach ($binding in $local) {
+        if ($binding.LocalAddress -notin '127.0.0.1','::1' -or $binding.OwningProcess -notin $ids) { return $false }
+    }
+    return @($local | Where-Object LocalAddress -eq '127.0.0.1').Count -gt 0
+}
+
+function Get-BenchPage($Target, [int]$Port, $Tree) {
+    if (!$Port) { return $null }
+    $before = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
+    if (-not (Test-OwnedCdpListener $before $Tree)) { return $null }
+    $response = & node (Join-Path $PSScriptRoot 'webview-cdp.mjs') $Port
+    if ($LASTEXITCODE -ne 0 -or !$response) { return $null }
+    $fresh = @(Get-OwnedWebViews @(Get-BenchProcesses) $Target)
+    $after = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
+    if (-not (Test-OwnedCdpListener $after $fresh)) { return $null }
+    foreach ($listener in $before) {
+        $old = $Tree | Where-Object ProcessId -eq $listener.OwningProcess
+        $new = $fresh | Where-Object ProcessId -eq $listener.OwningProcess
+        if (!$new -or $old.CreationDate -ne $new.CreationDate -or $listener.OwningProcess -notin $after.OwningProcess) { return $null }
+    }
+    return ($response | ConvertFrom-Json)
+}
+
+function Format-BenchMiB($Value) {
+    if ($null -eq $Value) {return 'N/A'}
+    return ([double]$Value / 1MB).ToString('0.00',[Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Write-BenchSnapshot($Target, [string]$Label, [int]$Port, [string]$Condition = '') {
+    if ($Condition) { $windowBefore = Get-BenchWindow $Target }
+    if ($Condition -eq 'Cold') {
+        $age = ([datetime]::UtcNow - $Target.CreationDate.ToUniversalTime()).TotalSeconds
+        if ($age -lt 6 -or $age -gt 8) {throw 'Cold sample missed its T+6s window.'}
+        $Label += (' at T+{0:N1}s' -f $age)
+    }
+    $tree = @(Get-OwnedWebViews @(Get-BenchProcesses) $Target)
+    $counters = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction SilentlyContinue)
+    $after = @(Get-OwnedWebViews @(Get-BenchProcesses) $Target)
+    $mem = Get-BenchMemory $tree $after $counters
+    $page = Get-BenchPage $Target $Port $after
+    if ($Condition) {
+        $windowAfter = Get-BenchWindow $Target
+        if (!(Test-BenchCondition $Condition $windowBefore $page) -or !(Test-BenchCondition $Condition $windowAfter $page)) {
+            throw "Cannot verify $Condition at sample time."
+        }
+    }
+    "### $Label (GUI PID $($Target.ProcessId), $($mem.Count) WebView2 processes)"
+    ''
+    '| Role | PID | WorkingSetPrivate MiB | WorkingSet MiB | PrivateBytes MiB |'
+    '|---|---:|---:|---:|---:|'
+    foreach ($row in $mem.Rows) {
+        '| {0} | {1} | {2} | {3} | {4} |' -f $row.Role,$row.ProcessId,(Format-BenchMiB $row.WorkingSetPrivate),(Format-BenchMiB $row.WorkingSet),(Format-BenchMiB $row.PrivateBytes)
+    }
+    $coverage = if ($null -in @($mem.WorkingSetPrivate,$mem.WorkingSet,$mem.PrivateBytes)) { 'Total (incomplete)' } else {'Total'}
+    '| {0} | | {1} | {2} | {3} |' -f $coverage,(Format-BenchMiB $mem.WorkingSetPrivate),(Format-BenchMiB $mem.WorkingSet),(Format-BenchMiB $mem.PrivateBytes)
+    'JSHeapUsedSize MiB: {0}' -f (Format-BenchMiB $page.heap)
+    ''
+}

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,10 +64,19 @@ func (s *System) RestorePortableBackup(ctx context.Context, path, passphrase str
 	if err != nil {
 		return err
 	}
-	plain, err := decryptBackupBytes(path, raw, passphrase)
+	var plain []byte
+	if bytes.HasPrefix(raw, []byte(store.DPAPIHeader)) {
+		plain, err = store.OpenDPAPI(raw)
+	} else {
+		plain, err = store.OpenPortable(raw, passphrase)
+	}
 	if err != nil {
 		return err
 	}
+	return s.restoreBackupPayload(ctx, plain)
+}
+
+func (s *System) restoreBackupPayload(ctx context.Context, plain []byte) error {
 	next, err := decodeSession(plain)
 	if err != nil {
 		return errors.New("备份配置未通过校验：" + err.Error())
@@ -75,26 +86,16 @@ func (s *System) RestorePortableBackup(ctx context.Context, path, passphrase str
 	}
 	s.session.mu.Lock()
 	defer s.session.mu.Unlock()
-	s.session.savePreRestoreSnapshot()
-	return s.session.reconfigure(ctx, next)
-}
-
-func decryptBackupBytes(path string, raw []byte, passphrase string) ([]byte, error) {
-	switch store.DetectBackupFormat(raw) {
-	case "dpapi":
-		data, err := store.New(path).Load()
-		if err != nil {
-			return nil, err
-		}
-		if len(data) == 0 {
-			return nil, errors.New("备份为空或不存在")
-		}
-		return data, nil
-	case "portable":
-		return store.OpenPortable(raw, passphrase)
-	default:
-		return nil, store.ErrInvalidBackupFormat
+	if ctx.Err() != nil {
+		return errors.New("恢复已取消")
 	}
+	if err := s.session.savePreRestoreSnapshot(); err != nil {
+		return err
+	}
+	// The local profile's migration receipt belongs to this installation. Restoring a backup
+	// explicitly selects its preferences, even when they happen to be the defaults.
+	next.BootPreferences = bootPreferenceState{LegacyRead: s.session.bootPrefs.LegacyRead, ThemeChosen: true, LanguageChosen: true}
+	return s.session.reconfigure(ctx, next)
 }
 
 func readBoundedBackup(path string) ([]byte, error) {
@@ -106,8 +107,13 @@ func readBoundedBackup(path string) ([]byte, error) {
 		return nil, errors.New("无法读取备份文件")
 	}
 	defer file.Close()
-	limit := int64(store.MaxBytes + (2 << 20))
-	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	reader := bufio.NewReader(file)
+	prefix, _ := reader.Peek(len(store.DPAPIHeader))
+	limit := int64(store.MaxPortableBytes)
+	if string(prefix) == store.DPAPIHeader {
+		limit = store.MaxDPAPIBytes
+	}
+	raw, err := io.ReadAll(io.LimitReader(reader, limit+1))
 	if err != nil || int64(len(raw)) > limit || len(raw) == 0 {
 		return nil, store.ErrInvalidBackupFormat
 	}
@@ -134,13 +140,29 @@ func writeExclusiveBackup(ctx context.Context, path string, payload []byte) erro
 	return nil
 }
 
-func (s *Session) savePreRestoreSnapshot() {
-	if s.storage == nil || s.configDir == "" {
-		return
+func (s *Session) savePreRestoreSnapshot() error {
+	if s.storage == nil {
+		return nil
 	}
-	data, err := json.Marshal(s.snapshot())
-	if err != nil || len(data) == 0 {
-		return
+	data, err := s.storage.Load()
+	if err != nil {
+		return errors.New("无法读取原配置以保存恢复前快照")
 	}
-	_ = store.New(filepath.Join(s.configDir, "state.pre-restore.dat")).Save(data)
+	if len(data) == 0 {
+		if s.hadStoredState {
+			return errors.New("原配置已丢失，无法保存恢复前快照")
+		}
+		return nil
+	}
+	dir := s.configDir
+	if file, ok := s.storage.(interface{ Path() string }); ok && (dir == "" || dir == ".") {
+		dir = filepath.Dir(file.Path())
+	}
+	if !filepath.IsAbs(dir) {
+		return errors.New("无法确定恢复前快照的保存目录")
+	}
+	if err := store.New(filepath.Join(dir, "state.pre-restore.dat")).Save(data); err != nil {
+		return errors.Join(errors.New("恢复前快照保存失败"), err)
+	}
+	return nil
 }

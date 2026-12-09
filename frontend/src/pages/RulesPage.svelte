@@ -9,7 +9,9 @@
   import ConfirmDialog from '../lib/components/ConfirmDialog.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import LazyView from '../lib/components/LazyView.svelte';
   import { tr } from '../lib/i18n/index.svelte';
+  import { lazyComponent } from '../lib/lazy-component';
   import { MAX_RULES } from '../lib/rules-validate';
   import { blankRuleForm, formFromRule, type RuleForm } from '../lib/rules-view';
   import { caps } from '../lib/stores/caps.svelte';
@@ -18,13 +20,14 @@
   import { rules } from '../lib/stores/rules.svelte';
   import { toasts } from '../lib/stores/toasts.svelte';
   import AppGroupsTab from './rules/AppGroupsTab.svelte';
-  import ImportDialog from './rules/ImportDialog.svelte';
   import LazyPresetDialog from './rules/LazyPresetDialog.svelte';
-  import PackDialog from './rules/PackDialog.svelte';
   import RuleEditor from './rules/RuleEditor.svelte';
   import RuleSetsTab from './rules/RuleSetsTab.svelte';
   import RuleTester from './rules/RuleTester.svelte';
   import RulesTable from './rules/RulesTable.svelte';
+
+  const loadImport = lazyComponent(() => import('./rules/ImportDialog.svelte'));
+  const loadPack = lazyComponent(() => import('./rules/PackDialog.svelte'));
 
   type TabId = 'rules' | 'sets' | 'groups';
 
@@ -60,23 +63,31 @@
   /** 当前页签对应的能力不在了（例如能力列表重新读取之后）就退回路由规则。 */
   const current = $derived<TabId>(tabs.some((item) => item.id === tab) ? tab : 'rules');
 
+  $effect(() => {
+    if (available) rules.ensureLoaded();
+  });
+
   onMount(() => {
     // 连接页「据此创建规则」交过来的预填规则：尚未保存，id 为空。
     const draft = ruleDraft.take();
     if (draft !== null) editing = formFromRule({ ...draft, id: '' });
     // 连接页「命中溯源」点过来的规则 ID：高亮并滚动定位。
     const focusId = ruleDraft.takeHighlight();
+    let timer: ReturnType<typeof setTimeout> | null = null;
     if (focusId !== '') {
       tab = 'rules';
       highlightedId = focusId;
       void tick().then(() => {
         page?.querySelector<HTMLElement>(`[data-rule-id="${CSS.escape(focusId)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       });
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         if (highlightedId === focusId) highlightedId = '';
       }, 3600);
-      return () => clearTimeout(timer);
     }
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      rules.releaseSets();
+    };
   });
 
   function create(): void {
@@ -177,9 +188,11 @@
       {:else if !rules.loaded}
         <div class="card">
           {#if rules.error !== ''}
-            <EmptyState icon="alert" tone="error" title={tr('无法读取规则', 'Failed to Load Rules')} description={rules.error}>
-              <button type="button" class="btn" onclick={() => void rules.refresh()}>{tr('重试', 'Retry')}</button>
-            </EmptyState>
+            <div role="alert">
+              <EmptyState icon="alert" tone="error" title={tr('无法读取规则', 'Failed to Load Rules')} description={rules.error}>
+                <button type="button" class="btn" disabled={rules.loading} onclick={() => void rules.refresh()}>{tr('重试', 'Retry')}</button>
+              </EmptyState>
+            </div>
           {:else}
             <EmptyState icon="rules" title={tr('正在读取规则…', 'Loading rules…')} description={tr('正在向后端请求规则列表。', 'Requesting rules from backend.')} />
           {/if}
@@ -189,7 +202,7 @@
           <div class="inline-error gap" role="alert">
             <Icon name="alert" />
             <span class="grow">{tr(`刷新规则失败：${rules.error}`, `Failed to refresh rules: ${rules.error}`)}</span>
-            <button type="button" class="btn sm" onclick={() => void rules.refresh()}>{tr('重试', 'Retry')}</button>
+            <button type="button" class="btn sm" disabled={rules.loading} onclick={() => void rules.refresh()}>{tr('重试', 'Retry')}</button>
           </div>
         {/if}
         <RulesTable {highlightedId} onedit={(rule) => (editing = formFromRule(rule))} onremove={askRemove} />
@@ -204,13 +217,17 @@
       <RuleEditor initial={editing} onclose={() => (editing = null)} />
     {/if}
     {#if importing}
-      <ImportDialog onclose={() => (importing = false)} />
+      <LazyView load={loadImport} title={tr('导入规则', 'Import Rules')} onclose={() => (importing = false)}>
+        {#snippet children(ImportDialog)}<ImportDialog onclose={() => (importing = false)} />{/snippet}
+      </LazyView>
     {/if}
     {#if presetOpen}
       <LazyPresetDialog onclose={() => (presetOpen = false)} />
     {/if}
     {#if packOpen}
-      <PackDialog onclose={() => (packOpen = false)} />
+      <LazyView load={loadPack} title={tr('配置包', 'Packs')} onclose={() => (packOpen = false)}>
+        {#snippet children(PackDialog)}<PackDialog onclose={() => (packOpen = false)} />{/snippet}
+      </LazyView>
     {/if}
     <ConfirmDialog
       open={removing !== null}

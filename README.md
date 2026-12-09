@@ -17,8 +17,9 @@ go mod download
 ```
 
 - `scripts\build.ps1`：构建前端静态资源（自动剔除仅浏览器调试使用的演示 chunk），注入版本号（`-Version`）并编译精简版 `bin\ferry-core.exe`（仅注册客户端所需协议）与 `bin\Ferry.exe`（零内核依赖）。
-- `scripts\test.ps1`：一键执行构建、前端类型检查 / 单元测试 / 无头浏览器全页面冒烟测试、Go 源码尺寸检查（单文件 ≤ 800 行、单函数 ≤ 50 行）、`go vet`、全标签与默认标签测试（含真实 `ferry-core.exe` 子进程崩溃恢复与端口释放压力测试），以及 GUI 零 `sing-box` 依赖断言。
-- `scripts\verify-machine.ps1`：非破坏性实机自检脚本，核对二进制版本与体积、WinINet 系统代理状态、`FerryCore` 系统服务故障恢复与指纹一致性、真实子进程崩溃恢复与端口释放闭环，以及 `[5/5]` TUN 零异常重启门禁（传 `-CheckTunIdle` 可实机静置 10 秒校验 `RestartCount == 0`）。
+- `scripts\test.ps1` 执行前端构建与测试、Go 源码检查、`go vet`、完整标签与默认标签测试、单独 QUIC 标签测试、独立 uTLS Reality 构造测试、真实子进程稳定性验证，以及 GUI 的依赖检查。传 `-Isolated` 可从包含未提交、未跟踪源码的临时副本执行。需要保留二进制时，用 `-BinDir` 指定仓库外的输出目录。
+- `scripts\verify-machine.ps1 -ArtifactOnly -BinDir <目录> -ExpectedVersion <版本>` 检查二进制版本、真实子进程崩溃恢复、端口释放和 TUN 回归。默认模式还检查本机代理与服务状态。在专用实机上启用 TUN 后，单独运行 `scripts\verify-machine.ps1 -CheckTunIdle`，通过安装时授权的 GUI 读取 10 秒前后的服务 PID、活动适配器标识、内核实例 ID 和重启次数，并核对重启增量为零。
+- `scripts\bench-webview-mem.ps1 -TargetPid <PID>` 输出该进程所拥有的 WebView2 内存。专用机器上可用 `-Scenario All -ExpectedExe <Ferry-devtools.exe 完整路径> -CdpPort <端口>` 依次记录冷启动、失焦、200 条实时连接、最小化还原和托盘重开。按提示操作窗口、准备测试流量，脚本核对窗口和页面状态。
 - `scripts\package.ps1 -Version 1.0.0`：执行全量测试门禁后自动调用 NSIS（`makensis`）编译 `Ferry-1.0.0-windows-amd64-setup.exe` 安装程序（覆盖升级时自动停旧进程并同步刷新已安装的 `FerryCore` 服务），同时生成便携版压缩包、GPL 对应源码归档与 SHA-256 校验文件。
 - `go run .\scripts\sign-release.go` 与 `.github\workflows\{ci,release}.yml`：支持本地签名与 GitHub Actions 自动 CI 验证及 tag 自动打包签名发布。
 

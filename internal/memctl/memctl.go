@@ -18,7 +18,12 @@ const (
 	guiMemoryLimit  = 14 << 20 // 14 MiB soft Go target
 )
 
-var asyncPending atomic.Bool
+var guiReclaimer = reclaimer{trim: trimProcessWorkingSet}
+
+type reclaimer struct {
+	pending atomic.Bool
+	trim    func()
+}
 
 // ConfigureCore sets aggressive GC pacing and a soft memory target for ferry-core.
 func ConfigureCore() {
@@ -35,26 +40,38 @@ func ConfigureGUI() {
 // Reclaim forces garbage collection, releases idle Go heap spans to the OS,
 // and trims cold pages from the process working set.
 func Reclaim() {
+	guiReclaimer.reclaim()
+}
+
+func (r *reclaimer) reclaim() {
 	runtime.GC()
 	debug.FreeOSMemory()
-	trimProcessWorkingSet()
+	r.trim()
 }
 
 // ReclaimAsync schedules a coalesced background memory reclamation after a
 // brief settle delay so rapid config transitions only reclaim once.
 func ReclaimAsync() {
-	if !asyncPending.CompareAndSwap(false, true) {
+	guiReclaimer.later(180 * time.Millisecond)
+}
+
+func (r *reclaimer) later(settle time.Duration) {
+	if !r.pending.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
-		time.Sleep(180 * time.Millisecond)
-		asyncPending.Store(false)
-		Reclaim()
+		time.Sleep(settle)
+		r.pending.Store(false)
+		r.reclaim()
 	}()
 }
 
 // StartBackgroundTrimmer periodically reclaims idle heap and cold working-set pages.
 func StartBackgroundTrimmer(ctx context.Context, interval time.Duration) {
+	guiReclaimer.periodic(ctx, interval)
+}
+
+func (r *reclaimer) periodic(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
@@ -65,7 +82,7 @@ func StartBackgroundTrimmer(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			Reclaim()
+			r.reclaim()
 		}
 	}
 }

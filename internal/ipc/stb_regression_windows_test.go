@@ -163,7 +163,7 @@ func TestIPCUserErrorPassthroughAndClientDecoding(t *testing.T) {
 	}
 }
 
-func TestHashFileLockedUsesCacheAndDetectsChange(t *testing.T) {
+func TestHashFileLockedStableAndDetectsChange(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sample.bin")
 	if err := os.WriteFile(path, []byte("hello-ferry"), 0o600); err != nil {
 		t.Fatal(err)
@@ -179,7 +179,7 @@ func TestHashFileLockedUsesCacheAndDetectsChange(t *testing.T) {
 	}
 	_ = rel2()
 	if sum1 != sum2 {
-		t.Fatalf("cached hash mismatch: %s vs %s", sum1, sum2)
+		t.Fatalf("successive hash mismatch: %s vs %s", sum1, sum2)
 	}
 	if err := os.WriteFile(path, []byte("hello-ferry-v2-longer"), 0o600); err != nil {
 		t.Fatal(err)

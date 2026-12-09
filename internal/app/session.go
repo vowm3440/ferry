@@ -21,41 +21,48 @@ type Remote interface {
 }
 
 type Session struct {
-	mu         sync.Mutex
-	remote     Remote
-	config     spec.RunSpec
-	settings   SettingsValue
-	favorites  map[string]bool
-	selected   map[string]string
-	subs       []subscription
-	storage    Storage
-	revision   uint64
-	emitMu     sync.RWMutex
-	emitter    func(string, any)
-	inspection inspectionState
+	bootPrefs       bootPreferenceState
+	developerAssets developerAssets
+	legacyDigest    *[32]byte
+	declarations    referenceDeclarations
+	mu              sync.Mutex
+	remote          Remote
+	config          spec.RunSpec
+	settings        SettingsValue
+	favorites       map[string]bool
+	selected        map[string]string
+	subs            []subscription
+	storage         Storage
+	hadStoredState  bool
+	revision        uint64
+	emitMu          sync.RWMutex
+	emitter         func(string, any)
+	inspection      inspectionState
 	proxyMu         sync.RWMutex
 	proxy           ProxyController
 	serviceCtrl     ServiceController
+	serviceMu       sync.Mutex
 	lan             lanState
 	recovery        recoveryState
 	autoStart       AutoStartController
 	configDir       string
 	logDir          string
 	openDir         DirectoryOpener
-	lightweightHook  func(bool) error
-	languageHook     func(string)
-	screenCapture    func() (string, error)
-	deepLinkReg      DeepLinkRegistrar
-	serviceRestarter func(startCore, restoreProxy bool) error
-	updater          updateRuntime
-	lastRuleSetSync  int64
-	customSetSync    map[string]int64
-	tunHealer        *tunHealer
-	sceneRT          *sceneRuntime
+	lightweightHook func(bool) error
+	languageHook    func(string)
+	screenCapture   func() (string, error)
+	deepLinkReg     DeepLinkRegistrar
+	serviceRelaunch ServiceRelauncher
+	serviceQuit     func()
+	updater         updateRuntime
+	lastRuleSetSync int64
+	customSetSync   map[string]int64
+	tunHealer       *tunHealer
+	sceneRT         *sceneRuntime
 }
 
 func NewSession(remote Remote) *Session {
-	return &Session{remote: remote, config: spec.Default(), settings: defaultSettings(), favorites: map[string]bool{}, selected: map[string]string{}}
+	return &Session{remote: remote, subs: []subscription{}, config: spec.Default(), settings: defaultSettings(), favorites: map[string]bool{}, selected: map[string]string{}}
 }
 
 func (s *Session) Services() (*Core, *Nodes, *Settings) { return &Core{s}, &Nodes{s}, &Settings{s} }

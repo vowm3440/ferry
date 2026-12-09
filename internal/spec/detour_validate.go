@@ -35,8 +35,13 @@ func (n Node) OutboundType() string {
 	return meta.Type
 }
 
-func (s RunSpec) validateDetours() error {
-	nodes := make(map[string]Node, len(s.Nodes))
+func (s RunSpec) validateDetours() error { return s.validateDetoursWith(nil) }
+
+func (s RunSpec) validateDetoursWith(external map[string]bool) error {
+	nodes := make(map[string]Node, len(s.Nodes)+len(external))
+	for id := range external {
+		nodes[id] = Node{ID: id}
+	}
 	groups := make(map[string]Group, len(s.Groups))
 	detours := make(map[string]string)
 	for _, g := range s.Groups {

@@ -11,6 +11,22 @@ func isDynamicGroup(g spec.Group) bool {
 	return g.MatchRegex != "" || g.ExcludeRegex != "" || len(g.SourceSubIDs) > 0
 }
 
+func removeDynamicSource(state *savedSession, id string) {
+	for i := range state.Config.Groups {
+		g := &state.Config.Groups[i]
+		if !slices.Contains(g.SourceSubIDs, id) {
+			continue
+		}
+		g.SourceSubIDs = slices.DeleteFunc(slices.Clone(g.SourceSubIDs), func(source string) bool { return source == id })
+		if len(g.SourceSubIDs) == 0 {
+			// Removing the last source must not turn a scoped selector into
+			// an unrestricted one that sends traffic through another feed.
+			g.MatchRegex, g.ExcludeRegex = "", ""
+			g.Members = []string{"__block"}
+		}
+	}
+}
+
 // syncDynamicGroups recomputes member lists for any regex-driven strategy groups
 // whenever nodes or subscriptions change, keeping RunSpec always valid.
 func syncDynamicGroups(state *savedSession) bool {
@@ -24,10 +40,7 @@ func syncDynamicGroups(state *savedSession) bool {
 		if !isDynamicGroup(groups[i]) {
 			continue
 		}
-		matched := matchDynamicMembers(groups[i], state.Config.Nodes, nodeSub)
-		if len(matched) == 0 {
-			matched = []string{"__direct"}
-		}
+		matched := effectiveDynamicMembers(groups[i], state.Config.Nodes, nodeSub, state.Selected[groups[i].ID])
 		if !slices.Equal(groups[i].Members, matched) {
 			groups[i].Members = matched
 			changed = true
@@ -47,6 +60,21 @@ func buildNodeSubIndex(subs []savedSubscription) map[string]string {
 		}
 	}
 	return index
+}
+
+func effectiveDynamicMembers(g spec.Group, nodes []spec.Node, owners map[string]string, selected string) []string {
+	matched := matchDynamicMembers(g, nodes, owners)
+	if len(matched) == 0 {
+		return []string{"__block"}
+	}
+	offeredBlock := len(g.Members) > 1 && g.Members[0] == "__block"
+	if g.Type == "select" && (selected == "__block" || offeredBlock) {
+		// An explicitly retained block remains an available member when the
+		// user switches to a proxy. Selections change independently of the
+		// running group's membership. A temporary block-only group is distinct.
+		return append([]string{"__block"}, matched...)
+	}
+	return matched
 }
 
 func matchDynamicMembers(g spec.Group, nodes []spec.Node, nodeSub map[string]string) []string {

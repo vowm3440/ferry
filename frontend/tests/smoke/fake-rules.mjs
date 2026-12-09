@@ -183,6 +183,13 @@ export function fakeRules({ s, Rejected }) {
   };
 
   return {
+    'Rules.PreviewPackExport'() {
+      return { revision: 'pack-1', ruleSets: [{ id: 'office', routeRules: 1, dnsRules: 1 }], probeGroups: [] };
+    },
+    'Rules.ExportPackWithOptions'(name, description, opts) {
+      if (opts.revision !== 'pack-1' || opts.ruleSetURLs?.office !== '') throw new Rejected('请确认导出范围');
+      return JSON.stringify({ format: 'ferry-pack-v1', name, description });
+    },
     'Rules.List'() {
       return all();
     },

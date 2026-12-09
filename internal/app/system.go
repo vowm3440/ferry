@@ -40,5 +40,11 @@ func (s *System) Capabilities(context.Context) []string {
 	if _, err := s.session.resolveUpdateSource(); err == nil {
 		features = append(features, "update.online")
 	}
+	if s.session.IsTelemetryDemandGated() {
+		features = append(features, "telemetry.demand")
+		if _, err := s.session.inspector(); err == nil {
+			features = append(features, "telemetry.stream.v2")
+		}
+	}
 	return features
 }

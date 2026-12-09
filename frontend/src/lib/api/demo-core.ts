@@ -100,8 +100,14 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
     },
 
     async coreSelectNode(groupId, nodeId) {
+      const group = world.groups.find((g) => g.id === groupId);
+      if (group !== undefined) {
+        if (group.type !== 'select' || !group.members.includes(nodeId)) throw rejected('成员不可选');
+        world.setGroups(world.groups.map((g) => g.id === groupId ? { ...g, selected: nodeId, implicitBlock: false } : g));
+        return;
+      }
       const known = groupId === DEMO_GROUP_ID && world.nodes.some((node) => node.id === nodeId);
-      if (!known) throw rejected('节点不存在');
+      if (world.groups.length > 0 || !known) throw rejected('节点不存在');
       world.select(nodeId);
     },
 
@@ -249,6 +255,8 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
       }
       const matchRegex = (group.matchRegex ?? '').trim();
       const excludeRegex = (group.excludeRegex ?? '').trim();
+      const previous = world.groups.find((g) => g.id === group.id);
+      const pinned = previous?.selected === '__block' && !previous.implicitBlock;
       let members = [...group.members];
       if (matchRegex !== '' || excludeRegex !== '') {
         const inc = matchRegex ? new RegExp(matchRegex) : null;
@@ -256,17 +264,19 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
         members = world.nodes
           .filter((n) => (!inc || inc.test(n.name) || inc.test(n.tag)) && (!exc || (!exc.test(n.name) && !exc.test(n.tag))))
           .map((n) => n.id);
-        if (members.length === 0) members = ['__direct'];
+        if (members.length === 0 || (group.type === 'select' && pinned)) members.unshift('__block');
       }
       if (members.length === 0) throw rejected('请至少选择一个节点或子分组');
       const id = group.id.trim() !== '' ? group.id.trim() : `demo-grp-${Date.now()}`;
       const isProbe = group.type === 'urltest' || group.type === 'fallback';
+      const selected = previous?.selected && members.includes(previous.selected) ? previous.selected : members[0] ?? '';
       const saved: Group = {
         id,
         name,
         type: group.type,
         members,
-        selected: members[0] ?? '',
+        selected,
+        ...(group.type === 'select' && selected === '__block' && !pinned ? { implicitBlock: true } : {}),
         testUrl: isProbe ? group.testUrl.trim() : '',
         intervalMin: isProbe ? (group.intervalMin > 0 ? group.intervalMin : 5) : 0,
         ...(isProbe && (group.tolerance ?? 0) > 0 ? { tolerance: group.tolerance } : group.type === 'fallback' ? { tolerance: 5000 } : {}),
@@ -309,6 +319,11 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
     async settingsSetLanguage(lang) {
       if (lang !== 'zh-CN' && lang !== 'en-US') throw rejected('语言设置无效');
       world.setSettings({ ...world.settings, language: lang });
+    },
+
+    async settingsSetTheme(theme) {
+      if (theme !== 'system' && theme !== 'dark' && theme !== 'light') throw rejected('主题设置无效');
+      world.setSettings({ ...world.settings, theme });
     },
   };
 }

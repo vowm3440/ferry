@@ -57,6 +57,24 @@ func DefaultLazyPresetOptions() LazyPresetOptions {
 // BuildLazyPreset produces a validated RunSpec with curated SRS sets, app groups,
 // split routing rules, optional AI fixed-region group, and anti-leak split DNS.
 func BuildLazyPreset(base spec.RunSpec, opts LazyPresetOptions) (spec.RunSpec, error) {
+	next := buildLazyPreset(base, opts)
+	if err := next.Validate(); err != nil {
+		return spec.RunSpec{}, err
+	}
+	return next, nil
+}
+
+// BuildDeclaredLazyPreset accepts archived hidden nodes; the app validates
+// the effective projection before activating or committing the resulting preset.
+func BuildDeclaredLazyPreset(base spec.RunSpec, opts LazyPresetOptions) (spec.RunSpec, error) {
+	next := buildLazyPreset(base, opts)
+	if err := next.ValidateDeclaration(); err != nil {
+		return spec.RunSpec{}, err
+	}
+	return next, nil
+}
+
+func buildLazyPreset(base spec.RunSpec, opts LazyPresetOptions) spec.RunSpec {
 	next := base
 	next.RuleSets = mergeRuleSets(base.RuleSets, presetRuleSets(opts))
 	next.AppGroups = mergeAppGroups(base.AppGroups, presetAppGroups(opts))
@@ -71,10 +89,7 @@ func BuildLazyPreset(base spec.RunSpec, opts LazyPresetOptions) (spec.RunSpec, e
 	if opts.EnableSplitDNS {
 		next.DNS = buildPresetDNS(base.DNS, opts)
 	}
-	if err := next.Validate(); err != nil {
-		return spec.RunSpec{}, err
-	}
-	return next, nil
+	return next
 }
 
 const aiFixedGroupID = "g-ai-fixed"

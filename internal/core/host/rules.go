@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"ferry/internal/core/compile"
 	"ferry/internal/memctl"
 	"ferry/internal/routing"
 	"ferry/internal/spec"
@@ -30,6 +31,9 @@ func (h *Host) TestRule(ctx context.Context, input telemetry.RuleTestRequest) (t
 	}
 	if !policy.Host(input.Host) || input.Port < 1 || input.Port > 65535 || len(input.App) > 32768 || strings.ContainsAny(input.App, "\x00\r\n") || (input.Network != "tcp" && input.Network != "udp") {
 		return telemetry.RuleTestResult{}, errors.New("规则测试的应用、主机、端口或网络类型无效")
+	}
+	if guard, matched, err := matchPrivacyGuard(ctx, input); matched || err != nil {
+		return guard, err
 	}
 	if len(input.Config.ReferencedRuleSets()) > 0 {
 		defer memctl.ReclaimAsync()
@@ -64,7 +68,37 @@ func (h *Host) TestRule(ctx context.Context, input telemetry.RuleTestRequest) (t
 	return telemetry.RuleTestResult{}, errors.New("规则测试未找到默认规则")
 }
 
+func matchPrivacyGuard(ctx context.Context, input telemetry.RuleTestRequest) (telemetry.RuleTestResult, bool, error) {
+	for _, guard := range compile.PrivacyGuards(input.Config) {
+		matched, err := matchOptions(ctx, guard.Rule, input)
+		if err != nil {
+			return telemetry.RuleTestResult{}, false, err
+		}
+		if matched {
+			return rejectionResult("", guard.Name), true, nil
+		}
+	}
+	return telemetry.RuleTestResult{}, false, nil
+}
+
+func rejectionResult(id, name string) telemetry.RuleTestResult {
+	return telemetry.RuleTestResult{MatchedRuleID: id, MatchedRuleName: name, Action: "block", OutboundTag: "REJECT", Chain: []string{"REJECT"}, Stage: "matched"}
+}
+
 func evaluateRule(ctx context.Context, input telemetry.RuleTestRequest, r spec.Rule) (telemetry.RuleTestResult, bool, error) {
+	reject, err := routing.BuildRejectQUIC(input.Config, r)
+	if err != nil {
+		return telemetry.RuleTestResult{}, false, err
+	}
+	if reject != nil {
+		matched, err := matchOptions(ctx, reject, input)
+		if err != nil {
+			return telemetry.RuleTestResult{}, false, err
+		}
+		if matched {
+			return rejectionResult(r.ID, r.Name+" (屏蔽 QUIC)"), true, nil
+		}
+	}
 	value, err := routing.Build(input.Config, r)
 	if err != nil {
 		return telemetry.RuleTestResult{}, false, err
@@ -122,8 +156,12 @@ func matchOptions(ctx context.Context, value map[string]any, input telemetry.Rul
 		return false, errors.New("内核无法构造测试规则")
 	}
 	metadata := &adapter.InboundContext{Network: input.Network, Destination: M.ParseSocksaddr(net.JoinHostPort(input.Host, strconv.Itoa(input.Port))), ProcessInfo: &adapter.ConnectionOwner{ProcessPath: input.App}}
-	if _, err := netip.ParseAddr(input.Host); err != nil {
+	if address, err := netip.ParseAddr(input.Host); err != nil {
 		metadata.Domain = input.Host
+	} else if address.Unmap().Is4() {
+		metadata.IPVersion = 4
+	} else {
+		metadata.IPVersion = 6
 	}
 	matched := rule.Match(metadata)
 	if err := rule.Close(); err != nil {

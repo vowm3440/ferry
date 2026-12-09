@@ -18,8 +18,22 @@ export { getLocale, isLocale, LOCALE_OPTIONS, setCurrentLocale, t, translateText
 
 const STORAGE_KEY = 'ferry.language';
 
+interface FerryBootPrefs {
+  readonly language?: string;
+}
+
+function readBootPrefs(): FerryBootPrefs | null {
+  if (typeof window === 'undefined') return null;
+  const boot = (window as unknown as { __FERRY_BOOT__?: FerryBootPrefs }).__FERRY_BOOT__;
+  return boot && typeof boot === 'object' ? boot : null;
+}
+
 function readStoredLocale(): Locale {
   if (typeof window === 'undefined') return 'zh-CN';
+  const boot = readBootPrefs();
+  if (boot !== null) {
+    return typeof boot.language === 'string' && isLocale(boot.language) ? boot.language : 'zh-CN';
+  }
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw !== null && isLocale(raw)) return raw;
@@ -30,7 +44,7 @@ function readStoredLocale(): Locale {
 }
 
 function writeStoredLocale(locale: Locale): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || readBootPrefs() !== null) return;
   try {
     window.localStorage.setItem(STORAGE_KEY, locale);
   } catch {

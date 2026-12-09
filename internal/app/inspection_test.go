@@ -33,6 +33,22 @@ func (r *inspectedRemote) Logs(_ context.Context, after int64, limit int) ([]tel
 }
 func (r *inspectedRemote) SetLogLevel(context.Context, string) error { return nil }
 
+func (r *inspectedRemote) LogPage(ctx context.Context, q telemetry.LogPageRequest) (telemetry.LogPage, error) {
+	p := telemetry.LogPage{Source: "fixture", Oldest: 1}
+	if n := len(r.logs); n > 0 {
+		p.Oldest, p.High = r.logs[0].Seq, r.logs[n-1].Seq
+	}
+	if q.Through > 0 {
+		p.High = min(q.Through, p.High)
+	}
+	for _, entry := range r.logs {
+		if entry.Seq > q.After && entry.Seq <= p.High && len(p.Entries) < q.Limit {
+			p.Entries = append(p.Entries, entry)
+		}
+	}
+	return p, ctx.Err()
+}
+
 func TestInspectionServicesExposeMeasurementsAndRetainLogs(t *testing.T) {
 	session, fixture := configured(t)
 	remote := &inspectedRemote{remoteFixture: *fixture, connections: []telemetry.Connection{{ID: "connection", Host: "example.com", Port: 443, Chain: []string{"test"}}}, logs: []telemetry.LogEntry{{Seq: 1, Level: "info", Message: "test entry"}}}

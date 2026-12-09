@@ -313,6 +313,9 @@
                   <span class="pill proxy">{tr('默认兜底', 'Default')}</span>
                 {/if}
                 <span class="pill">{proxyModeLabel(sc.proxyMode)}</span>
+                {#if nodes.loaded && sc.primaryOutbound && !nodes.list.groups.some((g) => g.type === 'select' && g.members.includes(sc.primaryOutbound ?? ''))}
+                  <span class="pill">{tr('指定出口暂不可用', 'Selected exit unavailable')}</span>
+                {/if}
                 {#if sc.enableIntranetDns === true}
                   <span class="pill">{tr('开内网DNS', 'DNS On')}</span>
                 {:else if sc.enableIntranetDns === false}

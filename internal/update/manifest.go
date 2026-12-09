@@ -27,6 +27,7 @@ var ErrVersionNotNewer = errors.New("update version must be valid and newer than
 // Its zero value is invalid and cannot authorize a download.
 type Manifest struct {
 	version, channel, url, sha256 string
+	document, signature           string
 	size                          int64
 	verified                      bool
 }
@@ -36,6 +37,10 @@ func (m Manifest) Channel() string { return m.channel }
 func (m Manifest) URL() string     { return m.url }
 func (m Manifest) SHA256() string  { return m.sha256 }
 func (m Manifest) Size() int64     { return m.size }
+
+// SignedDocument returns independent copies for reauthentication in the
+// Windows installer guard after it takes ownership of the staged artifact.
+func (m Manifest) SignedDocument() ([]byte, []byte) { return []byte(m.document), []byte(m.signature) }
 
 // VerifyManifest authenticates the exact raw bytes with a caller-pinned key.
 // JSON must contain exactly version, channel, url, sha256, and size. Versions
@@ -55,6 +60,7 @@ func VerifyManifest(raw, signature []byte, publicKey ed25519.PublicKey, currentV
 		return Manifest{}, err
 	}
 	m.sha256 = strings.ToLower(m.sha256)
+	m.document, m.signature = string(raw), string(signature)
 	m.verified = true
 	return m, nil
 }

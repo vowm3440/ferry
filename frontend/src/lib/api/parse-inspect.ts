@@ -8,6 +8,7 @@ import {
   LATENCY_IDLE,
   type BackupInfo,
   type Connection,
+  type ConnectionDelta,
   type DHCPIntranetInfo,
   type ExcludePreset,
   type ExitInfo,
@@ -28,7 +29,7 @@ import {
   type XrayBinaryInfo,
 } from './types-inspect';
 
-function parseConnection(value: unknown): Connection {
+export function parseConnection(value: unknown): Connection {
   const source = asRecord(value);
   const ruleId = readString(source, 'ruleId');
   const ruleDetail = readString(source, 'ruleDetail');
@@ -62,6 +63,37 @@ export function parseConnections(value: unknown): Connection[] {
 /** connections:snapshot 事件：items 已经是完整列表，差量字段（added/updated/removed）不需要。 */
 export function parseConnectionsEvent(value: unknown): Connection[] {
   return parseConnections(asRecord(value).items);
+}
+
+/** 解析 connections:snapshot：支持纯增量（delta: true）和兼容模式全量（items）。 */
+export function parseConnectionsDelta(value: unknown): ConnectionDelta {
+  const source = asRecord(value);
+  if (readBool(source, 'delta')) {
+    return {
+      full: false,
+      items: [],
+      added: parseConnections(source.added),
+      updated: parseConnections(source.updated),
+      removed: readStringArray(source, 'removed'),
+    };
+  }
+  return {
+    full: true,
+    items: parseConnections(source.items),
+    added: [],
+    updated: [],
+    removed: [],
+  };
+}
+
+/** 将增量差量原地合并至当前列表，复用未变化连接的 JS 对象引用以降低 V8 分配抖动。 */
+export function mergeConnectionDelta(current: readonly Connection[], delta: ConnectionDelta): Connection[] {
+  if (delta.full) return delta.items;
+  const rows = new Map(current.map((item) => [item.id, item]));
+  for (const item of delta.added) rows.set(item.id, item);
+  for (const item of delta.updated) rows.set(item.id, item);
+  for (const id of delta.removed) rows.delete(id);
+  return [...rows.values()];
 }
 
 function parseLogEntry(value: Record<string, unknown>): LogEntry {

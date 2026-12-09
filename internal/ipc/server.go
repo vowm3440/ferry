@@ -18,16 +18,17 @@ import (
 // NewServiceHandler builds the IPC route mux without bearer-token middleware;
 // callers wrap it with RequireVerifiedPeer and ServiceConnContext.
 func NewServiceHandler(b Backend) http.Handler {
-	return newRoutes(b)
+	return newRoutes(b, true)
 }
 
 func NewHandler(token string, b Backend) http.Handler {
-	return authenticated(token, newRoutes(b))
+	return authenticated(token, newRoutes(b, false))
 }
 
-func newRoutes(b Backend) http.Handler {
+func newRoutes(b Backend, service bool) http.Handler {
 	mux := http.NewServeMux()
 	registerExtraRoutes(mux, b)
+	registerLifecycle(mux, b, service)
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, b.Status()) })
 	mux.HandleFunc("GET /v1/traffic", func(w http.ResponseWriter, r *http.Request) {
 		value, err := b.Snapshot(r.Context())
@@ -36,20 +37,6 @@ func newRoutes(b Backend) http.Handler {
 			return
 		}
 		writeJSON(w, 200, value)
-	})
-	mux.HandleFunc("POST /v1/start", func(w http.ResponseWriter, r *http.Request) {
-		var value json.RawMessage
-		if !readJSON(w, r, &value) {
-			return
-		}
-		complete(w, b.Start(r.Context(), value))
-	})
-	mux.HandleFunc("POST /v1/stop", func(w http.ResponseWriter, r *http.Request) {
-		var value struct{}
-		if !readJSON(w, r, &value) {
-			return
-		}
-		complete(w, b.Stop(r.Context()))
 	})
 	mux.HandleFunc("POST /v1/mode", func(w http.ResponseWriter, r *http.Request) {
 		var value ModeRequest
@@ -79,7 +66,10 @@ func newRoutes(b Backend) http.Handler {
 func registerExtraRoutes(mux *http.ServeMux, b Backend) {
 	registerRuleSets(mux, b)
 	registerRules(mux, b)
+	registerSubscription(mux, b)
 	registerInspection(mux, b)
+	registerLogPages(mux, b)
+	registerSelectionStatus(mux, b)
 	registerExitInspection(mux, b)
 }
 

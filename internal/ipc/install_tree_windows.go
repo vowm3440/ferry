@@ -12,9 +12,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// FILE_DELETE_CHILD is the directory-specific right to remove children.
+const fileDeleteChild = 0x0040
+
 const unsafeWriteMask uint32 = windows.GENERIC_ALL | windows.GENERIC_WRITE |
 	windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_ATTRIBUTES |
-	windows.FILE_WRITE_EA | windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER
+	windows.FILE_WRITE_EA | fileDeleteChild | windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER
 
 const (
 	sidSystem           = "S-1-5-18"

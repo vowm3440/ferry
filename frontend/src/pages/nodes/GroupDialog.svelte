@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Group, NodeList } from '../../lib/api';
   import ConfirmDialog from '../../lib/components/ConfirmDialog.svelte';
   import Dialog from '../../lib/components/Dialog.svelte';
@@ -6,10 +7,11 @@
   import Segmented from '../../lib/components/Segmented.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
-  import { nodeDisplayName, protocolBadge } from '../../lib/nodes-view';
+  import { builtinMemberName, nodeDisplayName, protocolBadge } from '../../lib/nodes-view';
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { subs } from '../../lib/stores/subs.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
+  import { virtualRange } from '../../lib/virtual';
 
   interface Props {
     open: boolean;
@@ -37,6 +39,11 @@
   let error = $state('');
   let confirmDelete = $state(false);
   let syncedKey = '';
+  const rowHeight = 32;
+  const viewport = 208;
+  let memberList: HTMLDivElement | undefined = $state();
+  let scrollTop = $state(0);
+  let focusedMember = $state('');
 
   const busy = $derived(nodes.savingGroup);
   const typeOptions = $derived([
@@ -81,9 +88,50 @@
       label: nodeDisplayName(n),
       badge: protocolBadge(n.type),
     }));
-    const all = [...subGroups, ...nodeItems];
+    const visible = new Set([...subGroups, ...nodeItems].map((item) => item.id));
+    const hidden = (target?.declaredMembers ?? []).filter((id) => !visible.has(id) && id !== '__direct' && id !== '__block');
+    const unavailable = hidden.map((id) => ({ id, label: id, badge: tr('暂不可用', 'Unavailable') }));
+    const builtinIds = new Set([...(target?.members ?? []), ...(target?.declaredMembers ?? [])].filter((id) => builtinMemberName(id) !== ''));
+    const builtins = [...builtinIds].map((id) => ({ id, label: builtinMemberName(id), badge: tr('内置', 'Built-in') }));
+    const all = [...subGroups, ...nodeItems, ...unavailable, ...builtins];
     return q === '' ? all : all.filter((item) => item.label.toLowerCase().includes(q) || item.badge.toLowerCase().includes(q));
   });
+
+  $effect(() => {
+    void search;
+    scrollTop = 0;
+    if (memberList) memberList.scrollTop = 0;
+  });
+
+  const mounted = $derived.by(() => {
+    const top = Math.min(scrollTop, Math.max(0, candidates.length * rowHeight - viewport));
+    const { start, end } = virtualRange(candidates.length, top, viewport, rowHeight, 6, 24);
+    const indices = Array.from({ length: end - start }, (_, n) => start + n);
+    const active = focusedMember ? candidates.findIndex((item) => item.id === focusedMember) : -1;
+    // Keep the actual focused checkbox mounted when the user scrolls by pointer.
+    if (active >= 0 && active < start) indices.unshift(active);
+    if (active >= end && active >= 0) indices.push(active);
+    return indices.map((index) => ({ index, item: candidates[index]! }));
+  });
+
+  async function memberKey(event: KeyboardEvent, index: number): Promise<void> {
+    const listEl = memberList;
+    if (!listEl || event.altKey || event.ctrlKey || event.metaKey) return;
+    const step = Math.floor(viewport / rowHeight);
+    const targets: Record<string, number> = {
+      ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: candidates.length - 1,
+      PageDown: index + step, PageUp: index - step, Tab: index + (event.shiftKey ? -1 : 1),
+    };
+    const next = targets[event.key];
+    if (next === undefined || next < 0 || next >= candidates.length) return;
+    event.preventDefault();
+    const y = next * rowHeight;
+    if (y < listEl.scrollTop) listEl.scrollTop = y;
+    else if (y + rowHeight > listEl.scrollTop + viewport) listEl.scrollTop = y + rowHeight - viewport;
+    scrollTop = listEl.scrollTop;
+    await tick();
+    listEl.querySelector<HTMLInputElement>(`[data-index="${next}"]`)?.focus({ preventScroll: true });
+  }
 
   $effect(() => {
     const key = open ? (target?.id ?? '__new__') : '';
@@ -94,7 +142,7 @@
       name = target.name;
       kind = target.type === 'fallback' ? 'fallback' : target.type === 'urltest' ? 'urltest' : 'select';
       memberMode = target.matchRegex || target.excludeRegex || (target.sourceSubIds?.length ?? 0) > 0 ? 'regex' : 'manual';
-      members = [...target.members];
+      members = [...(target.declaredMembers ?? target.members)];
       testUrl = target.testUrl || 'https://cp.cloudflare.com/generate_204';
       intervalText = String(target.intervalMin > 0 ? target.intervalMin : 5);
       toleranceText = String(target.tolerance ?? 100);
@@ -321,17 +369,22 @@
           <Icon name="search" />
           <input type="search" placeholder={tr('筛选节点或子分组', 'Filter nodes or groups')} bind:value={search} />
         </label>
-        <div class="mem-list" role="group" aria-label={tr('分组成员', 'Group Members')}>
-          {#each candidates as item (item.id)}
+        <div class="mem-list" role="group" aria-label={tr('分组成员', 'Group Members')}
+          bind:this={memberList} onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}>
+          <div class="mem-window" style:height={candidates.length ? `${candidates.length * rowHeight}px` : 'auto'}>
+          {#each mounted as { item, index } (item.id)}
             {@const checked = members.includes(item.id)}
-            <label class="mem-item" class:checked>
-              <input type="checkbox" {checked} onchange={() => toggleMember(item.id)} />
+            <label class="mem-item" class:checked style:top={`${index * rowHeight}px`} style:height={`${rowHeight}px`}>
+              <input type="checkbox" {checked} data-index={index} onchange={() => toggleMember(item.id)}
+                onfocus={() => (focusedMember = item.id)} onblur={() => (focusedMember = '')}
+                onkeydown={(e) => void memberKey(e, index)} />
               <span class="pill">{item.badge}</span>
               <span class="mem-name">{item.label}</span>
             </label>
           {:else}
             <div class="muted empty-mem">{tr('没有可选成员', 'No matching members')}</div>
           {/each}
+          </div>
         </div>
       </div>
     {/if}
@@ -398,13 +451,16 @@
     overflow-y: auto;
     border: 1px solid var(--border);
     border-radius: var(--r);
-    padding: 4px;
-    display: grid;
-    gap: 2px;
+    padding: 0 4px;
     background: var(--surface-2);
   }
 
+  .mem-window { position: relative; }
+
   .mem-item {
+    position: absolute;
+    inset-inline: 0;
+    box-sizing: border-box;
     display: flex;
     align-items: center;
     gap: 8px;

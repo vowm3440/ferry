@@ -10,6 +10,7 @@ import type {
   CustomRuleSet,
   ImportPreview,
   LazyPresetOptions,
+  PackExportReview,
   PackImportResult,
   PackPreview,
   Rule,
@@ -139,6 +140,22 @@ export function parseApplyPresetResult(value: unknown): ApplyPresetResult {
     appGroupCount: readNumber(source, 'appGroupCount'),
     dnsRuleCount: readNumber(source, 'dnsRuleCount'),
     missingRuleSets: readStringArray(source, 'missingRuleSets'),
+  };
+}
+
+export function parsePackExportReview(value: unknown): PackExportReview {
+  const s = asRecord(value);
+  if (typeof s.revision !== 'string' || !s.revision || !Array.isArray(s.ruleSets) || !Array.isArray(s.probeGroups)) {
+    throw new Error('无法校验配置包导出范围');
+  }
+  return {
+    revision: s.revision,
+    ruleSets: s.ruleSets.map((item: unknown) => {
+      const row = asRecord(item);
+      if (!readString(row, 'id')) throw new Error('配置包导出范围无效');
+      return { id: readString(row, 'id'), routeRules: readNumber(row, 'routeRules'), dnsRules: readNumber(row, 'dnsRules') };
+    }),
+    probeGroups: readStringArray(s, 'probeGroups'),
   };
 }
 
