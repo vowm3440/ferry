@@ -328,3 +328,19 @@
   无（查看 GitHub Actions 失败日志后一次性定位两处跨运行时/短路径根因）。
 - **预防措施（Prevention）**：
   所有 PowerShell 脚本恢复可能未定义的环境变量时一律显式判断 `$null` 并用 `Remove-Item Env:<Name>` 删除；所有将 `t.TempDir()` 与 `wintrust` `FinalPath()` 比对的测试均统一经 `filepath.EvalSymlinks` 规范化。
+
+## 2026-12-10 — GitHub Actions `windows-latest` 缺少 `makensis` 导致 `Release` 缺少安装包及无头浏览器冷启动偶发超时
+
+- **症状（Symptom）**：
+  1. `Release` 工作流第 7 步 `package.ps1` 通过全部测试但打印 `Note: makensis not found; skipped NSIS installer`，导致第 8 步报 `Missing installer: dist/Ferry-1.1.0-alpha.1-windows-amd64-setup.exe`。
+  2. `CI` 工作流在冷启动 `windows-latest` 上执行 `tests/smoke/plain-browser.mjs` 时偶发超时报 `Error: 浏览器没有给出调试端口`（`harness.mjs:141`）。
+- **根因（Root Cause）**：
+  1. GitHub Actions `windows-latest`（`windows-2025` 镜像）不再预装 NSIS，`ci.yml` 与 `release.yml` 未显式安装 `nsis`。
+  2. `frontend/tests/smoke/harness.mjs` 仅等待 10 秒（100×100ms）且未传 `--disable-gpu` 或冷启动重试，云端 Windows runner 首次冷启动无头浏览器耗时易超 10 秒。
+- **解决方案（Solution）**：
+  1. `.github/workflows/ci.yml` & `.github/workflows/release.yml`：新增 `Ensure NSIS (makensis) is installed` 步骤，缺省时通过 `choco install nsis -y --no-progress` 安装并将目录写入 `GITHUB_PATH`。
+  2. `frontend/tests/smoke/harness.mjs`：增加 `--disable-gpu`、将调试端口等待窗口提升至 30 秒并在首启早退/超时时清理临时配置后重试一次。
+- **失败尝试（Failed Attempts）**：
+  无（查看 GitHub Actions 实时日志后一次定位并修复）。
+- **预防措施（Prevention）**：
+  CI 与 Release 流水线不再依赖 runner 镜像隐式预装 NSIS，而是在构建前显式断言 `makensis` 版本并注入 `GITHUB_PATH`。

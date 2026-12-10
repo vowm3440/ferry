@@ -105,50 +105,54 @@ export async function startServer(extra = null) {
 
 export async function launchBrowser() {
   const executable = findBrowser();
-  const profile = await mkdtemp(join(tmpdir(), 'ferry-smoke-profile-'));
-  const child = spawn(
-    executable,
-    [
-      '--headless=new',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${profile}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-extensions',
-      '--disable-background-networking',
-      '--disable-sync',
-      '--disable-component-update',
-      '--force-device-scale-factor=1',
-      '--lang=zh-CN',
-      '--window-size=1280,800',
-      'about:blank',
-    ],
-    { stdio: 'ignore' },
-  );
+  for (let launchTry = 0; launchTry < 2; launchTry += 1) {
+    const profile = await mkdtemp(join(tmpdir(), 'ferry-smoke-profile-'));
+    const child = spawn(
+      executable,
+      [
+        '--headless=new',
+        '--disable-gpu',
+        '--remote-debugging-port=0',
+        `--user-data-dir=${profile}`,
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-extensions',
+        '--disable-background-networking',
+        '--disable-sync',
+        '--disable-component-update',
+        '--force-device-scale-factor=1',
+        '--lang=zh-CN',
+        '--window-size=1280,800',
+        'about:blank',
+      ],
+      { stdio: 'ignore' },
+    );
 
-  let port = 0;
-  for (let attempt = 0; attempt < 100 && port === 0; attempt += 1) {
-    await sleep(100);
-    try {
-      const text = await readFile(join(profile, 'DevToolsActivePort'), 'utf8');
-      port = Number.parseInt(text.split('\n')[0], 10) || 0;
-    } catch {
-      // 浏览器还没写出端口文件，继续等。
+    let port = 0;
+    for (let attempt = 0; attempt < 300 && port === 0 && child.exitCode === null; attempt += 1) {
+      await sleep(100);
+      try {
+        const text = await readFile(join(profile, 'DevToolsActivePort'), 'utf8');
+        port = Number.parseInt(text.split('\n')[0], 10) || 0;
+      } catch {
+        // 浏览器还没写出端口文件，继续等。
+      }
     }
-  }
-  if (port === 0) {
+    if (port !== 0) {
+      return {
+        port,
+        async close() {
+          child.kill();
+          await sleep(400);
+          await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+        },
+      };
+    }
     child.kill();
-    throw new Error('浏览器没有给出调试端口');
+    await sleep(300);
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
   }
-
-  return {
-    port,
-    async close() {
-      child.kill();
-      await sleep(400);
-      await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
-    },
-  };
+  throw new Error('浏览器没有给出调试端口');
 }
 
 /** 打开一个标签页并返回一个很薄的 CDP 会话。 */

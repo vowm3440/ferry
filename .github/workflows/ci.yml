@@ -34,6 +34,24 @@ jobs:
           cache: 'pnpm'
           cache-dependency-path: frontend/pnpm-lock.yaml
 
+      - name: Ensure NSIS (makensis) is installed
+        shell: pwsh
+        run: |
+          $exe = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $exe) {
+            $exe = @("${env:ProgramFiles(x86)}\NSIS\makensis.exe", "$env:ProgramFiles\NSIS\makensis.exe", 'C:\ProgramData\chocolatey\bin\makensis.exe') |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          }
+          if (-not $exe) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed: $LASTEXITCODE" }
+            $exe = @("${env:ProgramFiles(x86)}\NSIS\makensis.exe", "$env:ProgramFiles\NSIS\makensis.exe", 'C:\ProgramData\chocolatey\bin\makensis.exe') |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          }
+          if (-not $exe) { throw 'makensis.exe not found after NSIS installation.' }
+          Split-Path -Parent $exe | Out-File -FilePath $env:GITHUB_PATH -Append
+          Write-Host "Using NSIS: $exe ($(& $exe /VERSION))"
+
       - name: Run full build, frontend & Go test gates
         shell: pwsh
         run: .\scripts\test.ps1 -Isolated -Version 1.1.0-alpha.1-ci -BinDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-bin')

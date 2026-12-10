@@ -67,6 +67,24 @@ jobs:
           "prerelease=$prereleaseFlag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "make_latest=$makeLatest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      - name: Ensure NSIS (makensis) is installed
+        shell: pwsh
+        run: |
+          $exe = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $exe) {
+            $exe = @("${env:ProgramFiles(x86)}\NSIS\makensis.exe", "$env:ProgramFiles\NSIS\makensis.exe", 'C:\ProgramData\chocolatey\bin\makensis.exe') |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          }
+          if (-not $exe) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed: $LASTEXITCODE" }
+            $exe = @("${env:ProgramFiles(x86)}\NSIS\makensis.exe", "$env:ProgramFiles\NSIS\makensis.exe", 'C:\ProgramData\chocolatey\bin\makensis.exe') |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          }
+          if (-not $exe) { throw 'makensis.exe not found after NSIS installation.' }
+          Split-Path -Parent $exe | Out-File -FilePath $env:GITHUB_PATH -Append
+          Write-Host "Using NSIS: $exe ($(& $exe /VERSION))"
+
       - name: Build, verify, and package release artifacts
         shell: pwsh
         env:
