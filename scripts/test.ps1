@@ -1,4 +1,4 @@
-param([string]$Version = '1.0.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$SkipSmoke, [switch]$Isolated)
+param([string]$Version = '1.1.0-alpha.1', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$SkipSmoke, [switch]$Isolated)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $resolvedBin = if ([System.IO.Path]::IsPathRooted($BinDir)) { $BinDir } else { Join-Path $projectRoot $BinDir }

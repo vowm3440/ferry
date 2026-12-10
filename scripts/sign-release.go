@@ -42,7 +42,7 @@ func main() {
 	passEnv := flag.String("passphrase-env", "FERRY_RELEASE_KEY_PASSPHRASE", "environment variable holding passphrase for encrypted key")
 	encryptOut := flag.String("encrypt-out", "", "encrypt loaded private key to this path and exit")
 	version := flag.String("version", "", "SemVer version without 'v' prefix (e.g. 0.4.0)")
-	channel := flag.String("channel", "stable", "update channel (stable or beta)")
+	channel := flag.String("channel", "stable", "update channel (stable, beta, or alpha)")
 	artifact := flag.String("file", "", "path to release installer or zip file")
 	downloadURL := flag.String("url", "", "HTTPS download URL of the artifact")
 	outDir := flag.String("out", "dist", "directory to write manifest-<channel>.json and .sig")
@@ -69,6 +69,10 @@ func main() {
 	}
 	if *version == "" || *artifact == "" || *downloadURL == "" {
 		fmt.Fprintln(os.Stderr, "missing required flags: -version, -file, -url")
+		os.Exit(2)
+	}
+	if *channel != "stable" && *channel != "beta" && *channel != "alpha" {
+		fmt.Fprintf(os.Stderr, "invalid update channel %q (expected stable, beta, or alpha)\n", *channel)
 		os.Exit(2)
 	}
 	digest, size, err := hashArtifact(*artifact)

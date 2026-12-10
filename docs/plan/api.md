@@ -212,7 +212,7 @@ interface Settings {
   subscriptionUA: string
   subscriptionUpdateHours: number
   logLevel: 'debug'|'info'|'warn'|'error'
-  updateChannel: 'stable'|'beta'
+  updateChannel: 'stable'|'beta'|'alpha'
   clashApiMode: 'random'    // 固定为随机端口 + 随机密钥
 }
 ```
@@ -360,3 +360,12 @@ interface Settings {
   - `compile/routing.go` & `outbound.go`：启用 `XrayBridge` 时在 `clash_mode: global` 之前自动注入 `process_path_regex -> __direct` 豁免规则（同步对齐 `CompiledRuleMeta`），消除 TUN 全局接管下的 100% CPU 自回环死锁，并跳过本地 `127.0.0.1` 桥接出站的冗余 `detour`。
   - `xraybridge/sandbox_windows.go`：当 `FerryCore` 以 `LocalSystem` 服务态运行时，采用 `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE | LUA_TOKEN)` + **Low Integrity (`S-1-16-4096`)** 低完整性受限令牌派生 `xray.exe`，并在 Windows Job Object 上叠加 `64 MiB` 进程内存硬上限与 `GOMEMLIMIT=16MiB`。
   - `ipc` & `winsvc` & `app`：`StartWindowsService` 等待 `StopPending` 并幂等兼容 SCM 2s 自动恢复的 `ERROR_SERVICE_ALREADY_RUNNING`；`Router.Close` 忽略瞬时探测冷却确保必停 `FerryTun`；`System.UninstallService` 先优雅停核并关闭 `Tun.Enabled` 后再置维护态且在原运行态下自动无缝回切用户态内核；`System.InspectLeaks` 准确识别 `FerryTun` 透明接管出口，消除误报 `leak`。
+
+## 13. 2026-12-10 `v1.1.0-alpha.1` `alpha` 分支：独立 `alpha` 更新通道与 `Releases + Pre-release` 并存发布
+
+- **三通道应用内更新（`stable` / `beta` / `alpha`）**：
+  - `internal/release/version.go` 新增 `ChannelForVersion` 与 `DefaultUpdateChannel`：`-alpha` 预发布构建默认选中 `alpha` 通道，`-beta`/`-rc` 默认 `beta`，正式构建默认 `stable`。
+  - `internal/release/update.go` 与 `internal/app/updater.go` 新增 `manifest-alpha` 滚动清单地址（`/releases/download/manifest-alpha/manifest-alpha.json`）；`alpha` 通道并发探测 `alpha`、`beta`（尚无发布返回 404 时跳过，5xx/验签异常仍 fail-closed）与 `stable`，自动选取最高 SemVer 合法版本。
+  - 前端 `AboutRows.svelte` 增加「内测版 (Alpha)」选项；`Settings.Set` 与 `System.CheckUpdate` 放行 `alpha` 通道。
+- **GitHub `Releases + Pre-release` 共存流水线**：
+  - `main` 分支保留稳定正式版（`Latest Release`），`alpha` 分支承载预览版与 `v*-alpha.*` 标签；`.github/workflows/release.yml` 对正式版设置 `prerelease: false` + `make_latest: true`，对 `alpha`/`beta` 预发布版设置 `prerelease: true` + `make_latest: false` 并同步维护 `manifest-alpha` / `manifest-beta` 滚动预发布清单。

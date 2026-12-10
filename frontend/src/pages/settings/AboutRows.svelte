@@ -32,6 +32,7 @@
     if (channel === null) return DASH;
     if (channel === 'stable') return tr('稳定版', 'Stable');
     if (channel === 'beta') return tr('测试版', 'Beta');
+    if (channel === 'alpha') return tr('内测版 (Alpha)', 'Alpha');
     return channel;
   });
 
@@ -133,6 +134,7 @@
       >
         <option value="stable">{tr('稳定版', 'Stable')}</option>
         <option value="beta">{tr('测试版', 'Beta')}</option>
+        <option value="alpha">{tr('内测版 (Alpha)', 'Alpha')}</option>
       </select>
     {:else}
       <span class="chip">{channelLabel}</span>

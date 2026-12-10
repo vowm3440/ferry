@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version without v prefix (e.g. 0.3.0)'
+        description: 'Release version without v prefix (e.g. 1.1.0 or 1.1.0-alpha.1)'
         required: true
         type: string
 
@@ -51,10 +51,21 @@ jobs:
           $raw = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_VERSION } else { $env:REF_NAME }
           $ver = $raw.TrimStart('v')
           if ($ver -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw "Invalid version: $ver" }
-          $channel = if ($ver -match '-') { 'beta' } else { 'stable' }
+          $isPrerelease = $ver -match '-'
+          if (-not $isPrerelease) {
+            $channel = 'stable'
+          } elseif ($ver -match '^\d+\.\d+\.\d+-alpha(?:[.-]|$)') {
+            $channel = 'alpha'
+          } else {
+            $channel = 'beta'
+          }
+          $prereleaseFlag = if ($isPrerelease) { 'true' } else { 'false' }
+          $makeLatest = if ($isPrerelease) { 'false' } else { 'true' }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$prereleaseFlag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "make_latest=$makeLatest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Build, verify, and package release artifacts
         shell: pwsh
@@ -84,8 +95,21 @@ jobs:
             exit 0
           }
           $url = "https://github.com/$env:GITHUB_REPO/releases/download/$tag/Ferry-$ver-windows-amd64-setup.exe"
-          & go run ./scripts/sign-release.go -key-env FERRY_RELEASE_ED25519_KEY -version $ver -channel $channel -file $installer -url $url -out dist
-          if ($LASTEXITCODE -ne 0) {
+          $prevNative = $PSNativeCommandUseErrorActionPreference
+          $prevErr = $ErrorActionPreference
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ErrorActionPreference = 'Continue'
+          try {
+            & go run ./scripts/sign-release.go -key-env FERRY_RELEASE_ED25519_KEY -version $ver -channel $channel -file $installer -url $url -out dist
+            $signExit = $LASTEXITCODE
+          } catch {
+            Write-Warning "Release manifest signing threw: $_"
+            $signExit = 1
+          } finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative
+            $ErrorActionPreference = $prevErr
+          }
+          if ($signExit -ne 0) {
             Write-Warning 'Release manifest signing skipped (check FERRY_RELEASE_ED25519_KEY / FERRY_RELEASE_KEY_PASSPHRASE); publishing binaries without manifest.'
             "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
             exit 0
@@ -104,7 +128,9 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ steps.meta.outputs.channel == 'beta' }}
+          name: Ferry ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
           generate_release_notes: true
           files: |
             dist/Ferry-${{ steps.meta.outputs.version }}-windows-amd64-setup.exe
@@ -119,7 +145,9 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ steps.meta.outputs.channel == 'beta' }}
+          name: Ferry ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
           generate_release_notes: true
           overwrite_files: false
           files: |
@@ -127,6 +155,18 @@ jobs:
             dist/Ferry-${{ steps.meta.outputs.version }}-windows-amd64.zip
             dist/Ferry-${{ steps.meta.outputs.version }}-source.zip
             dist/Ferry-${{ steps.meta.outputs.version }}-SHA256SUMS.txt
+
+      - name: Update rolling alpha manifest release
+        if: steps.sign.outputs.signed == 'true' && steps.meta.outputs.channel == 'alpha'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: manifest-alpha
+          name: Alpha Channel Manifest
+          prerelease: true
+          make_latest: false
+          files: |
+            dist/manifest-alpha.json
+            dist/manifest-alpha.json.sig
 
       - name: Update rolling beta manifest release
         if: steps.sign.outputs.signed == 'true' && steps.meta.outputs.channel == 'beta'

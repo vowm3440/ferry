@@ -10,13 +10,14 @@ import (
 	"strings"
 
 	"ferry/internal/ipc"
+	"ferry/internal/release"
 	"ferry/internal/spec"
 )
 
 type Settings struct{ session *Session }
 
 func defaultSettings() SettingsValue {
-	v := SettingsValue{Lightweight: true, Language: "zh-CN", Theme: "system", SubscriptionUA: "clash.meta", SubscriptionUpdateHours: 24, RuleSetUpdateHours: 24, UpdateChannel: "stable", ClashAPIMode: "random"}
+	v := SettingsValue{Lightweight: true, Language: "zh-CN", Theme: "system", SubscriptionUA: "clash.meta", SubscriptionUpdateHours: 24, RuleSetUpdateHours: 24, UpdateChannel: release.DefaultUpdateChannel(), ClashAPIMode: "random"}
 	return fromSpec(v, spec.Default())
 }
 
@@ -326,7 +327,7 @@ func validateSettings(v SettingsValue) error {
 	if v.RuleSetUpdateHours != 0 && (v.RuleSetUpdateHours < 1 || v.RuleSetUpdateHours > 720) {
 		return errors.New("规则集刷新间隔须在 1 到 720 小时之间")
 	}
-	if v.UpdateChannel != "stable" && v.UpdateChannel != "beta" {
+	if !isValidUpdateChannel(v.UpdateChannel) {
 		return errors.New("更新通道无效")
 	}
 	if err := validateGitHubMirror(v.GitHubMirror); err != nil {

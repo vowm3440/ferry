@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, alpha]
   pull_request:
 
 permissions:
@@ -36,19 +36,19 @@ jobs:
 
       - name: Run full build, frontend & Go test gates
         shell: pwsh
-        run: .\scripts\test.ps1 -Isolated -Version 1.0.0-ci -BinDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-bin')
+        run: .\scripts\test.ps1 -Isolated -Version 1.1.0-alpha.1-ci -BinDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-bin')
 
       - name: Verify NSIS installer, portable zip, and GPL source packaging
         shell: pwsh
-        run: .\scripts\package.ps1 -Version 1.0.0-ci -BinDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-bin') -SkipBuild -Force
+        run: .\scripts\package.ps1 -Version 1.1.0-alpha.1-ci -BinDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-bin') -SkipBuild -Force
 
       - name: Upload CI package artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ferry-ci-artifacts
           path: |
-            dist/Ferry-1.0.0-ci-windows-amd64.zip
-            dist/Ferry-1.0.0-ci-windows-amd64-setup.exe
-            dist/Ferry-1.0.0-ci-source.zip
-            dist/Ferry-1.0.0-ci-SHA256SUMS.txt
+            dist/Ferry-1.1.0-alpha.1-ci-windows-amd64.zip
+            dist/Ferry-1.1.0-alpha.1-ci-windows-amd64-setup.exe
+            dist/Ferry-1.1.0-alpha.1-ci-source.zip
+            dist/Ferry-1.1.0-alpha.1-ci-SHA256SUMS.txt
           if-no-files-found: error

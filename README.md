@@ -1,7 +1,7 @@
 纯ai产物，试验产品，仅自用
 # Ferry（渡）
 
-Windows 专用轻量代理客户端（**v1.0.0**），采用 Go 1.26 + Wails 3.1 + Svelte 5 架构，通过独立内核宿主进程内嵌 `sing-box` 1.14.7（并可选挂载 SHA-256 锁定、低完整性受限令牌与 Windows Job 沙箱隔离的本地 `xray-core` 桥接辅核）。后台托盘驻留态双进程总工作集稳定保持在 **~20 MB 以内**。本项目按 `GPL-3.0-or-later` 开源，与 `sing-box` 官方无隶属关系。
+Windows 专用轻量代理客户端（**v1.1.0-alpha.1**，`alpha` 预览分支；稳定版位于 `main` 分支与 GitHub Latest Release），采用 Go 1.26 + Wails 3.1 + Svelte 5 架构，通过独立内核宿主进程内嵌 `sing-box` 1.14.7（并可选挂载 SHA-256 锁定、低完整性受限令牌与 Windows Job 沙箱隔离的本地 `xray-core` 桥接辅核）。后台托盘驻留态双进程总工作集稳定保持在 **~20 MB 以内**。本项目按 `GPL-3.0-or-later` 开源，与 `sing-box` 官方无隶属关系。
 
 完整架构设计见 [PLAN.md](docs/plan/PLAN.md)，前后端绑定契约见 [api.md](docs/plan/api.md)，工程质量铁律见 [ENGINEERING_RULES.md](docs/ENGINEERING_RULES.md)，当前实施与验收状态见 [STATUS.md](docs/plan/STATUS.md)。
 
@@ -20,8 +20,8 @@ go mod download
 - `scripts\test.ps1` 执行前端构建与测试、Go 源码检查、`go vet`、完整标签与默认标签测试、单独 QUIC 标签测试、独立 uTLS Reality 构造测试、真实子进程稳定性验证，以及 GUI 的依赖检查。传 `-Isolated` 可从包含未提交、未跟踪源码的临时副本执行。需要保留二进制时，用 `-BinDir` 指定仓库外的输出目录。
 - `scripts\verify-machine.ps1 -ArtifactOnly -BinDir <目录> -ExpectedVersion <版本>` 检查二进制版本、真实子进程崩溃恢复、端口释放和 TUN 回归。默认模式还检查本机代理与服务状态。在专用实机上启用 TUN 后，单独运行 `scripts\verify-machine.ps1 -CheckTunIdle`，通过安装时授权的 GUI 读取 10 秒前后的服务 PID、活动适配器标识、内核实例 ID 和重启次数，并核对重启增量为零。
 - `scripts\bench-webview-mem.ps1 -TargetPid <PID>` 输出该进程所拥有的 WebView2 内存。专用机器上可用 `-Scenario All -ExpectedExe <Ferry-devtools.exe 完整路径> -CdpPort <端口>` 依次记录冷启动、失焦、200 条实时连接、最小化还原和托盘重开。按提示操作窗口、准备测试流量，脚本核对窗口和页面状态。
-- `scripts\package.ps1 -Version 1.0.0`：执行全量测试门禁后自动调用 NSIS（`makensis`）编译 `Ferry-1.0.0-windows-amd64-setup.exe` 安装程序（覆盖升级时自动停旧进程并同步刷新已安装的 `FerryCore` 服务），同时生成便携版压缩包、GPL 对应源码归档与 SHA-256 校验文件。
-- `go run .\scripts\sign-release.go` 与 `.github\workflows\{ci,release}.yml`：支持本地签名与 GitHub Actions 自动 CI 验证及 tag 自动打包签名发布。
+- `scripts\package.ps1 -Version 1.1.0-alpha.1`：执行全量测试门禁后自动调用 NSIS（`makensis`）编译 `Ferry-1.1.0-alpha.1-windows-amd64-setup.exe` 安装程序（覆盖升级时自动停旧进程并同步刷新已安装的 `FerryCore` 服务），同时生成便携版压缩包、GPL 对应源码归档与 SHA-256 校验文件。
+- `go run .\scripts\sign-release.go` 与 `.github\workflows\{ci,release}.yml`：支持本地签名与 GitHub Actions 自动 CI 验证及 tag 自动打包发布；正式版标签（如 `v1.0.0`）发布为 `Latest Release`（`stable` 通道），`v*-alpha.*` / `v*-beta.*` 预发布标签发布为 `Pre-release`（不覆盖 `Latest`），并分别维护滚动 `manifest-alpha` / `manifest-beta` 清单，实现正式版与内测/测试版并存。
 
 ## 核心特性
 

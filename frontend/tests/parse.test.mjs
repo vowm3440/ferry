@@ -178,6 +178,11 @@ test('parseSettings：嵌套对象类型不符时单独回退', () => {
   assert.equal(settings.mixedPort, 7890);
 });
 
+test('parseSettings：保留 alpha 更新通道', () => {
+  const settings = parseSettings({ ...FULL_SETTINGS, updateChannel: 'alpha' });
+  assert.equal(settings.updateChannel, 'alpha');
+});
+
 test('状态与模式的判断只认约定的取值', () => {
   assert.equal(isProxyMode('rule') && isProxyMode('global') && isProxyMode('direct'), true);
   assert.equal(isProxyMode('tun') || isProxyMode(''), false);

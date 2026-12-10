@@ -35,11 +35,12 @@ type UpdateState struct {
 }
 
 type UpdateSource struct {
-	ManifestURL     string
-	BetaManifestURL string
-	PublicKey       ed25519.PublicKey
-	Client          *http.Client
-	StageDir        string
+	ManifestURL      string
+	BetaManifestURL  string
+	AlphaManifestURL string
+	PublicKey        ed25519.PublicKey
+	Client           *http.Client
+	StageDir         string
 }
 
 // UpdateInstallerFunc launches a verified staged artifact and reports whether
@@ -51,7 +52,14 @@ type stagedUpdate struct {
 	manifest update.Manifest
 }
 
-var errInstallerPending = errors.New("正在等待 Windows 确认安装程序启动，请检查授权窗口")
+var (
+	errInstallerPending = errors.New("正在等待 Windows 确认安装程序启动，请检查授权窗口")
+	errManifestNotFound = errors.New("更新服务器返回异常状态")
+)
+
+func isValidUpdateChannel(channel string) bool {
+	return channel == "stable" || channel == "beta" || channel == "alpha"
+}
 
 type pendingUpdateLaunch struct{ decision <-chan error }
 
@@ -119,10 +127,11 @@ func (s *Session) resolveUpdateSource() (UpdateSource, error) {
 		return UpdateSource{}, err
 	}
 	return UpdateSource{
-		ManifestURL:     feed.ManifestURL,
-		BetaManifestURL: feed.BetaManifestURL,
-		PublicKey:       feed.PublicKey,
-		StageDir:        filepath.Join(s.configDir, "updates"),
+		ManifestURL:      feed.ManifestURL,
+		BetaManifestURL:  feed.BetaManifestURL,
+		AlphaManifestURL: feed.AlphaManifestURL,
+		PublicKey:        feed.PublicKey,
+		StageDir:         filepath.Join(s.configDir, "updates"),
 	}, nil
 }
 
@@ -132,7 +141,7 @@ func (s *System) CheckUpdate(ctx context.Context, channel string) (UpdateInfo, e
 	if s.session.updater.pending != nil {
 		return UpdateInfo{}, errInstallerPending
 	}
-	if channel != "stable" && channel != "beta" {
+	if !isValidUpdateChannel(channel) {
 		return UpdateInfo{}, errors.New("更新通道无效")
 	}
 	s.session.mu.Lock()
@@ -174,29 +183,47 @@ func (s *System) CheckUpdate(ctx context.Context, channel string) (UpdateInfo, e
 	return UpdateInfo{Available: true, Version: manifest.Version(), Channel: manifest.Channel(), Configured: true}, nil
 }
 
+type updateProbe struct {
+	channel     string
+	allowAbsent bool
+}
+
+type manifestProbeResult struct {
+	manifest update.Manifest
+	err      error
+}
+
+func updateProbes(src UpdateSource, channel string) []updateProbe {
+	if channel == "beta" && src.BetaManifestURL != "" && src.BetaManifestURL != src.ManifestURL {
+		return []updateProbe{{channel: "beta"}, {channel: "stable"}}
+	}
+	if channel == "alpha" && src.AlphaManifestURL != "" && src.AlphaManifestURL != src.ManifestURL {
+		probes := []updateProbe{{channel: "alpha"}}
+		if src.BetaManifestURL != "" && src.BetaManifestURL != src.ManifestURL && src.BetaManifestURL != src.AlphaManifestURL {
+			probes = append(probes, updateProbe{channel: "beta", allowAbsent: true})
+		}
+		return append(probes, updateProbe{channel: "stable"})
+	}
+	return []updateProbe{{channel: channel}}
+}
+
 func checkUpdateCandidate(ctx context.Context, src UpdateSource, channel string) (update.Manifest, error) {
-	if channel != "beta" || src.BetaManifestURL == "" || src.BetaManifestURL == src.ManifestURL {
-		return fetchAndVerifyChannel(ctx, src, channel)
+	probes := updateProbes(src, channel)
+	if len(probes) == 1 {
+		return fetchAndVerifyChannel(ctx, src, probes[0].channel)
 	}
-	type probeResult struct {
-		manifest update.Manifest
-		err      error
-	}
-	results := make([]probeResult, 2)
+	results := make([]manifestProbeResult, len(probes))
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		m, err := fetchAndVerifyChannel(ctx, src, "beta")
-		results[0] = probeResult{manifest: m, err: err}
-	}()
-	go func() {
-		defer wg.Done()
-		m, err := fetchAndVerifyChannel(ctx, src, "stable")
-		results[1] = probeResult{manifest: m, err: err}
-	}()
+	wg.Add(len(probes))
+	for i, p := range probes {
+		go func(idx int, ch string) {
+			defer wg.Done()
+			m, err := fetchAndVerifyChannel(ctx, src, ch)
+			results[idx] = manifestProbeResult{manifest: m, err: err}
+		}(i, p.channel)
+	}
 	wg.Wait()
-	return pickHigherManifest(results[0].manifest, results[0].err, results[1].manifest, results[1].err)
+	return selectHighestManifest(probes, results)
 }
 
 func fetchAndVerifyChannel(ctx context.Context, src UpdateSource, channel string) (update.Manifest, error) {
@@ -214,25 +241,34 @@ func fetchAndVerifyChannel(ctx context.Context, src UpdateSource, channel string
 	return manifest, nil
 }
 
-func pickHigherManifest(m1 update.Manifest, e1 error, m2 update.Manifest, e2 error) (update.Manifest, error) {
-	if e1 == nil && e2 == nil {
-		if update.NewerVersion(m2.Version(), m1.Version()) {
-			return m2, nil
+func selectHighestManifest(probes []updateProbe, results []manifestProbeResult) (update.Manifest, error) {
+	var best update.Manifest
+	var hasBest bool
+	var firstErr error
+	for i, r := range results {
+		if r.err == nil {
+			if !hasBest || update.NewerVersion(r.manifest.Version(), best.Version()) {
+				best, hasBest = r.manifest, true
+			}
+			continue
 		}
-		return m1, nil
+		if errors.Is(r.err, update.ErrVersionNotNewer) {
+			continue
+		}
+		if probes[i].allowAbsent && errors.Is(r.err, errManifestNotFound) {
+			continue
+		}
+		if firstErr == nil {
+			firstErr = r.err
+		}
 	}
-	if e1 == nil {
-		return m1, nil
+	if hasBest {
+		return best, nil
 	}
-	if e2 == nil {
-		return m2, nil
+	if firstErr != nil {
+		return update.Manifest{}, firstErr
 	}
-	// A current stable feed cannot establish that an unavailable beta feed
-	// also has no newer release (and vice versa).
-	if errors.Is(e1, update.ErrVersionNotNewer) {
-		return update.Manifest{}, e2
-	}
-	return update.Manifest{}, e1
+	return update.Manifest{}, update.ErrVersionNotNewer
 }
 
 func (s *System) ApplyUpdate(ctx context.Context) error {
@@ -406,6 +442,9 @@ func fetchSignedManifest(ctx context.Context, src UpdateSource, channel string) 
 		return nil, nil, errors.New("无法连接更新服务器")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil, errManifestNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil, errors.New("更新服务器返回异常状态")
 	}
@@ -428,6 +467,9 @@ func fetchSignedManifest(ctx context.Context, src UpdateSource, channel string) 
 }
 
 func resolveManifestURL(src UpdateSource, channel string) string {
+	if channel == "alpha" && src.AlphaManifestURL != "" {
+		return src.AlphaManifestURL
+	}
 	if channel == "beta" && src.BetaManifestURL != "" {
 		return src.BetaManifestURL
 	}

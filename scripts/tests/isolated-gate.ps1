@@ -15,7 +15,7 @@ try {
     $helper = Join-Path $scripts 'gate-isolation.ps1'
     $artifact = @'
 param($BinDir,$ExpectedVersion,[switch]$ArtifactOnly)
-if (!$ArtifactOnly -or $ExpectedVersion -ne '1.0.0') {throw 'Incorrect artifact-only verification inputs.'}
+if (!$ArtifactOnly -or $ExpectedVersion -ne '1.1.0-alpha.1') {throw 'Incorrect artifact-only verification inputs.'}
 $verifiedBins.Add($BinDir)
 if ($failVerification) { throw 'Simulated failing gate.' }
 '@
