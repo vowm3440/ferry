@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$ExpectedVersion = '',
     [string]$BinDir = 'bin',
     [switch]$CheckTunIdle,
@@ -90,7 +90,7 @@ try {
     Write-Host '       powershell -ExecutionPolicy Bypass -File scripts/verify-machine.ps1 -CheckTunIdle'
     Write-Host '       Then test laptop lid-close (S0ix Connected Standby / S3 Sleep) -> wake and check Ferry logs for single [TUN 自愈] recovery.'
 } finally {
-    [Environment]::SetEnvironmentVariable('FERRY_TEST_CORE',$previousCore)
-    [Environment]::SetEnvironmentVariable('CGO_ENABLED',$previousCGO)
+    if ($null -eq $previousCore) { Remove-Item -LiteralPath Env:FERRY_TEST_CORE -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable('FERRY_TEST_CORE', $previousCore) }
+    if ($null -eq $previousCGO) { Remove-Item -LiteralPath Env:CGO_ENABLED -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable('CGO_ENABLED', $previousCGO) }
     Pop-Location
 }

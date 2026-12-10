@@ -246,8 +246,8 @@ function Publish-GateArtifacts([string]$Bin, [string]$OutputDir, [string]$Root) 
 }
 
 function Invoke-IsolatedGate([string]$Root, [string]$Version, [string]$OutputDir, [switch]$SkipFrontend, [switch]$SkipSmoke) {
-    $savedGateTemp = $env:TEMP
-    $savedGateTmp = $env:TMP
+    $savedGateTemp = [Environment]::GetEnvironmentVariable('TEMP')
+    $savedGateTmp = [Environment]::GetEnvironmentVariable('TMP')
     $tempParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
     $scratch = Join-Path $tempParent ('ferry-gate-' + [guid]::NewGuid().ToString('N'))
     if (Test-UnderDirectory $scratch $Root) { throw 'Point TEMP at a directory outside the source tree for -Isolated.' }
@@ -270,8 +270,8 @@ function Invoke-IsolatedGate([string]$Root, [string]$Version, [string]$OutputDir
         & (Join-Path $src 'scripts/test.ps1') -Version $Version -BinDir $bin -SkipFrontend:$SkipFrontend -SkipSmoke:$SkipSmoke
         if ($OutputDir) { Publish-GateArtifacts $bin $OutputDir $Root }
     } finally {
-        [Environment]::SetEnvironmentVariable('TEMP', $savedGateTemp)
-        [Environment]::SetEnvironmentVariable('TMP', $savedGateTmp)
+        if ($null -eq $savedGateTemp) { Remove-Item -LiteralPath Env:TEMP -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable('TEMP', $savedGateTemp) }
+        if ($null -eq $savedGateTmp) { Remove-Item -LiteralPath Env:TMP -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable('TMP', $savedGateTmp) }
         try { if ($scratchHandle) { $scratchHandle.Dispose(); Remove-OwnedGateDirectory $scratch $tempParent } }
         finally { foreach ($handle in $tempHandles) { $handle.Dispose() } }
     }

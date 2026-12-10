@@ -110,8 +110,12 @@ func TestInstallUpdateVerifiesDigestLaunchesInstallerAndBlocksTampering(t *testi
 	if err := s.System().InstallUpdate(ctx); err != nil {
 		t.Fatalf("InstallUpdate failed on valid binary: %v", err)
 	}
-	if launchedPath != expectedFile || !quitCalled {
-		t.Fatalf("expected installer launched (%q) and quitCalled=%v", launchedPath, quitCalled)
+	wantLaunched := expectedFile
+	if canonical, err := filepath.EvalSymlinks(expectedFile); err == nil {
+		wantLaunched = canonical
+	}
+	if !strings.EqualFold(launchedPath, wantLaunched) || !quitCalled {
+		t.Fatalf("expected installer launched (%q, want %q) and quitCalled=%v", launchedPath, wantLaunched, quitCalled)
 	}
 }
 

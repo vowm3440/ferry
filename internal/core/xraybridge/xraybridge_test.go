@@ -37,9 +37,13 @@ func TestVerifyBinaryEnforcesSHA256AndRejectsUnsafePaths(t *testing.T) {
 	if err != nil || !info.Exists || info.SHA256 != wantHash || info.Size != int64(len(payload)) {
 		t.Fatalf("InspectBinary failed: info=%+v err=%v", info, err)
 	}
+	wantPath := filePath
+	if canonical, err := filepath.EvalSymlinks(filePath); err == nil {
+		wantPath = canonical
+	}
 	verified, err := xraypin.VerifyBinary(filePath, strings.ToUpper(wantHash))
-	if err != nil || verified != filePath {
-		t.Fatalf("VerifyBinary should accept matching hash: path=%q err=%v", verified, err)
+	if err != nil || !strings.EqualFold(verified, wantPath) {
+		t.Fatalf("VerifyBinary should accept matching hash: path=%q want=%q err=%v", verified, wantPath, err)
 	}
 	wrongHash := strings.Repeat("0", 64)
 	if _, err := xraypin.VerifyBinary(filePath, wrongHash); err == nil {

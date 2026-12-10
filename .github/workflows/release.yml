@@ -71,7 +71,10 @@ jobs:
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-        run: .\scripts\package.ps1 -Version $env:RELEASE_VERSION -Force
+        run: |
+          $releaseBin = Join-Path $env:RUNNER_TEMP 'ferry-release-bin'
+          .\scripts\test.ps1 -Isolated -Version $env:RELEASE_VERSION -BinDir $releaseBin
+          .\scripts\package.ps1 -Version $env:RELEASE_VERSION -BinDir $releaseBin -SkipBuild -Force
 
       - name: Generate signed update manifest when release key secret is set
         id: sign

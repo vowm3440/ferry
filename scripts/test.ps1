@@ -66,7 +66,10 @@ try {
     if ($forbidden) { throw ('GUI imports the core: ' + ($forbidden -join ', ')) }
     Write-Host 'Tests passed; GUI does not link the sing-box core.'
 } finally {
-    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
+    foreach ($name in $previous.Keys) {
+        if ($null -eq $previous[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
+    }
     Pop-Location
     if ($ownedConfig) { Remove-OwnedGateDirectory $ownedConfig $configParent }
 }

@@ -308,3 +308,23 @@
   无（通过 `icacls`/`Get-Acl`、Windows 事件日志与 `CreateFile` 探针直接定位全部根因）。
 - **预防措施（Prevention）**：
   新增 `TestOpenFileLocksAndVerifiesCanonicalPath`、`TestVerifyServerOpenFileChecksHashAndHoldsLock`、`TestCanRemediateACLPolicy` 及 `scripts/tests/webview-benchmark.ps1` 提权/空进程错误提示回归用例。
+
+## 2026-12-10 — GitHub Actions `windows-latest` 在 `pwsh` 7.5 环境变量还原与非隔离 8.3 短路径下 `CI` / `Release` 失败
+
+- **症状（Symptom）**：
+  1. `CI` 工作流在 `windows-latest`（`pwsh` 7.5 / .NET 9）运行 `scripts/tests/isolated-gate.ps1:79` 时报错 `Leaked environment FERRY_SMOKE_DIST`（本机 Windows PowerShell 5.1 正常通过）。
+  2. `Release` 工作流非隔离执行 `scripts/package.ps1` 时，在 `TestInstallUpdateVerifiesDigestLaunchesInstallerAndBlocksTampering`（`updater_install_test.go:114`）与 `TestVerifyBinaryEnforcesSHA256AndRejectsUnsafePaths`（`xraybridge_test.go:42`）失败。
+- **复现步骤（Reproduction）**：
+  1. 在 .NET 9 驱动的 `pwsh` 7.5 环境下执行 `.\scripts\test.ps1 -Isolated -Version 1.1.0-alpha.1-ci`。
+  2. 在 `%TEMP%` 为 Windows 8.3 短路径（如 `C:\Users\RUNNER~1\AppData\Local\Temp`）的环境下直接执行 `go test ./internal/app ./internal/core/xraybridge`。
+- **根因（Root Cause）**：
+  1. PowerShell 调用 `[Environment]::SetEnvironmentVariable($name, $null)` 时会将 `$null` 隐式转为 `[string]` 空串 `""`。在 .NET Framework 4.8（PS 5.1）中空串会被当作删除变量，但在 .NET 9（`pwsh` 7.5）中空串会创建一个值为 `""` 的环境变量，导致原先未设置（`$null`）的 `FERRY_SMOKE_DIST` 被写回为 `""` 并触发 `"" -cne $null` 泄漏告警。
+  2. `updater_install_test.go` 与 `xraybridge_test.go` 直接将 `t.TempDir()`（保留 8.3 短路径 `RUNNER~1`）与 `wintrust.Open().FinalPath()`（`GetFinalPathNameByHandle` 展开后的长路径 `runneradmin`）做字面相等比对；而 `release.yml` 未像 `ci.yml` 一样通过 `test.ps1 -Isolated` 重写长路径临时目录。
+- **解决方案（Solution）**：
+  1. `scripts/test.ps1`、`scripts/gate-isolation.ps1`、`scripts/verify-machine.ps1`：恢复原本为 `$null` 的环境变量时统一使用 `Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue`，避免跨 PS 5.1 / `pwsh` 7.5 语义漂移。
+  2. `internal/app/updater_install_test.go` & `internal/core/xraybridge/xraybridge_test.go`：先通过 `filepath.EvalSymlinks` 展开规范长路径再以 `strings.EqualFold` 比对 `FinalPath()`。
+  3. `.github/workflows/release.yml`：对齐 `ci.yml`，先运行 `test.ps1 -Isolated` 输出至 `$env:RUNNER_TEMP\ferry-release-bin`，再运行 `package.ps1 -SkipBuild -Force`。
+- **失败尝试（Failed Attempts）**：
+  无（查看 GitHub Actions 失败日志后一次性定位两处跨运行时/短路径根因）。
+- **预防措施（Prevention）**：
+  所有 PowerShell 脚本恢复可能未定义的环境变量时一律显式判断 `$null` 并用 `Remove-Item Env:<Name>` 删除；所有将 `t.TempDir()` 与 `wintrust` `FinalPath()` 比对的测试均统一经 `filepath.EvalSymlinks` 规范化。
