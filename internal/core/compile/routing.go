@@ -3,7 +3,6 @@ package compile
 import (
 	"ferry/internal/routing"
 	"ferry/internal/spec"
-	specpolicy "ferry/internal/spec/policy"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -31,12 +30,12 @@ func (t *routeTable) system(rule map[string]any, name string) {
 	t.add(rule, RuleMeta{Kind: "system", RuleName: name})
 }
 
-func compileRoute(s spec.RunSpec) (map[string]any, []RuleMeta, error) {
-	table, err := buildRouteTable(s)
+func compileRoute(s spec.RunSpec, bridges []bridgeBypass) (map[string]any, []RuleMeta, error) {
+	table, err := buildRouteTable(s, bridges)
 	if err != nil {
 		return nil, nil, err
 	}
-	route := map[string]any{"final": defaultProxy(s), "default_domain_resolver": "__dns_direct", "rules": table.rules}
+	route := map[string]any{"final": DefaultProxy(s), "default_domain_resolver": "__dns_direct", "rules": table.rules}
 	if s.Route.DefaultInterface != "" {
 		route["default_interface"] = s.Route.DefaultInterface
 	} else if s.Inbound.Tun.Enabled {
@@ -45,19 +44,22 @@ func compileRoute(s spec.RunSpec) (map[string]any, []RuleMeta, error) {
 	return route, table.meta, nil
 }
 
-func buildRouteTable(s spec.RunSpec) (routeTable, error) {
+func buildRouteTable(s spec.RunSpec, bridges []bridgeBypass) (routeTable, error) {
 	var t routeTable
 	t.addBindings(s, true)
-	t.system(map[string]any{"action": "sniff", "timeout": "100ms"}, "协议探测")
-	t.system(map[string]any{"protocol": []string{"dns"}, "action": "hijack-dns"}, "DNS 劫持")
+	t.system(map[string]any{"action": "sniff", "timeout": "300ms"}, "协议探测")
+	t.system(dnsHijackRule(s, bridges), "DNS 劫持")
 	t.addGuards(ipv6Guards(s))
-	if pat := xrayBridgeBypassPattern(s); pat != "" && s.Inbound.Tun.Enabled {
-		t.system(map[string]any{"inbound": []string{"__tun"}, "process_path_regex": []string{pat}, "action": "route", "outbound": "__direct"}, "Xray 辅核直连豁免")
+	for _, b := range bridges {
+		t.system(map[string]any{"inbound": []string{"__tun"}, "process_path_regex": []string{b.pattern}, "action": "route", "outbound": "__direct"}, b.name+" 辅核直连豁免")
 	}
 	t.addGuards(udpGuards(s))
 	t.addBindings(s, false)
 	t.add(map[string]any{"clash_mode": "direct", "action": "route", "outbound": "__direct"}, RuleMeta{Kind: "mode", RuleName: "直连模式"})
-	t.add(map[string]any{"clash_mode": "global", "action": "route", "outbound": defaultProxy(s)}, RuleMeta{Kind: "mode", RuleName: "全局模式"})
+	if guard, ok := youtubeQUICGuard(s); ok {
+		t.add(guard.Rule, RuleMeta{Kind: "guard", RuleName: guard.Name})
+	}
+	t.add(map[string]any{"clash_mode": "global", "action": "route", "outbound": DefaultProxy(s)}, RuleMeta{Kind: "mode", RuleName: "全局模式"})
 	for _, r := range orderedRules(s.Rules) {
 		if r.Enabled {
 			if err := t.addUserRule(s, r); err != nil {
@@ -66,6 +68,39 @@ func buildRouteTable(s spec.RunSpec) (routeTable, error) {
 		}
 	}
 	return t, nil
+}
+
+func dnsHijackRule(s spec.RunSpec, bridges []bridgeBypass) map[string]any {
+	protocolDNS := map[string]any{"protocol": []string{"dns"}}
+	if !s.Inbound.Tun.Enabled {
+		protocolDNS["action"] = "hijack-dns"
+		return protocolDNS
+	}
+	parts := []map[string]any{{"inbound": []string{"__tun"}}, {"port": []uint16{53}}}
+	// Port hopping can include UDP/53. Exclude only the pinned processes
+	// from the port fallback, keeping sniffed DNS and IPv6 guards intact.
+	if len(bridges) != 0 {
+		var paths []string
+		for _, b := range bridges {
+			paths = append(paths, b.pattern)
+		}
+		parts = append(parts, map[string]any{"process_path_regex": paths, "invert": true})
+	}
+	tunPort53 := map[string]any{"type": "logical", "mode": "and", "rules": parts}
+	return map[string]any{"type": "logical", "mode": "or", "rules": []map[string]any{protocolDNS, tunPort53}, "action": "hijack-dns"}
+}
+
+func youtubeQUICGuard(s spec.RunSpec) (PrivacyGuard, bool) {
+	if !s.Inbound.Tun.Enabled || s.Route.BlockQUIC {
+		return PrivacyGuard{}, false
+	}
+	return PrivacyGuard{
+		Name: "YouTube QUIC TCP Fallback",
+		Rule: map[string]any{
+			"inbound": []string{"__tun"}, "network": []string{"udp"}, "port": []uint16{443},
+			"domain_suffix": youtubeMediaDomains, "action": "reject",
+		},
+	}, true
 }
 
 func (t *routeTable) addGuards(guards []PrivacyGuard) {
@@ -118,24 +153,32 @@ func (t *routeTable) addUserRule(s spec.RunSpec, r spec.Rule) error {
 
 // CompiledRuleMeta returns metadata for a validated specification.
 func CompiledRuleMeta(s spec.RunSpec) []RuleMeta {
-	table, _ := buildRouteTable(s)
+	plan, err := Prepare(s)
+	if err != nil {
+		return nil
+	}
+	table, _ := buildRouteTable(s, plan.bridgeBypasses(s))
 	return table.meta
 }
 
-func xrayBridgeBypassPattern(s spec.RunSpec) string {
-	if !s.XrayBridge.Enabled {
-		return ""
+type bridgeBypass struct{ name, pattern string }
+
+func (plan *Plan) bridgeBypasses(s spec.RunSpec) []bridgeBypass {
+	if !s.Inbound.Tun.Enabled {
+		return nil
 	}
-	clean := filepath.Clean(strings.TrimSpace(s.XrayBridge.BinaryPath))
-	if clean == "" || clean == "." {
-		return ""
+	var out []bridgeBypass
+	add := func(path, name string) {
+		clean := filepath.Clean(strings.TrimSpace(path))
+		out = append(out, bridgeBypass{name, "(?i)^" + regexp.QuoteMeta(clean) + "$"})
 	}
-	for _, n := range s.Nodes {
-		if specpolicy.NeedsXrayBridge(n.Outbound) {
-			return "(?i)^" + regexp.QuoteMeta(clean) + "$"
-		}
+	if len(plan.Xray) != 0 {
+		add(s.XrayBridge.BinaryPath, "Xray")
 	}
-	return ""
+	if len(plan.OMHY) != 0 {
+		add(s.OMHYBridge.BinaryPath, "oh-my-hysteria")
+	}
+	return out
 }
 
 // Old saved configurations may omit one or both defaults. Validation guarantees

@@ -38,6 +38,7 @@ func (r *RuleSets) List(ctx context.Context, refresh bool) ([]telemetry.RuleSetI
 	}
 	r.session.mu.Lock()
 	sets := slices.Clone(r.session.config.RuleSets)
+	gen := r.session.ruleSetSyncGen
 	r.session.mu.Unlock()
 	if err := r.syncCustomToCore(ctx, sets); err != nil {
 		return nil, err
@@ -46,6 +47,7 @@ func (r *RuleSets) List(ctx context.Context, refresh bool) ([]telemetry.RuleSetI
 	if err != nil {
 		return nil, err
 	}
+	r.session.seedRuleSetSync(gen, list, refresh)
 	return appendMissingCustomMeta(list, sets), nil
 }
 
@@ -66,6 +68,16 @@ func appendMissingCustomMeta(list []telemetry.RuleSetInfo, sets []spec.RuleSet) 
 }
 
 func (r *RuleSets) Update(ctx context.Context, ids []string) error {
+	if err := r.update(ctx, ids); err != nil {
+		return err
+	}
+	r.session.mu.Lock()
+	r.session.invalidateRuleSetSyncLocked()
+	r.session.mu.Unlock()
+	return nil
+}
+
+func (r *RuleSets) update(ctx context.Context, ids []string) error {
 	maxBatch := len(spec.RuleSetCatalogIDs()) + spec.MaxCustomRuleSets
 	if len(ids) == 0 || len(ids) > maxBatch {
 		return errors.New("请选择有效的规则集数量")
@@ -75,7 +87,8 @@ func (r *RuleSets) Update(ctx context.Context, ids []string) error {
 		return errors.New("当前内核不支持规则集")
 	}
 	r.session.mu.Lock()
-	config := r.session.snapshot().Config
+	config := r.session.config
+	config.RuleSets = slices.Clone(config.RuleSets)
 	mirrorPrefix := r.session.settings.GitHubMirror
 	r.session.mu.Unlock()
 	if err := validateRuleSetBatch(ids, config); err != nil {

@@ -1,11 +1,12 @@
 package spec
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"ferry/internal/spec/policy"
 	"reflect"
+	"slices"
+
+	"ferry/internal/spec/policy"
 )
 
 func Default() RunSpec {
@@ -31,9 +32,8 @@ func Decode(data []byte) (RunSpec, error) {
 	// JSON arrays reuse existing elements; a user rule must not inherit Pinned
 	// or conditions from a built-in default whose optional fields are omitted.
 	s.Rules = nil
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&s); err != nil {
+	// exactFields already rejects unknown keys, including case aliases.
+	if err := json.Unmarshal(data, &s); err != nil {
 		return RunSpec{}, errors.New("配置包含未知字段或字段类型不正确")
 	}
 	if s.Rules == nil {
@@ -45,35 +45,44 @@ func Decode(data []byte) (RunSpec, error) {
 	return s, nil
 }
 
-func (s RunSpec) Validate() error {
-	if len(s.Nodes) > MaxNodes {
-		return errors.New("节点或分组数量超过限制")
+type ParsedNode struct {
+	ID, Tag, Kind, Detour, Bridge string
+	Fields                        map[string]any
+}
+
+type ValidatedSpec struct {
+	Nodes     []ParsedNode
+	canonical RunSpec
+}
+
+func (s RunSpec) ValidateAndParse() (*ValidatedSpec, error) {
+	result := &ValidatedSpec{canonical: s}
+	if err := s.validate(MaxNodes, result); err != nil {
+		return nil, err
 	}
-	return s.validate(MaxNodes)
+	return result, nil
+}
+
+func (s RunSpec) Validate() error {
+	return s.validate(MaxNodes, nil)
 }
 
 // ValidateDeclaration checks the complete editable graph in an app archive.
 // Multiple individually bounded feeds may supply hidden nodes. Dynamic groups
 // can match those nodes before projection. Core input always uses Validate.
 func (s RunSpec) ValidateDeclaration() error {
-	return s.validate(max(MaxNodes, len(s.Nodes)+1))
+	return s.validate(max(MaxNodes, len(s.Nodes)+1), nil)
 }
 
-func (s RunSpec) validate(dynamicMemberLimit int) error {
+func (s RunSpec) validate(dynamicMemberLimit int, result *ValidatedSpec) error {
+	if len(s.Nodes) > dynamicMemberLimit || len(s.Groups) > MaxGroups {
+		return errors.New("节点或分组数量超过限制")
+	}
 	if err := s.validateSettings(); err != nil {
 		return err
 	}
-	if len(s.Groups) > MaxGroups {
-		return errors.New("节点或分组数量超过限制")
-	}
 	ids := map[string]bool{"__direct": true, "__block": true}
-	if err := s.validateNodes(ids); err != nil {
-		return err
-	}
-	if err := s.validateGroups(ids, dynamicMemberLimit); err != nil {
-		return err
-	}
-	if err := s.validateDetours(); err != nil {
+	if err := s.validateGraph(ids, dynamicMemberLimit, result); err != nil {
 		return err
 	}
 	if err := s.validateExtraInbounds(ids); err != nil {
@@ -106,17 +115,16 @@ func ValidateSourceObjects(nodes []Node, groups []Group, external map[string]boo
 		}
 		ids[id] = true
 	}
-	if err := cfg.validateNodes(ids); err != nil {
-		return err
-	}
-	if err := cfg.validateGroups(ids, MaxNodes); err != nil {
-		return err
-	}
-	return cfg.validateDetoursWith(external)
+	return cfg.validateGraph(ids, MaxNodes, nil)
 }
 
-func (s RunSpec) validateNodes(ids map[string]bool) error {
-	for _, node := range s.Nodes {
+func (s RunSpec) validateGraph(ids map[string]bool, memberLimit int, result *ValidatedSpec) error {
+	if result != nil {
+		result.Nodes = make([]ParsedNode, len(s.Nodes))
+		result.canonical.Nodes = slices.Clone(s.Nodes)
+	}
+	detours := make(map[string]string)
+	for index, node := range s.Nodes {
 		if !validID(node.ID) || node.ID == "proxy" || ids[node.ID] || !validLabel(node.Tag) {
 			return errors.New("节点标识或名称无效、重复")
 		}
@@ -124,11 +132,30 @@ func (s RunSpec) validateNodes(ids map[string]bool) error {
 			return errors.New("节点别名无效")
 		}
 		ids[node.ID] = true
-		if _, err := policy.SanitizeOutbound(node.Outbound); err != nil {
+		fields, encoded, err := policy.ParseSanitizedOutbound(node.Outbound)
+		if err != nil {
 			return err
 		}
+		embedded, _ := fields["detour"].(string)
+		target, err := node.ResolveDetour(embedded)
+		if err != nil {
+			return err
+		}
+		kind := fields["type"].(string)
+		bridge := policy.OutboundBridge(fields)
+		if target != "" {
+			if !policy.DetourSupported(kind) || bridge != "" {
+				return errors.New("当前节点协议不支持链式前置代理")
+			}
+			detours[node.ID] = target
+		}
+		if result != nil {
+			result.Nodes[index] = ParsedNode{ID: node.ID, Tag: node.Tag, Kind: kind, Detour: target, Bridge: bridge, Fields: fields}
+			result.canonical.Nodes[index].Outbound = encoded
+			result.canonical.Nodes[index].Alias = ""
+		}
 	}
-	return nil
+	return s.validateGroups(ids, memberLimit, detours)
 }
 
 // DefaultFakeIPFilter returns common Windows/IM/NTP/game domains that work best

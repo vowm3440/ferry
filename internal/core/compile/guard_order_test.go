@@ -60,11 +60,22 @@ func TestPrivacyGuardsAcrossModesAndIngress(t *testing.T) {
 
 func firstTerminal(t *testing.T, s spec.RunSpec, mode, in, host, network, protocol string, port uint16) (string, string) {
 	t.Helper()
+	return firstTerminalForProcess(t, s, mode, in, host, network, protocol, port, "")
+}
+
+func firstTerminalForProcess(t *testing.T, s spec.RunSpec, mode, in, host, network, protocol string, port uint16, path string) (string, string) {
+	t.Helper()
 	_, opts := compiledRouteMaps(t, s)
 	ctx := service.ExtendContext(context.Background())
 	logger := log.NewNOPFactory().NewLogger("test")
 	ctx = service.ContextWithPtr(ctx, clashmode.NewManager(ctx, logger, mode, []string{"rule", "global", "direct"}))
 	md := &adapter.InboundContext{Inbound: in, Network: network, Protocol: protocol, Destination: M.ParseSocksaddrHostPort(host, port)}
+	if path != "" {
+		md.ProcessInfo = &adapter.ConnectionOwner{ProcessPath: path}
+	}
+	if md.Destination.IsDomain() {
+		md.Domain = md.Destination.Fqdn
+	}
 	md.IPVersion = 4
 	if md.Destination.Addr.Is6() {
 		md.IPVersion = 6

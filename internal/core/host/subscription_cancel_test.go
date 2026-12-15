@@ -69,7 +69,7 @@ func newStalledSubscription(t *testing.T, handler http.Handler) (*Host, *stalled
 	h := New()
 	i := &instance{box: core, cancel: cancel, client: controller.Client(), address: strings.TrimPrefix(controller.URL, "http://"),
 		nodes: map[string]bool{"node": true}, defaultProxyTag: "node", resolvers: boxinclude.ProbeResolvers{Remote: "https://9.9.9.9/dns-query"}}
-	h.attachRunning(i, spec.Default())
+	h.attachRunning(i, spec.Default(), spec.Default().StartupDigest())
 	t.Cleanup(func() {
 		if h.active() != nil {
 			_ = i.close()

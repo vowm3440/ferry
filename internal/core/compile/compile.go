@@ -5,20 +5,50 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+
+	"ferry/internal/core/auxbridge"
 	include "ferry/internal/core/boxinclude"
+	"ferry/internal/routing"
 	"ferry/internal/spec"
 	"github.com/sagernet/sing-box/option"
 	corejson "github.com/sagernet/sing/common/json"
+	"github.com/sagernet/sing/service"
 )
 
 const ProxyTag = "proxy"
 
 // BridgeEndpoint identifies an authenticated loopback SOCKS5 bridge port for a
 // node handled by an auxiliary core (such as sandboxed xray-core).
-type BridgeEndpoint struct {
-	Port     uint16
-	Username string
-	Password string
+type BridgeEndpoint = auxbridge.Endpoint
+
+type BridgePaths struct {
+	Xray, OMHY string
+}
+
+type Plan struct {
+	config spec.RunSpec
+	*spec.ValidatedSpec
+	Xray, OMHY []spec.ParsedNode
+}
+
+func Prepare(config spec.RunSpec) (*Plan, error) {
+	validated, err := config.ValidateAndParse()
+	if err != nil {
+		return nil, err
+	}
+	if len(validated.Nodes) == 0 {
+		return nil, errors.New("请先配置至少一个代理节点")
+	}
+	plan := &Plan{config: config, ValidatedSpec: validated}
+	for _, node := range validated.Nodes {
+		switch {
+		case node.Bridge == "xray" && config.XrayBridge.Enabled:
+			plan.Xray = append(plan.Xray, node)
+		case node.Bridge == "omhy" && config.OMHYBridge.Enabled:
+			plan.OMHY = append(plan.OMHY, node)
+		}
+	}
+	return plan, nil
 }
 
 // ExtraInboundTag returns the compiled sing-box inbound tag for a PortBinding.
@@ -29,23 +59,36 @@ func Compile(s spec.RunSpec) (option.Options, error) {
 }
 
 func CompileWithBridge(s spec.RunSpec, bridges map[string]BridgeEndpoint) (option.Options, error) {
-	options, _, err := CompileWithRuleMeta(s, bridges)
+	options, _, err := CompileContext(context.Background(), s, bridges)
 	return options, err
 }
 
-// CompileWithRuleMeta builds both products from the same ordered matcher table.
-func CompileWithRuleMeta(s spec.RunSpec, bridges map[string]BridgeEndpoint) (option.Options, []RuleMeta, error) {
-	if err := s.Validate(); err != nil {
-		return option.Options{}, nil, err
-	}
-	if len(s.Nodes) == 0 {
-		return option.Options{}, nil, errors.New("请先配置至少一个代理节点")
-	}
-	outbounds, endpoints, err := compileOutbounds(s, bridges)
+// CompileContext preserves caller services, including the deprecation reporter,
+// while registering the same protocol options used to construct the core.
+func CompileContext(ctx context.Context, s spec.RunSpec, bridges map[string]BridgeEndpoint) (option.Options, []RuleMeta, error) {
+	plan, err := Prepare(s)
 	if err != nil {
 		return option.Options{}, nil, err
 	}
-	route, meta, err := compileRoute(s)
+	return plan.Build(ctx, bridges, BridgePaths{})
+}
+
+func (plan *Plan) Build(ctx context.Context, bridges map[string]BridgeEndpoint, paths BridgePaths) (option.Options, []RuleMeta, error) {
+	s := plan.config
+	if paths.Xray != "" {
+		s.XrayBridge.BinaryPath = paths.Xray
+		if err := spec.ValidateBridge("Xray", s.XrayBridge); err != nil {
+			return option.Options{}, nil, err
+		}
+	}
+	if paths.OMHY != "" {
+		s.OMHYBridge.BinaryPath = paths.OMHY
+		if err := spec.ValidateBridge("oh-my-hysteria", s.OMHYBridge); err != nil {
+			return option.Options{}, nil, err
+		}
+	}
+	outbounds, endpoints := compileOutbounds(plan.Nodes, s.Groups, bridges)
+	route, meta, err := compileRoute(s, plan.bridgeBypasses(s))
 	if err != nil {
 		return option.Options{}, nil, err
 	}
@@ -53,7 +96,7 @@ func CompileWithRuleMeta(s spec.RunSpec, bridges map[string]BridgeEndpoint) (opt
 	config := map[string]any{
 		"log":       map[string]any{"level": s.Log.Level},
 		"inbounds":  inbounds,
-		"outbounds": outbounds, "route": route, "dns": compileDNS(s),
+		"outbounds": outbounds, "route": route, "dns": compileDNS(s, plan.Nodes),
 	}
 	if len(endpoints) > 0 {
 		config["endpoints"] = endpoints
@@ -63,7 +106,10 @@ func CompileWithRuleMeta(s spec.RunSpec, bridges map[string]BridgeEndpoint) (opt
 		return option.Options{}, nil, errors.New("无法生成内核配置")
 	}
 	var options option.Options
-	if err := corejson.UnmarshalContext(include.Context(context.Background()), data, &options); err != nil {
+	// Protocol registration writes into the service registry. Keep those writes
+	// local while sharing the caller's services, including deprecated.Manager.
+	ctx = include.Context(service.ExtendContext(ctx))
+	if err := corejson.UnmarshalContext(ctx, data, &options); err != nil {
 		return option.Options{}, nil, errors.New("当前内核不支持此节点配置")
 	}
 	return options, meta, nil
@@ -125,9 +171,7 @@ func compileTunInbound(t spec.Tun) map[string]any {
 	return tun
 }
 
-func defaultProxy(s spec.RunSpec) string {
-	if len(s.Groups) > 0 {
-		return s.Groups[0].ID
-	}
-	return ProxyTag
+// DefaultProxy is the outbound used for the final route and global mode.
+func DefaultProxy(s spec.RunSpec) string {
+	return routing.OutboundTag(s, "")
 }

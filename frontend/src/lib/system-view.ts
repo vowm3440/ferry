@@ -3,7 +3,7 @@
  *
  * 这里只做「把后端状态翻译成界面该说什么」：不编造地址，不把别的程序登记的系统代理说成 Ferry 的。
  */
-import type { FileKind, SysProxyStatus } from './api';
+import type { FileKind, ServiceStatus, SysProxyStatus, TunStatus } from './api';
 import { t } from './i18n/locale';
 
 const LOOPBACK = '127.0.0.1';
@@ -130,6 +130,40 @@ export function sysProxyTile(input: SysProxyTileInput): SysProxyTile {
   // 未开启时系统里登记的地址可能是别的程序留下的，不当作 Ferry 的地址显示。
   if (!input.running) return { on: false, canToggle: false, address: local, detail: t('启动内核后可开启', 'Start core to enable') };
   return { on: false, canToggle: !input.busy, address: local, detail: t('未开启', 'Off') };
+}
+
+export interface TunTile {
+  action: 'retry' | 'install' | 'repair' | 'start' | 'toggle';
+  detail: string;
+}
+
+/** 服务可用时才能用配置开关，运行状态独立于已保存的配置。 */
+export function tunTile(service: ServiceStatus | null, tun: TunStatus | null): TunTile {
+  const enabled = tun?.enabled === true;
+  if (service === null) return { action: 'retry', detail: t('检测中…', 'Checking…') };
+  if (!service.installed) {
+    return {
+      action: 'install',
+      detail: enabled ? t('TUN 已配置，需安装服务', 'TUN configured, service required') : t('未安装服务', 'Not installed'),
+    };
+  }
+  if (service.needsRepair) {
+    return {
+      action: 'repair',
+      detail: enabled ? t('服务需更新，TUN 未运行', 'Update required, TUN inactive') : t('服务需更新', 'Update required'),
+    };
+  }
+  if (!service.running) {
+    return {
+      action: 'start',
+      detail: enabled ? t('服务已停止，TUN 未运行', 'Service stopped, TUN inactive') : t('服务未运行', 'Service stopped'),
+    };
+  }
+  if (tun === null) return { action: 'retry', detail: t('检测中…', 'Checking…') };
+  return {
+    action: 'toggle',
+    detail: tun.running ? t('已开启', 'On') : enabled ? t('已启用，等待启动', 'Enabled, waiting to start') : t('未开启', 'Off'),
+  };
 }
 
 export interface PersistenceInput {

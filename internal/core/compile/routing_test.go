@@ -79,7 +79,7 @@ func TestCompileResolveUsesRealDNSForFakeIPAndDirectAction(t *testing.T) {
 	s.DNS.Mode = "fakeip"
 	s.Rules = []spec.Rule{{ID: "r", Name: "Direct IP", Enabled: true, Network: "any", Action: "direct", Hosts: []string{"203.0.113.0/24"}, ResolveBefore: true}}
 	rules, options := compiledRouteMaps(t, s)
-	if len(rules) != 8 || rules[5]["action"] != "resolve" || rules[5]["server"] != "__dns_direct" {
+	if len(rules) != 8 || rules[5]["action"] != "resolve" || rules[5]["server"] != "__dns_remote" {
 		t.Fatalf("wrong direct DNS: %v", rules)
 	}
 	ctx := service.ExtendContext(include.Context(context.Background()))

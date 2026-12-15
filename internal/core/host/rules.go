@@ -155,7 +155,7 @@ func matchOptions(ctx context.Context, value map[string]any, input telemetry.Rul
 	if err != nil {
 		return false, errors.New("内核无法构造测试规则")
 	}
-	metadata := &adapter.InboundContext{Network: input.Network, Destination: M.ParseSocksaddr(net.JoinHostPort(input.Host, strconv.Itoa(input.Port))), ProcessInfo: &adapter.ConnectionOwner{ProcessPath: input.App}}
+	metadata := &adapter.InboundContext{Inbound: ruleTestInbound(input.Config), Network: input.Network, Destination: M.ParseSocksaddr(net.JoinHostPort(input.Host, strconv.Itoa(input.Port))), ProcessInfo: &adapter.ConnectionOwner{ProcessPath: input.App}}
 	if address, err := netip.ParseAddr(input.Host); err != nil {
 		metadata.Domain = input.Host
 	} else if address.Unmap().Is4() {
@@ -168,6 +168,13 @@ func matchOptions(ctx context.Context, value map[string]any, input telemetry.Rul
 		return false, errors.New("规则测试清理失败")
 	}
 	return matched, nil
+}
+
+func ruleTestInbound(s spec.RunSpec) string {
+	if s.Inbound.Tun.Enabled {
+		return "__tun"
+	}
+	return "__mixed"
 }
 
 func actionOnly(value map[string]any) bool {

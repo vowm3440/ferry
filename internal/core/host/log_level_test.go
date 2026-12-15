@@ -10,7 +10,7 @@ func TestPlatformLogCaptureHonorsConfiguredLevel(t *testing.T) {
 	s := spec.Default()
 	s.Log.Level = "error"
 	buffer := newLogBuffer()
-	buffer.configure(s)
+	buffer.configure(s.Log.Level, nil)
 	buffer.WriteMessage(log.LevelInfo, "not retained")
 	buffer.WriteMessage(log.LevelError, "retained")
 	entries := buffer.snapshot(0, 200)

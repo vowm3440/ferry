@@ -21,3 +21,34 @@ func TestSubscriptionReplacesCustomProbeAndKeepsGroup(t *testing.T) {
 		}
 	}
 }
+
+func TestImportKeepsKnownProbeEndpointsWithoutWarning(t *testing.T) {
+	for _, raw := range []string{
+		"http://www.gstatic.com/generate_204",
+		"https://connectivitycheck.gstatic.com/generate_204",
+		"http://cp.cloudflare.com/generate_204",
+		"https://www.apple.com/library/test/success.html",
+	} {
+		document := `{"outbounds":[{"type":"socks","tag":"node","server":"example.com","server_port":1080},{"type":"urltest","tag":"auto","outbounds":["node"],"url":"` + raw + `","interval":"4m"}]}`
+		got, err := ParseText(document)
+		if err != nil || len(got.Groups) != 1 {
+			t.Fatalf("ParseText(%q) returned %v", raw, err)
+		}
+		if got.Groups[0].TestURL != raw || len(got.Warnings) != 0 {
+			t.Fatalf("trusted probe import = %+v, warnings %v", got.Groups[0], got.Warnings)
+		}
+	}
+}
+
+func TestImportClampsShortClashGroupIntervals(t *testing.T) {
+	for _, tc := range []struct{ kind string }{{"url-test"}, {"fallback"}} {
+		document := "proxies:\n  - name: node\n    type: socks5\n    server: example.com\n    port: 1080\nproxy-groups:\n  - name: auto\n    type: " + tc.kind + "\n    proxies: [node]\n    url: https://www.gstatic.com/generate_204\n    interval: 15\n"
+		got, err := ParseText(document)
+		if err != nil || len(got.Groups) != 1 {
+			t.Fatalf("ParseText(%s) returned %v, groups=%+v skipped=%+v", tc.kind, err, got.Groups, got.Skipped)
+		}
+		if got.Groups[0].Interval != "1m" {
+			t.Fatalf("%s interval = %q, want 1m", tc.kind, got.Groups[0].Interval)
+		}
+	}
+}

@@ -97,10 +97,12 @@ func (v *WinPeerVerifier) VerifyClient(conn net.Conn) (PeerIdentity, func() erro
 	if !strings.EqualFold(sid, v.AuthorizedUserSID) {
 		return PeerIdentity{}, nil, errors.New("客户端用户身份未获服务授权")
 	}
-	if !equalCanonicalPath(imgPath, v.ExpectedGUIPath) {
+	resolvedImage, resolveErr := resolveGUIImagePath(imgPath)
+	resolvedExpected, expectedErr := resolveGUIImagePath(v.ExpectedGUIPath)
+	if resolveErr != nil || expectedErr != nil || !strings.EqualFold(canonicalWindowsPath(resolvedImage), canonicalWindowsPath(resolvedExpected)) {
 		return PeerIdentity{}, nil, errors.New("客户端程序路径与受信任安装目录不符")
 	}
-	return v.verifyImage(pid, sid, imgPath, v.ExpectedGUISHA256)
+	return v.verifyImage(pid, sid, resolvedImage, v.ExpectedGUISHA256)
 }
 
 func (v *WinPeerVerifier) VerifyServer(conn net.Conn, expectedPID uint32) (PeerIdentity, func() error, error) {
@@ -326,7 +328,7 @@ func ServiceConnContext(ctx context.Context, conn net.Conn) context.Context {
 // RequireVerifiedPeerWithToken enforces both connection-level peer verification
 // and (when token is non-empty) a 256-bit Bearer token installed at UAC time.
 func RequireVerifiedPeerWithToken(token string, next http.Handler) http.Handler {
-	slots := make(chan struct{}, 8)
+	slots := make(chan struct{}, requestConcurrencyLimit)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := PeerFromContext(r.Context()); !ok {
 			writeError(w, 401, "对端身份未通过服务认证")
@@ -339,10 +341,9 @@ func RequireVerifiedPeerWithToken(token string, next http.Handler) http.Handler 
 				return
 			}
 		}
-		select {
-		case slots <- struct{}{}:
+		if acquireRequestSlot(slots, r) {
 			defer func() { <-slots }()
-		default:
+		} else {
 			writeError(w, 429, "内核忙，请稍后重试")
 			return
 		}

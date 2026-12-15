@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -8,7 +9,7 @@ import (
 )
 
 // parseURL handles the link shapes that follow RFC 3986: scheme://user@host:port?query#name.
-func parseURL(line string) (*url.URL, url.Values, string) {
+func parseURL(line, defaultPort string) (*url.URL, url.Values, string) {
 	u, err := url.Parse(line)
 	if err != nil || u.Hostname() == "" {
 		return nil, nil, "链接无法解析"
@@ -17,7 +18,10 @@ func parseURL(line string) (*url.URL, url.Values, string) {
 		return nil, nil, "链接含暂不支持的路径，请使用传输参数 path"
 	}
 	if u.Port() == "" {
-		return nil, nil, "缺少端口"
+		if defaultPort == "" {
+			return nil, nil, "缺少端口"
+		}
+		u.Host = net.JoinHostPort(u.Hostname(), defaultPort)
 	}
 	if port, err := strconv.Atoi(u.Port()); err != nil || port < 1 || port > 65535 {
 		return nil, nil, "端口无效"
@@ -215,7 +219,7 @@ func buildHTTPTransport(q url.Values) (map[string]any, string) {
 var streamParams = []string{"security", "sni", "peer", "type", "host", "path", "alpn", "allowInsecure", "insecure", "headerType", "fp", "serviceName", "mode"}
 
 func parseVLESS(line string) (draft, string) {
-	u, q, reason := parseURL(line)
+	u, q, reason := parseURL(line, "")
 	if reason != "" {
 		return draft{}, reason
 	}
@@ -253,7 +257,7 @@ func parseVLESS(line string) (draft, string) {
 }
 
 func parseTrojan(line string) (draft, string) {
-	u, q, reason := parseURL(line)
+	u, q, reason := parseURL(line, "")
 	if reason != "" {
 		return draft{}, reason
 	}
@@ -289,7 +293,7 @@ func applyTransport(outbound map[string]any, q url.Values) string {
 }
 
 func parseSocks(line string) (draft, string) {
-	u, q, reason := parseURL(line)
+	u, q, reason := parseURL(line, "")
 	if reason != "" {
 		return draft{}, reason
 	}

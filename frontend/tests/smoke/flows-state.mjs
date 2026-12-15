@@ -229,6 +229,196 @@ test('Retry restores the page stylesheet after a transient CSS failure', async (
   assert.equal(server.requests.filter((request) => /NodesPage-.*\.css/.test(request)).length, 2);
 });
 
+test('missing bridges show recovery actions without switching blocked nodes', async (t) => {
+  const nodes = [
+    { id: 'a', tag: 'Legacy', type: 'oh-my-hysteria', needsBridge: 'omhy', bridgeMissing: true },
+    { id: 'b', tag: 'XHTTP', type: 'vless', needsBridge: 'xray', bridgeMissing: true },
+    { id: 'c', tag: 'Native', type: 'hysteria2' },
+  ].map(n => ({ ...n, groupId: 'proxy' }));
+  const { page, fake } = await fixture(t, {
+    extra: [({ s }) => ({
+      'Nodes.List': () => ({ nodes, groups: [{ id: 'proxy', type: 'select', members: ['a', 'b', 'c'], selected: s.selected.get('proxy') ?? 'a' }] }),
+    })],
+  });
+  const alert = text('.hero [role=alert]');
+  assert.ok(await page.waitFor(`${alert}.includes('oh-my-hysteria')`));
+  await page.clickText('直连', '.hero button');
+  assert.ok(await page.waitFor(`!${alert}.includes('oh-my-hysteria')`));
+  await page.clickText('规则', '.hero button');
+  assert.ok(await page.waitFor(`${alert}.includes('oh-my-hysteria')`));
+  await page.clickText('切换节点', '.hero [role=alert] button');
+  assert.ok(await page.waitFor(`!!document.querySelector('#nodes-title')`));
+  const warning = await page.eval(`[...document.querySelectorAll('main .inline-note')].map(n => n.innerText).join(' ')`);
+  assert.match(warning, /oh-my-hysteria/);
+  assert.match(warning, /Xray/);
+  assert.equal(await page.eval(`[...document.querySelectorAll('main li button')].filter(b => b.innerText === '配置辅核').length`), 2);
+  await page.click('main li [title="XHTTP"]');
+  assert.equal(count(fake, 'Core.SelectNode'), 0);
+  await page.clickText('配置辅核', 'main li button');
+  assert.ok(await page.waitFor(`!!document.querySelector('#settings-title')`));
+  await nav(page, 2);
+  await page.click('[aria-label="使用节点 Native"]');
+  assert.equal(count(fake, 'Core.SelectNode'), 1);
+  await nav(page, 1);
+  assert.ok(await page.waitFor(`${text('.cur-node')}.includes('Native') && !${alert}.includes('oh-my-hysteria')`));
+});
+
+test('Node wizard preserves edited JSON and existing OMHY fields across save', async (t) => {
+  const outbound = { type: 'oh-my-hysteria', server: 'edge.example', server_port: 443, password: 'secret', tls: { enabled: true }, fast_open: true };
+  const node = { id: 'manual', tag: 'Edge', type: outbound.type, needsBridge: 'omhy' };
+  const saved = [];
+  const { page, fake } = await fixture(t, {
+    extra: [() => ({
+      'Nodes.List': () => ({ groups: [], nodes: [node] }),
+      'Nodes.Get': (id) => ({ node: { ...node, id }, outboundJson: JSON.stringify(outbound) }),
+      'Nodes.SaveNode': (input) => { saved.push(input); return node; },
+    })],
+  });
+  await page.viewport(620, 540);
+  await nav(page, 2);
+  assert.ok(await page.waitFor(`document.querySelector('main .pill[title*="ML-DSA"]')?.textContent === 'OMHY'`));
+  await page.click('[aria-label="编辑节点 Edge"]');
+  const json = `document.querySelector('textarea.json-area')?.value`;
+  assert.ok(await page.waitFor(`${json} === ${JSON.stringify(JSON.stringify(outbound))}`));
+  await page.clickText('保存节点');
+  assert.equal(saved[0].outboundJson, JSON.stringify(outbound));
+  await page.clickText('新建节点', 'main button');
+  assert.ok(await page.waitFor(`!!document.querySelector('#node-workshop-form')`));
+  const select = (name, value) => page.eval(`(() => { const el = document.querySelector('select[name=${name}]'); el.value = '${value}'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await fill(page, '#node-workshop-form [data-autofocus]', 'New');
+  await select('protocol', 'oh-my-hysteria');
+  await fill(page, 'input[name=server]', 'new.example');
+  await fill(page, 'input[name=secret]', 'secret');
+  await fill(page, 'input[name=port]', '443oops');
+  await page.clickText('安全 JSON');
+  assert.ok(await page.waitFor(`${text('[role=dialog] [role=alert]')}.includes('65535')`));
+  assert.ok(await page.eval(`document.querySelector('[role=dialog] [role=alert]').getBoundingClientRect().bottom <= innerHeight`));
+  await fill(page, 'input[name=server_ports]', '20000:30000');
+  await select('obfs', 'gecko');
+  await fill(page, 'input[name=obfs_password]', 'password');
+  await page.click('input[name=disable_chrome_parrot]');
+  await page.click('input[name=disable_path_mtu_discovery]');
+  await page.clickText('安全 JSON');
+  const generated = JSON.parse(await page.eval(json));
+  assert.equal(generated.type, 'oh-my-hysteria');
+  assert.equal(generated.disable_chrome_parrot, true);
+  assert.equal(generated.disable_path_mtu_discovery, true);
+  const native = { ...generated, type: 'hysteria2' };
+  delete native.congestion;
+  delete native.disable_chrome_parrot;
+  await fill(page, 'textarea.json-area', JSON.stringify(native));
+  await page.clickText('向导表单');
+  assert.equal(await page.eval("document.querySelector('input[name=disable_chrome_parrot]')?.checked"), false);
+  assert.equal(await page.eval("document.querySelector('input[name=disable_path_mtu_discovery]')?.checked"), true);
+  await select('protocol', 'oh-my-hysteria');
+  await page.clickText('安全 JSON');
+  assert.equal(await page.eval(`document.querySelector('#node-workshop-form select').disabled`), true);
+  assert.deepEqual(generated.server_ports, ['20000:30000']);
+  assert.deepEqual(generated.obfs, { type: 'gecko', password: 'password' });
+  const edited = JSON.stringify({
+    ...generated,
+    tls: { ...generated.tls, ech: 'AEX+DQBBWQAgACCSoBIz2yIYUYzLu7wk3yBoavQXs3OI3mRg6UARl0d3CQAEAAEAAQASY2xvdWRmbGFyZS1lY2guY29tAAA=' },
+  });
+  await fill(page, 'textarea.json-area', edited);
+  await page.clickText('向导表单');
+  await page.clickText('继续编辑 JSON');
+  assert.equal(await page.eval(json), edited);
+  await page.clickText('保存节点');
+  assert.equal(saved[1].outboundJson, edited);
+  Object.assign(outbound, generated);
+  delete outbound.fast_open;
+  delete outbound.server_port;
+  await page.click('[aria-label="编辑节点 Edge"]');
+  assert.ok(await page.waitFor(`${json} === ${JSON.stringify(JSON.stringify(outbound))}`));
+  await page.clickText('向导表单');
+  assert.equal(await page.eval("document.querySelector('input[name=disable_chrome_parrot]')?.checked"), true);
+  await page.click('input[name=disable_path_mtu_discovery]');
+  await page.clickText('保存节点');
+  const expected = { ...generated };
+  delete expected.disable_path_mtu_discovery;
+  assert.deepEqual(JSON.parse(saved[2].outboundJson), expected);
+  assert.deepEqual(consoleReport(page, fake).others, []);
+});
+
+test('OMHY saves immediately, displays rejection in place and refreshes node availability', async (t) => {
+  const sha256 = 'a'.repeat(64);
+  const binaryPath = 'C:/Tools/oh-my-hysteria.exe';
+  const xrayBridge = { enabled: true, binaryPath: 'C:/Tools/xray.exe', sha256: 'b'.repeat(64) };
+  const { fake, page } = await fixture(t, {
+    capabilities: ['system.tools'],
+    extra: [({ s }) => {
+      s.settings.xrayBridge = xrayBridge;
+      return {
+        'System.InspectXrayBinary': (path) => ({ exists: true, size: 3456, path, sha256 }),
+        'Subs.List': () => [{
+          id: 's', name: 'Mixed subscription', nodeCount: 1,
+          warnings: s.settings.omhyBridge?.enabled ? [] : ['请启用 oh-my-hysteria 辅核桥接'],
+        }],
+        'Nodes.List': () => ({
+          groups: [{ id: 'proxy', type: 'select', members: ['o'], selected: 'o' }],
+          nodes: [{ id: 'o', tag: 'Test', type: 'oh-my-hysteria', needsBridge: 'omhy', bridgeMissing: !s.settings.omhyBridge?.enabled }],
+        }),
+      };
+    }],
+  });
+  await nav(page, 7);
+  await fill(page, '.input.ua input', 'keep-other-draft');
+  const open = async () => {
+    await page.clickText('配置 OMHY…', 'main button');
+    assert.ok(await page.waitFor(`!!document.querySelector('[role=dialog] input[name=omhyPath]')`));
+  };
+  const pathInput = '[role=dialog] input[name=omhyPath]';
+  await open();
+  await page.click('[role=dialog] [role=switch]');
+  await fill(page, pathInput, '//remote/oh-my-hysteria.exe');
+  await page.clickText('计算 SHA-256', '[role=dialog] button');
+  assert.ok(await page.waitFor(`${text('[role=dialog] [role=alert]')}.includes('绝对路径')`));
+  assert.equal(count(fake, 'System.InspectXrayBinary'), 0);
+  await page.clickText('取消', '[role=dialog] button');
+  await open();
+  assert.equal(await page.eval(`document.querySelector('${pathInput}').value`), '');
+  await page.click('[role=dialog] [role=switch]');
+  fake.s.dialogReplies.push(binaryPath);
+  await page.clickText('浏览…', '[role=dialog] button');
+  assert.ok(JSON.stringify(fake.s.dialogs.at(-1).args).includes('oh-my-hysteria*.exe'));
+  assert.ok(await page.waitFor(`${text('[role=dialog]')}.includes('${sha256}')`));
+  await page.clickText('锁定此 SHA-256', '[role=dialog] button');
+  await fill(page, pathInput, 'C:/Tools/oh-my-hysteria2.exe');
+  assert.ok(!(await page.eval(`${text('[role=dialog]')}.includes('${sha256}')`)));
+  await fill(page, pathInput, binaryPath);
+  await page.clickText('计算 SHA-256', '[role=dialog] button');
+  await page.clickText('锁定此 SHA-256', '[role=dialog] button');
+  assert.match(await page.eval(text('[role=dialog]')), /256 MiB/);
+  fake.s.faults.set('Settings.Set', { status: 422, body: { kind: 'RuntimeError', message: 'bridge rejected' } });
+  await page.clickText('保存并应用', '[role=dialog] button');
+  assert.ok(await page.waitFor(`${text('[role=dialog] [role=alert]')}.includes('bridge rejected')`));
+  fake.s.faults.delete('Settings.Set');
+  await page.clickText('保存并应用', '[role=dialog] button');
+  assert.ok(await page.waitFor(`!document.querySelector('[role=dialog]')`));
+  assert.equal(await page.eval(ua), 'keep-other-draft');
+  assert.equal(count(fake, 'Settings.Set'), 2);
+  assert.ok(await page.waitFor(`!document.querySelector('.savebar')`));
+  assert.deepEqual(fake.s.settings.omhyBridge, { enabled: true, binaryPath, sha256 });
+  assert.deepEqual(fake.s.settings.xrayBridge, xrayBridge);
+  await nav(page, 3);
+  assert.ok(await page.waitFor(`${text('main .list .row')}.includes('Mixed subscription')`));
+  assert.doesNotMatch(await page.eval(text('main .list .row')), /oh-my-hysteria/);
+  await nav(page, 1);
+  assert.ok(await page.waitFor(`${text('.cur-node')}.includes('Test') && !document.querySelector('.hero [role=alert]')`));
+  await nav(page, 7);
+  await open();
+  await page.click('[role=dialog] [role=switch]');
+  await page.clickText('保存并应用', '[role=dialog] button');
+  await page.clickText('确认禁用', '[role=dialog] button');
+  assert.ok(await page.waitFor(`!document.querySelector('[role=dialog]')`));
+  assert.deepEqual(fake.s.settings.omhyBridge, { enabled: false, binaryPath, sha256 });
+  await nav(page, 3);
+  assert.ok(await page.waitFor(`${text('main .list .row .warn')}.includes('oh-my-hysteria')`));
+  await nav(page, 1);
+  assert.ok(await page.waitFor(`${text('.hero [role=alert]')}.includes('oh-my-hysteria')`));
+  assert.deepEqual(consoleReport(page, fake).others, []);
+});
+
 test('Heavy dialogs are fetched on first open and remain usable when revisited', async (t) => {
   const { page, server, fake } = await fixture(t, {
     capabilities: ['rules', 'system.tools', 'share'],
@@ -250,6 +440,7 @@ test('Heavy dialogs are fetched on first open and remain usable when revisited',
     [7, 'PrivacyLeakDialog', '隐私泄漏自检…', '隐私与泄漏自检'],
     [7, 'UwpLoopbackDialog', 'UWP 回环豁免…', 'UWP 应用回环豁免'],
     [7, 'XrayBridgeDialog', '配置桥接…', 'Xray-core 辅核桥接'],
+    [7, 'OMHYBridgeDialog', '配置 OMHY…', 'oh-my-hysteria 辅核桥接'],
   ];
   const chunkRequests = (name) => server.requests.filter((entry) => entry.includes('/' + name + '-') && entry.endsWith('.js')).length;
   for (const [index, chunk, trigger, title] of cases) {

@@ -61,11 +61,24 @@ func (c *Core) Start(ctx context.Context) error {
 }
 
 func (c *Core) start(ctx context.Context) error {
-	if c.session.state(ctx).Status == "running" {
+	st, err := c.session.remote.Status(ctx)
+	if err != nil {
+		return err
+	}
+	switch st.Status {
+	case "running":
 		return nil
+	case "starting":
+		return errors.New("内核正在启动，请稍后重试")
+	case "stopped", "error":
+	default:
+		return errors.New("内核状态无效")
 	}
 	if len(c.session.config.Nodes) == 0 {
 		return errors.New("请先在「订阅」页导入节点")
+	}
+	if err := c.session.checkStartupBridge(); err != nil {
+		return err
 	}
 	if err := c.session.startConfig(ctx, c.session.config); err != nil {
 		return err
@@ -186,6 +199,10 @@ func (c *Core) SelectNode(ctx context.Context, groupID, nodeID string) error {
 func (s *Session) changeSelection(ctx context.Context, groupID, nodeID string) error {
 	if err := s.validateSelectionLocked(groupID, nodeID); err != nil {
 		return err
+	}
+	// A previous selection can predate the bridge guard. Allow switching away.
+	if _, missing := s.nodeBridgeStatus(s.config, nodeID); missing != "" {
+		return bridgeRequiredError(missing)
 	}
 	status, err := s.knownStatus(ctx)
 	if err != nil {

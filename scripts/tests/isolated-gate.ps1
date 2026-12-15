@@ -7,7 +7,7 @@ $base = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
 try {
     $repo = Join-Path $fixture 'repo'
     $outDir = Join-Path $fixture 'output'
-    foreach ($rel in @('scripts','scripts/tests','.keys','bin','cmd/ferry','frontend/dist','frontend/src')) {
+    foreach ($rel in @('scripts','scripts/tests','.keys','bin','cmd/ferry','frontend/dist','frontend/src','internal/core/rulesets/bundled')) {
         [IO.Directory]::CreateDirectory((Join-Path $repo $rel)) | Out-Null
     }
     Copy-Item -LiteralPath (Join-Path $scripts 'test.ps1') -Destination (Join-Path $repo 'scripts')
@@ -15,7 +15,7 @@ try {
     $helper = Join-Path $scripts 'gate-isolation.ps1'
     $artifact = @'
 param($BinDir,$ExpectedVersion,[switch]$ArtifactOnly)
-if (!$ArtifactOnly -or $ExpectedVersion -ne '1.1.0-alpha.1') {throw 'Incorrect artifact-only verification inputs.'}
+if (!$ArtifactOnly -or $ExpectedVersion -ne '1.1.0') {throw 'Incorrect artifact-only verification inputs.'}
 $verifiedBins.Add($BinDir)
 if ($failVerification) { throw 'Simulated failing gate.' }
 '@
@@ -32,10 +32,10 @@ if ($checkOrdinary) {
 }
 if ((Get-Location).Path -eq $repo) {throw 'Build used original source.'}
 if ($env:TEMP -eq $callerTemp -or $env:TMP -ne $env:TEMP -or $env:FERRY_CONFIG_DIR -eq $callerConfig) {throw 'Unisolated temp/config.'}
-foreach ($rel in 'frontend/src/tracked.ts','frontend/src/new.ts','frontend/dist/index.html') {
+foreach ($rel in 'frontend/src/tracked.ts','frontend/src/new.ts','frontend/dist/index.html','internal/core/rulesets/bundled/fixture.srs') {
     if (-not (Test-Path $rel -PathType Leaf)) {throw "Missing fixture $rel"}
 }
-foreach ($rel in '.keys','bin','cmd/ferry/ferry_windows_amd64.syso','frontend/dist/fake.exe') {
+foreach ($rel in '.keys','bin','cmd/ferry/ferry_windows_amd64.syso','frontend/dist/fake.exe','internal/local.srs') {
     if (Test-Path $rel) {throw "Copied excluded input $rel"}
 }
 if ([IO.File]::ReadAllText((Join-Path (Get-Location) 'frontend/src/tracked.ts')) -ne 'modified') {throw 'Copied index instead of working file bytes.'}
@@ -47,7 +47,7 @@ foreach ($name in 'Ferry.exe','ferry-core.exe','LICENSE','NOTICE','scratch-only'
 }
 '@
     [IO.File]::WriteAllText((Join-Path $repo 'scripts/build.ps1'), $build)
-    foreach ($rel in '.keys/no.ts','bin/old.exe','cmd/ferry/ferry_windows_amd64.syso','frontend/dist/fake.exe','frontend/dist/index.html','frontend/src/tracked.ts') {
+    foreach ($rel in '.keys/no.ts','bin/old.exe','cmd/ferry/ferry_windows_amd64.syso','frontend/dist/fake.exe','frontend/dist/index.html','frontend/src/tracked.ts','internal/core/rulesets/bundled/fixture.srs','internal/local.srs') {
         [IO.File]::WriteAllText((Join-Path $repo $rel), 'fixture')
     }
     Push-Location -LiteralPath $repo

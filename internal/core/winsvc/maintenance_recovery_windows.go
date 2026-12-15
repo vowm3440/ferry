@@ -11,6 +11,7 @@ import (
 
 	"ferry/internal/ipc"
 	"ferry/internal/wintrust"
+	"ferry/internal/xraypin"
 )
 
 func reconcilePending(paths ipc.InstallPaths) error {
@@ -57,7 +58,7 @@ func readJournal(path string, p ipc.InstallPaths) (*journal, error) {
 }
 
 func (j *journal) valid(p ipc.InstallPaths) bool {
-	if j.Version != 1 || j.Phase < journalPrepared || j.Phase > journalSettled || len(j.Files) < 1 || len(j.Files) > 8 {
+	if j.Version != 1 || j.Phase < journalPrepared || j.Phase > journalSettled || len(j.Files) < 1 || len(j.Files) > 10 {
 		return false
 	}
 	if j.Phase == journalDeleting && !j.Remove || j.OnlyPackage != (j.Stage == "") ||
@@ -70,8 +71,10 @@ func (j *journal) valid(p ipc.InstallPaths) bool {
 	if j.PackageStage != "" && (!filepath.IsAbs(j.PackageStage) || !strings.HasPrefix(filepath.Base(j.PackageStage), ".ferry-package-")) {
 		return false
 	}
-	allowed := map[string]string{p.ServiceCorePath: "old-core", p.ServiceMetaPath: "old-meta", p.ClientAuthPath: "old-auth",
-		filepath.Join(p.DataDir, "cache.db"): "old-cache", p.RuleSetsDir: "old-rulesets"}
+	allowed := map[string]string{
+		p.ServiceCorePath: "old-core", p.ServiceMetaPath: "old-meta", p.ClientAuthPath: "old-auth",
+		serviceOMHYPath(p): "old-omhy", filepath.Join(p.DataDir, "cache.db"): "old-cache", p.RuleSetsDir: "old-rulesets",
+	}
 	seen := map[string]bool{}
 	for _, file := range j.Files {
 		if seen[file.Live] {
@@ -82,7 +85,7 @@ func (j *journal) valid(p ipc.InstallPaths) bool {
 			continue
 		}
 		name := filepath.Base(file.Live)
-		if j.PackageStage == "" || name != "Ferry.exe" && name != "ferry-core.exe" || filepath.Dir(file.Live) != filepath.Dir(j.PackageStage) ||
+		if j.PackageStage == "" || !isPackageBinary(name) || filepath.Dir(file.Live) != filepath.Dir(j.PackageStage) ||
 			file.Backup != filepath.Join(j.PackageStage, name+".previous") {
 			return false
 		}
@@ -92,6 +95,10 @@ func (j *journal) valid(p ipc.InstallPaths) bool {
 		return false
 	}
 	return j.OnlyPackage || seen[p.ServiceCorePath] && seen[p.ServiceMetaPath] && seen[p.ClientAuthPath]
+}
+
+func isPackageBinary(name string) bool {
+	return name == "Ferry.exe" || name == "ferry-core.exe" || name == xraypin.BundledOMHYFilename
 }
 
 func (j *journal) recover(clientDir string, scm journalRegistration) error {

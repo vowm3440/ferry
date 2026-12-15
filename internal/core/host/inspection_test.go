@@ -81,7 +81,11 @@ func TestLogBufferRedactsCredentialsAndBoundsHistory(t *testing.T) {
 	s := spec.Default()
 	s.Nodes = []spec.Node{{ID: "test", Tag: "test", Outbound: []byte(`{"type":"trojan","server":"example.com","server_port":443,"password":"synthetic-password","tls":{"enabled":true}}`)}}
 	buffer := newLogBuffer()
-	buffer.configure(s)
+	parsed, err := s.ValidateAndParse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	buffer.configure(s.Log.Level, parsed.Nodes)
 	for range 5010 {
 		buffer.WriteMessage(log.LevelInfo, "request synthetic-password https://example.com/private-token")
 	}

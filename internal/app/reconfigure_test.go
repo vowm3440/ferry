@@ -50,7 +50,9 @@ func TestReconfigureFailureRestoresSelectedNode(t *testing.T) {
 	}
 	s.storage = failingStorage{}
 	remote.selected = "reset-on-restart"
-	err := s.reconfigure(ctx, s.snapshot())
+	next := s.snapshot()
+	next.Config.Log.Level = "warn"
+	err := s.reconfigure(ctx, next)
 	if err == nil {
 		t.Fatal("failed storage accepted")
 	}

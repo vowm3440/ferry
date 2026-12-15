@@ -3,15 +3,19 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	"ferry/internal/core/auxbridge"
 	"ferry/internal/telemetry"
+	"github.com/sagernet/sing-box/log"
 	M "github.com/sagernet/sing/common/metadata"
 )
 
@@ -49,13 +53,67 @@ func (h *Host) InspectExit(ctx context.Context, nodeID string) (telemetry.ExitIn
 	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Timeout: 8 * time.Second, Transport: transport}
+	return h.probeExit(ctx, client, nodeID)
+}
+
+func (h *Host) probeExit(ctx context.Context, client *http.Client, nodeID string) (telemetry.ExitInfo, error) {
+	var failures []string
+	var cause string
 	for _, ep := range exitProbeEndpoints {
+		if ctx.Err() == context.Canceled {
+			return telemetry.ExitInfo{}, errCanceled
+		}
 		info, err := queryExitEndpoint(ctx, client, nodeID, ep.name, ep.url)
 		if err == nil && info.IP != "" {
 			return info, nil
 		}
+		if ctx.Err() == context.Canceled {
+			return telemetry.ExitInfo{}, errCanceled
+		}
+		reason := exitFailureReason(err)
+		failures = append(failures, ep.name+"（"+reason+"）")
+		if cause == "" || cause == unknownExitFailure {
+			cause = reason
+		}
+		if ctx.Err() != nil {
+			break
+		}
 	}
-	return telemetry.ExitInfo{}, userError("无法通过该节点探测落地出口 IP，请确认节点连通性")
+	h.logs.WriteMessage(log.LevelWarn, "出口体检失败："+strings.Join(failures, "，"))
+	return telemetry.ExitInfo{}, userError("无法通过该节点探测落地出口 IP：" + cause)
+}
+
+const unknownExitFailure = "请确认节点连通性"
+
+type exitHTTPStatus int
+
+func (s exitHTTPStatus) Error() string { return fmt.Sprintf("体检服务返回 HTTP %d", s) }
+
+// Only fixed descriptions and numeric HTTP statuses may leave the probe.
+// The original error can include request URLs, credentials and private DNS names.
+func exitFailureReason(err error) string {
+	if err == nil {
+		return "体检服务未返回出口 IP"
+	}
+	if status, ok := errors.AsType[exitHTTPStatus](err); ok {
+		return status.Error()
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return "DNS 解析失败"
+	}
+	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+		return "握手或连接超时"
+	}
+	switch {
+	case errors.Is(err, syscall.EMSGSIZE), errors.Is(err, syscall.Errno(10040)):
+		return "UDP 数据包过大，请检查路径 MTU"
+	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.Errno(10061)):
+		return "连接被拒绝"
+	}
+	if reason := auxbridge.NetworkDiagnostic(err.Error()); reason != "" {
+		return reason
+	}
+	return unknownExitFailure
 }
 
 func queryExitEndpoint(ctx context.Context, client *http.Client, nodeID, source, endpoint string) (telemetry.ExitInfo, error) {
@@ -72,14 +130,13 @@ func queryExitEndpoint(ctx context.Context, client *http.Client, nodeID, source,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return telemetry.ExitInfo{}, fmt.Errorf("status %d", resp.StatusCode)
+		return telemetry.ExitInfo{}, exitHTTPStatus(resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, exitProbeMaxBody))
 	if err != nil {
 		return telemetry.ExitInfo{}, err
 	}
-	info, err := parseExitPayload(body, nodeID, source, int(time.Since(started).Milliseconds()))
-	return info, err
+	return parseExitPayload(body, nodeID, source, int(time.Since(started).Milliseconds()))
 }
 
 func parseExitPayload(body []byte, nodeID, source string, latencyMs int) (telemetry.ExitInfo, error) {

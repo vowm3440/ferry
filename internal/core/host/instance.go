@@ -7,7 +7,6 @@ import (
 	"errors"
 	include "ferry/internal/core/boxinclude"
 	"ferry/internal/core/compile"
-	"ferry/internal/core/xraybridge"
 	"ferry/internal/spec"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/option"
@@ -25,8 +24,8 @@ import (
 const maxControllerStartAttempts = 3
 
 type instance struct {
-	box             *box.Box
-	bridge          *xraybridge.Process
+	box *box.Box
+	*auxiliaryBridges
 	cancel          context.CancelFunc
 	address         string
 	secret          string
@@ -42,12 +41,16 @@ type instance struct {
 }
 
 type instanceConfig struct {
-	options  option.Options
-	ruleMeta []compile.RuleMeta
+	options       option.Options
+	ruleMeta      []compile.RuleMeta
+	nodes         []spec.ParsedNode
+	bridgeSecrets []string
+	startupDigest string
 }
 
 func newInstance(config instanceConfig, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, error) {
-	inst, err := startWithControllerRetry(maxControllerStartAttempts, func() (*instance, string, error) {
+	logs.configure(s.Log.Level, config.nodes, config.bridgeSecrets...)
+	inst, err := startWithControllerRetry(func() (*instance, string, error) {
 		return startInstanceOnce(config, s, logs, cachePath)
 	})
 	if err != nil {
@@ -59,12 +62,9 @@ func newInstance(config instanceConfig, s spec.RunSpec, logs *logBuffer, cachePa
 	return inst, nil
 }
 
-func startWithControllerRetry(maxAttempts int, startOnce func() (*instance, string, error)) (*instance, error) {
-	if maxAttempts < 1 {
-		maxAttempts = 1
-	}
+func startWithControllerRetry(startOnce func() (*instance, string, error)) (*instance, error) {
 	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for range maxControllerStartAttempts {
 		inst, addr, err := startOnce()
 		if err == nil {
 			return inst, nil
@@ -107,7 +107,6 @@ func startInstanceOnce(config instanceConfig, s spec.RunSpec, logs *logBuffer, c
 	}
 	resolvers := include.ProbeResolvers{Remote: s.DNS.Remote, Bootstrap: s.DNS.Direct}
 	ctx, cancel := context.WithCancel(include.WithProbeResolvers(service.ExtendContext(include.Context(context.Background())), resolvers))
-	logs.configure(s)
 	core, err := box.New(box.Options{Context: ctx, Options: options})
 	options = option.Options{} // Release raw InlineOptions rule-sets immediately after router build.
 	if err != nil {
@@ -129,25 +128,31 @@ func startInstanceOnce(config instanceConfig, s spec.RunSpec, logs *logBuffer, c
 		return nil, address, userError("内核启动失败，请检查代理端口是否被占用及节点参数")
 	}
 	inst := &instance{box: core, cancel: cancel, address: address, secret: secret, mixedPort: s.Inbound.MixedPort,
-		defaultProxyTag: defaultProxyTagForSpec(s), resolvers: resolvers,
+		defaultProxyTag: compile.DefaultProxy(s), resolvers: resolvers,
 		client: &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}},
 		groups: selectionGroups(s), nodes: nodeSet(s), ruleLookup: buildRuleLookup(core, config.ruleMeta),
 		proxyTraffic: proxyTraffic, started: time.Now(),
 	}
-	if cachePath != "" && s.Mode != "" {
-		syncCtx, syncCancel := context.WithTimeout(ctx, 2*time.Second)
-		_ = inst.request(syncCtx, http.MethodPatch, "/configs", map[string]string{"mode": s.Mode}, nil)
-		syncCancel()
+	if err := inst.finishStart(ctx, s, cachePath); err != nil {
+		return nil, address, err
 	}
-	startFallbackSupervisors(ctx, inst, s.Groups)
 	return inst, address, nil
 }
 
-func defaultProxyTagForSpec(s spec.RunSpec) string {
-	if len(s.Groups) > 0 {
-		return s.Groups[0].ID
+func (i *instance) finishStart(ctx context.Context, s spec.RunSpec, cachePath string) error {
+	if cachePath != "" {
+		syncCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := i.request(syncCtx, http.MethodPatch, "/configs", map[string]string{"mode": s.Mode}, nil)
+		cancel()
+		if err != nil {
+			if closeErr := i.close(); closeErr != nil {
+				return userError("内核模式同步及关闭失败，请退出应用后重试")
+			}
+			return userError("内核模式同步失败，请重试")
+		}
 	}
-	return compile.ProxyTag
+	startFallbackSupervisors(ctx, i, s.Groups)
+	return nil
 }
 
 func buildCacheFileOptions(cachePath string) *option.CacheFileOptions {
@@ -232,12 +237,9 @@ func selectionGroups(s spec.RunSpec) map[string]map[string]bool {
 func (i *instance) close() error {
 	i.cancel()
 	i.client.CloseIdleConnections()
-	var bridgeErr error
-	if i.bridge != nil {
-		bridgeErr = i.bridge.Close()
-	}
+	bridgeErr := i.auxiliaryBridges.Close()
 	if err := i.box.Close(); err != nil {
-		return errors.New("内核关闭失败，请退出应用后重试")
+		return errors.Join(errors.New("内核关闭失败，请退出应用后重试"), bridgeErr)
 	}
 	return bridgeErr
 }

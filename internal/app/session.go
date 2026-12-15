@@ -55,10 +55,14 @@ type Session struct {
 	serviceRelaunch ServiceRelauncher
 	serviceQuit     func()
 	updater         updateRuntime
-	lastRuleSetSync int64
-	customSetSync   map[string]int64
 	tunHealer       *tunHealer
 	sceneRT         *sceneRuntime
+
+	ruleSetSyncSeeded bool
+	ruleSetSyncGen    uint64
+	lastRuleSetSync   int64
+	ruleSetRetry      ruleSetRetry
+	customSetSync     map[string]int64
 }
 
 func NewSession(remote Remote) *Session {
@@ -70,12 +74,17 @@ func (s *Session) Services() (*Core, *Nodes, *Settings) { return &Core{s}, &Node
 func (s *Session) state(ctx context.Context) ipc.State {
 	state, err := s.remote.Status(ctx)
 	if err != nil {
-		state = ipc.State{Status: "error", Error: "内核连接已断开，请重新启动"}
+		message, ok := ipc.UserErrorMessage(err)
+		if !ok {
+			message = "内核连接已断开，请重新启动"
+		}
+		state = ipc.State{Status: "error", Error: message}
 	}
 	state.Mode = s.config.Mode
+	state.StartupDigest, state.LogLevel = "", "" // Internal reconciliation fields.
 	state.Version = release.Version
 	if state.CoreVersion == "" {
-		state.CoreVersion = "1.14.7"
+		state.CoreVersion = release.CoreVersion()
 	}
 	return state
 }

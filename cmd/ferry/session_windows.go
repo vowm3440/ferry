@@ -12,21 +12,21 @@ import (
 	"ferry/internal/instance"
 	"ferry/internal/store"
 	"ferry/internal/sysproxy"
+	"ferry/internal/userpaths"
 
 	"golang.org/x/sys/windows"
 )
 
-func loadSession(remote app.Remote, handoff bool) (*app.Session, error) {
-	directory := os.Getenv("FERRY_CONFIG_DIR")
-	if directory == "" {
-		local := os.Getenv("LOCALAPPDATA")
-		if local == "" {
-			return nil, errors.New("无法确定用户配置目录")
+func loadSession(remote app.Remote, handoff bool, configuredDir ...string) (*app.Session, error) {
+	directory := ""
+	if len(configuredDir) > 0 {
+		directory = configuredDir[0]
+	} else {
+		var err error
+		directory, err = resolveConfigDirectory()
+		if err != nil {
+			return nil, err
 		}
-		directory = filepath.Join(local, "Ferry")
-	}
-	if !filepath.IsAbs(directory) {
-		return nil, errors.New("配置目录须为绝对路径")
 	}
 	proxy := sysproxy.NewWindows(store.New(filepath.Join(directory, "proxy-restore.dat")))
 	var session *app.Session
@@ -52,6 +52,22 @@ func loadSession(remote app.Remote, handoff bool) (*app.Session, error) {
 		session.SetDeepLinkRegistrar(app.NewWindowsDeepLinkRegistrar(exe))
 	}
 	return session, nil
+}
+
+func resolveConfigDirectory() (string, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", errors.New("无法确定应用安装位置")
+	}
+	knownFolder, _ := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
+	cacheDir, _ := os.UserCacheDir()
+	homeDir, _ := os.UserHomeDir()
+	local := userpaths.SelectLocalAppData(os.Getenv("LOCALAPPDATA"), knownFolder, cacheDir, homeDir)
+	directory, err := userpaths.ResolveConfigDir(os.Getenv("FERRY_CONFIG_DIR"), executable, local, "")
+	if err != nil {
+		return "", errors.New("无法确定用户配置目录")
+	}
+	return directory, nil
 }
 
 func startupError(err error) {

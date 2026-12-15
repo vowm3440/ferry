@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"time"
 
 	"ferry/internal/ipc"
@@ -14,6 +15,10 @@ import (
 // Called with session.mu held. A failed live refresh restarts the previous
 // configuration; the persisted file changes only after the new core started.
 func (s *Session) reconfigure(ctx context.Context, next savedSession) error {
+	return s.applyConfig(ctx, next, false)
+}
+
+func (s *Session) applyConfig(ctx context.Context, next savedSession, reloadRuleSets bool) error {
 	if ctx.Err() != nil {
 		return errors.New("配置更改已取消")
 	}
@@ -43,10 +48,41 @@ func (s *Session) reconfigure(ctx context.Context, next savedSession) error {
 	if len(next.Config.Nodes) == 0 {
 		return s.stopForEmptyConfig(ctx, next, previous)
 	}
+	candidate := startupConfig(next.Config)
+	if !reloadRuleSets && sameRuntimeConfig(state, previous.config, candidate, netmon.HasGlobalIPv6) {
+		return s.commitLiveSelections(ctx, next, previous.selected)
+	}
+	return s.replaceRunning(ctx, next, candidate, previous)
+}
+
+func sameRuntimeConfig(state ipc.State, previous, candidate spec.RunSpec, hasIPv6 func() bool) bool {
+	if previous.Mode != candidate.Mode || previous.Log.Level != candidate.Log.Level ||
+		previous.Inbound.MixedPort != candidate.Inbound.MixedPort || previous.Inbound.Tun.Enabled != candidate.Inbound.Tun.Enabled {
+		return false
+	}
+	digest := state.StartupDigest
+	if digest == "" { // Older cores only report the live fields checked above.
+		if previous.XrayBridge != candidate.XrayBridge || previous.OMHYBridge != candidate.OMHYBridge {
+			return false
+		}
+		if sameRunSpecJSON(previous, candidate) {
+			return true
+		}
+		digest = previous.StartupDigest()
+	} else {
+		candidate = candidate.WithTunDNS(hasIPv6)
+	}
+	return digest != "" && digest == candidate.StartupDigest()
+}
+
+func (s *Session) replaceRunning(ctx context.Context, next savedSession, candidate spec.RunSpec, previous liveConfiguration) error {
+	if err := ensureTunService(s.serviceCtrl, candidate.Inbound.Tun.Enabled); err != nil {
+		return err
+	}
 	if err := s.remote.Stop(ctx); err != nil {
 		return err
 	}
-	if err := s.startConfig(ctx, next.Config); err != nil {
+	if err := sendStartupConfig(ctx, candidate, s.remote.Start); err != nil {
 		return s.rollbackRunning(previous, err)
 	}
 	if err := s.restoreSelections(ctx, next.Config, next.Selected); err != nil {
@@ -62,10 +98,13 @@ func (s *Session) reconfigure(ctx context.Context, next savedSession) error {
 }
 
 func (s *Session) startConfig(ctx context.Context, config spec.RunSpec) error {
-	return s.startConfigWith(ctx, config, s.remote.Start)
+	if err := ensureTunService(s.serviceCtrl, config.Inbound.Tun.Enabled); err != nil {
+		return err
+	}
+	return sendStartupConfig(ctx, startupConfig(config), s.remote.Start)
 }
 
-func (s *Session) startConfigWith(ctx context.Context, config spec.RunSpec, start func(context.Context, json.RawMessage) error) error {
+func startupConfig(config spec.RunSpec) spec.RunSpec {
 	if config.DNS.AutoDHCPDNS && len(config.DNS.DHCPIntranet) == 0 {
 		if items, err := netmon.DiscoverDHCPIntranet(); err == nil && len(items) > 0 {
 			rules := make([]spec.DHCPIntranetRule, 0, len(items))
@@ -79,6 +118,10 @@ func (s *Session) startConfigWith(ctx context.Context, config spec.RunSpec, star
 			config.DNS.DHCPIntranet = rules
 		}
 	}
+	return config
+}
+
+func sendStartupConfig(ctx context.Context, config spec.RunSpec, start func(context.Context, json.RawMessage) error) error {
 	data, err := json.Marshal(config)
 	if err != nil {
 		return errors.New("无法生成内核配置")
@@ -98,6 +141,9 @@ func (s *Session) runningConfig(ctx context.Context, state ipc.State) (liveConfi
 	if state.Mode != "" {
 		old.config.Mode = state.Mode
 	}
+	if state.LogLevel != "" {
+		old.config.Log.Level = state.LogLevel
+	}
 	if state.TunEnabled != nil {
 		old.config.Inbound.Tun.Enabled = *state.TunEnabled
 	}
@@ -114,7 +160,7 @@ func (s *Session) runningConfig(ctx context.Context, state ipc.State) (liveConfi
 				return liveConfiguration{}, errors.New("无法确认重建前的节点选择")
 			}
 		}
-		old.selected = actual
+		old.selected = maps.Clone(actual)
 	}
 	return old, nil
 }
@@ -139,7 +185,7 @@ func (s *Session) startPrevious(ctx context.Context, old liveConfiguration) erro
 	}); ok {
 		start = func(ctx context.Context, raw json.RawMessage) error { return r.StartInMode(ctx, raw, old.service) }
 	}
-	if err := s.startConfigWith(ctx, old.config, start); err != nil {
+	if err := sendStartupConfig(ctx, startupConfig(old.config), start); err != nil {
 		return errors.New("原配置已保留，但内核恢复失败，请重新启动内核")
 	}
 	return s.restoreSelections(ctx, old.config, old.selected)
@@ -147,6 +193,45 @@ func (s *Session) startPrevious(ctx context.Context, old liveConfiguration) erro
 
 func (s *Session) rollbackRunning(old liveConfiguration, cause error) error {
 	return errors.Join(cause, s.restartPrevious(old))
+}
+
+// A lost reply may follow a successful selection. Compensate every attempted
+// write, including the last one, if verification or persistence fails.
+func (s *Session) commitLiveSelections(ctx context.Context, next savedSession, previous map[string]string) (err error) {
+	desired := desiredSelections(next.Config, next.Selected)
+	var attempted []string
+	defer func() {
+		if err == nil || len(attempted) == 0 {
+			return
+		}
+		undo, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, group := range attempted {
+			err = errors.Join(err, s.remote.SelectNode(undo, group, previous[group]))
+		}
+	}()
+	for group, node := range desired {
+		if node == previous[group] {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		attempted = append(attempted, group)
+		if err := s.remote.SelectNode(ctx, group, node); err != nil {
+			return err
+		}
+	}
+	if reader, ok := s.remote.(ipc.SelectionInspector); ok && len(attempted) > 0 {
+		actual, err := reader.CurrentSelections(ctx)
+		if err != nil || !maps.Equal(actual, desired) {
+			return errors.New("无法确认运行中的节点选择")
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.commit(next)
 }
 
 func (s *Session) stopForEmptyConfig(ctx context.Context, next savedSession, old liveConfiguration) error {

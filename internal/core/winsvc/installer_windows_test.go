@@ -55,3 +55,20 @@ func TestInstallerLeavesServiceAndCredentialsToCheckedHelper(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallerIncludesAndRemovesBundledRuleSets(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "build", "installer.nsi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.ToLower(string(data))
+	for _, fragment := range []string{
+		`setoutpath "$instdir\rulesets"`, `file "${bindir}\rulesets\*.srs"`,
+		`delete "$instdir\rulesets\*.srs"`, `rmdir "$instdir\rulesets"`,
+		`file /nonfatal "${bindir}\oh-my-hysteria.exe"`, `delete "$instdir\oh-my-hysteria.exe"`,
+	} {
+		if !strings.Contains(script, fragment) {
+			t.Errorf("installer misses bundled asset operation %q", fragment)
+		}
+	}
+}

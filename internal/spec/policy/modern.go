@@ -25,16 +25,37 @@ func validModernProtocol(kind string, o map[string]any) bool {
 	if !requiredString(o, "password") || tls["enabled"] != true {
 		return false
 	}
-	if kind == "tuic" {
+	switch kind {
+	case "tuic":
 		return validTUIC(o, uuid)
-	}
-	if kind == "hysteria2" {
+	case "hysteria2":
 		return validHysteria2(o)
-	}
-	if kind == "anytls" {
+	case "anytls":
 		return validAnyTLS(o)
 	}
-	return true
+	return false
+}
+
+// sing-quic rejects max-only hop intervals at dial time and applies 512/1200
+// to omitted Gecko bounds before comparing them. Supply only missing values
+// that would otherwise break a valid one-sided configuration.
+func normalizeHysteriaBounds(o map[string]any) {
+	if maxInterval, ok := o["hop_interval_max"].(string); ok && o["hop_interval"] == nil && o["server_ports"] != nil {
+		limit, _ := time.ParseDuration(maxInterval) // checked by validHopIntervals
+		o["hop_interval"] = min(30*time.Second, limit).String()
+	}
+	obfs, _ := o["obfs"].(map[string]any)
+	if obfs["type"] != "gecko" {
+		return
+	}
+	lo, hasMin := obfs["min_packet_size"].(float64)
+	hi, hasMax := obfs["max_packet_size"].(float64)
+	if hasMin && !hasMax && lo > 1200 {
+		obfs["max_packet_size"] = lo
+	}
+	if hasMax && !hasMin && hi < 512 {
+		obfs["min_packet_size"] = hi
+	}
 }
 
 func validShadowTLS(o, tls map[string]any) bool {
@@ -97,28 +118,55 @@ func validHysteria2(o map[string]any) bool {
 	if value, exists := o["server_ports"]; exists && !validServerPorts(value) {
 		return false
 	}
-	if value, exists := o["hop_interval"]; exists && !validDuration(value, 5*time.Second, 24*time.Hour) {
+	if !validHopIntervals(o) || !optionalBools(o, "disable_chrome_parrot disable_path_mtu_discovery") ||
+		!optionalChoice(o, "bbr_profile", "", "standard", "conservative", "aggressive") {
 		return false
-	}
-	if value, exists := o["hop_interval_max"]; exists && !validDuration(value, 5*time.Second, 24*time.Hour) {
-		return false
-	}
-	if !optionalChoice(o, "bbr_profile", "", "standard", "conservative", "aggressive") {
-		return false
-	}
-	if value, exists := o["disable_chrome_parrot"]; exists {
-		if _, ok := value.(bool); !ok {
-			return false
-		}
 	}
 	if value, exists := o["obfs"]; exists {
-		obfs, ok := value.(map[string]any)
-		if !ok || !allowed(obfs, "type password") || obfs["type"] != "salamander" || !requiredString(obfs, "password") || !optionalStrings(obfs, "password", 8192) {
-			return false
-		}
+		return validHysteriaObfs(value)
 	}
 	return true
 }
+
+func validHopIntervals(o map[string]any) bool {
+	var previous time.Duration
+	for _, key := range []string{"hop_interval", "hop_interval_max"} {
+		value, exists := o[key]
+		if !exists {
+			continue
+		}
+		raw, ok := value.(string)
+		if !ok || len(raw) > 32 {
+			return false
+		}
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < 5*time.Second || d > 24*time.Hour || d < previous {
+			return false
+		}
+		previous = d
+	}
+	return true
+}
+
+func validHysteriaObfs(value any) bool {
+	obfs, ok := value.(map[string]any)
+	if !ok || !requiredString(obfs, "password") || !optionalStrings(obfs, "password", 8192) {
+		return false
+	}
+	switch obfs["type"] {
+	case "salamander":
+		return allowed(obfs, "type password")
+	case "gecko":
+		if !allowed(obfs, "type password min_packet_size max_packet_size") || !optionalInteger(obfs, "min_packet_size", 64, 2048) || !optionalInteger(obfs, "max_packet_size", 64, 2048) {
+			return false
+		}
+		lo, hasMin := obfs["min_packet_size"].(float64)
+		hi, hasMax := obfs["max_packet_size"].(float64)
+		return !hasMin || !hasMax || lo <= hi
+	}
+	return false
+}
+
 func optionalInteger(o map[string]any, key string, min, max float64) bool {
 	value, exists := o[key]
 	return !exists || integer(value, min, max)

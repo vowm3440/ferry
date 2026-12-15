@@ -63,14 +63,23 @@ func main() {
 			slog.Error(err.Error())
 		}
 	}()
+	launchWithLease(opts, lock)
+}
+
+func launchWithLease(opts launchOptions, lock *instance.Lock) {
 	executable, err := os.Executable()
 	if err != nil {
 		slog.Error("无法确定应用安装位置")
 		return
 	}
 	coreExe := filepath.Join(filepath.Dir(executable), "ferry-core.exe")
-	router := ipc.NewRouter(coreExe)
-	session, err := loadSession(router, opts.serviceHandoff)
+	configDir, err := resolveConfigDirectory()
+	if err != nil {
+		startupError(err)
+		return
+	}
+	router := ipc.NewRouter(coreExe, configDir)
+	session, err := loadSession(router, opts.serviceHandoff, configDir)
 	if err != nil {
 		if !opts.serviceHandoff {
 			startupError(err)

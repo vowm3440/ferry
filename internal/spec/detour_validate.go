@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-
-	"ferry/internal/spec/policy"
 )
 
 // EffectiveDetour returns the node's detour target ID from either Node.Detour
@@ -17,13 +15,17 @@ func (n Node) EffectiveDetour() (string, error) {
 	if len(n.Outbound) > 0 && json.Unmarshal(n.Outbound, &meta) != nil {
 		return "", errors.New("节点出站配置无效")
 	}
-	if n.Detour != "" && meta.Detour != "" && n.Detour != meta.Detour {
+	return n.ResolveDetour(meta.Detour)
+}
+
+func (n Node) ResolveDetour(embedded string) (string, error) {
+	if n.Detour != "" && embedded != "" && n.Detour != embedded {
 		return "", errors.New("节点前置代理配置冲突")
 	}
 	if n.Detour != "" {
 		return n.Detour, nil
 	}
-	return meta.Detour, nil
+	return embedded, nil
 }
 
 // OutboundType returns the sing-box outbound type string for the node.
@@ -35,57 +37,23 @@ func (n Node) OutboundType() string {
 	return meta.Type
 }
 
-func (s RunSpec) validateDetours() error { return s.validateDetoursWith(nil) }
-
-func (s RunSpec) validateDetoursWith(external map[string]bool) error {
-	nodes := make(map[string]Node, len(s.Nodes)+len(external))
-	for id := range external {
-		nodes[id] = Node{ID: id}
-	}
-	groups := make(map[string]Group, len(s.Groups))
-	detours := make(map[string]string)
-	for _, g := range s.Groups {
-		groups[g.ID] = g
-	}
-	for _, n := range s.Nodes {
-		nodes[n.ID] = n
-	}
-	for _, n := range s.Nodes {
-		target, err := n.EffectiveDetour()
-		if err != nil {
-			return err
+func validateDetours(detours map[string]string, ids map[string]bool, groups map[string]Group) error {
+	for id, target := range detours {
+		if !validID(target) {
+			return errors.New("前置代理标识无效")
 		}
-		if target == "" {
-			continue
+		switch strings.ToLower(target) {
+		case "direct", "__direct", "block", "__block", "reject":
+			return errors.New("前置代理不能指向直连或拦截")
 		}
-		if err := validateDetourTarget(n, target, nodes, groups); err != nil {
-			return err
+		if target == id {
+			return errors.New("前置代理不能指向节点自身")
 		}
-		detours[n.ID] = target
-	}
-	return checkDetourGraph(detours, groups)
-}
-
-func validateDetourTarget(n Node, target string, nodes map[string]Node, groups map[string]Group) error {
-	if !policy.DetourSupported(n.OutboundType()) {
-		return errors.New("当前节点协议不支持链式前置代理")
-	}
-	if !validID(target) {
-		return errors.New("前置代理标识无效")
-	}
-	switch strings.ToLower(target) {
-	case "direct", "__direct", "block", "__block", "reject":
-		return errors.New("前置代理不能指向直连或拦截")
-	}
-	if target == n.ID {
-		return errors.New("前置代理不能指向节点自身")
-	}
-	if _, ok := nodes[target]; !ok {
-		if _, ok := groups[target]; !ok {
+		if !ids[target] {
 			return errors.New("前置代理指向的节点或分组不存在")
 		}
 	}
-	return nil
+	return checkDetourGraph(detours, groups)
 }
 
 func checkDetourGraph(detours map[string]string, groups map[string]Group) error {

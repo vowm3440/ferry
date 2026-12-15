@@ -1,0 +1,118 @@
+{
+    "schemaVersion":  1,
+    "licenseNotice":  "Rule data is redistributed under the source project license listed per entry. Preserve the corresponding upstream terms and this notice.",
+    "ruleSets":  [
+                     {
+                         "id":  "ads",
+                         "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ads-all.srs",
+                         "sourceProject":  "MetaCubeX/meta-rules-dat",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "5de35fe3eec8d722836c85b4d0b80e712a21394b62cbdd366e166e64106c92f1",
+                         "sizeBytes":  7482
+                     },
+                     {
+                         "id":  "anthropic",
+                         "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/anthropic.srs",
+                         "sourceProject":  "MetaCubeX/meta-rules-dat",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "75692a78a8ce5a1b0c0058b70e7c115b2a8539a4b145a964db692f2197c86881",
+                         "sizeBytes":  324
+                     },
+                     {
+                         "id":  "apple-cn",
+                         "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/apple-cn.srs",
+                         "sourceProject":  "MetaCubeX/meta-rules-dat",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "7bcb786a9bd4b84f554d377b5bc768360ae2a069451daa944e25501fe21499c0",
+                         "sizeBytes":  1306
+                     },
+                     {
+                         "id":  "gemini",
+                         "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google-gemini.srs",
+                         "sourceProject":  "MetaCubeX/meta-rules-dat",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "805a63d2d5696bce40f636acc57cb1798ee43b573ef9f858deaeb8aad74b2885",
+                         "sizeBytes":  630
+                     },
+                     {
+                         "id":  "geoip-cn",
+                         "url":  "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+                         "sourceProject":  "SagerNet/sing-geoip",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "d6e50145ad38551756968453daa4477a4b8446870db93d4720fe1a2e5a390592",
+                         "sizeBytes":  36036
+                     },
+                     {
+                         "id":  "geoip-private",
+                         "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/private.srs",
+                         "sourceProject":  "MetaCubeX/meta-rules-dat",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "1d58c04f581fcdd678549e6ed1ae21519637cc31818d11a0de1eb7a4eaf0444e",
+                         "sizeBytes":  225
+                     },
+                     {
+                         "id":  "geosite-cn",
+                         "url":  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+                         "sourceProject":  "SagerNet/sing-geosite",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "6ae982e6ba194cd03d0b8056fceb1751e2724f95114050c83e0054767bbe54c8",
+                         "sizeBytes":  60973
+                     },
+                     {
+                         "id":  "geosite-non-cn",
+                         "url":  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-geolocation-!cn.srs",
+                         "sourceProject":  "SagerNet/sing-geosite",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "85b9ea5e4f382d5d702c6f01bbef99533a1ad06410e13a4430995c0dd038aa36",
+                         "sizeBytes":  168201
+                     },
+                     {
+                         "id":  "github",
+                         "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/github.srs",
+                         "sourceProject":  "MetaCubeX/meta-rules-dat",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "d63d6c10f29bc6f5003079397d334a11ee5913c58180c461faa243021a741e6b",
+                         "sizeBytes":  812
+                     },
+                     {
+                         "id":  "google",
+                         "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google.srs",
+                         "sourceProject":  "MetaCubeX/meta-rules-dat",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "9ebc38ea06d7ec22b83ce3f84e0c270cfbafd83803e8d01a819a43bcde4642ed",
+                         "sizeBytes":  8105
+                     },
+                     {
+                         "id":  "openai",
+                         "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/openai.srs",
+                         "sourceProject":  "MetaCubeX/meta-rules-dat",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "e8dd5d7123dfd39b9b54d35f2ed52d6a03538bbb0db89d6e9bfec1e2df66a36c",
+                         "sizeBytes":  505
+                     },
+                     {
+                         "id":  "perplexity",
+                         "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/perplexity.srs",
+                         "sourceProject":  "MetaCubeX/meta-rules-dat",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "b39dc6166314f3789723c8c6cb234f2939c6e82fb3328af41fc9b2aa42eb09cb",
+                         "sizeBytes":  136
+                     },
+                     {
+                         "id":  "steam-cn",
+                         "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/steam@cn.srs",
+                         "sourceProject":  "MetaCubeX/meta-rules-dat",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "270fca510678e1655157c06e5f3152c01846bb1130d0013848501819f34e552a",
+                         "sizeBytes":  318
+                     },
+                     {
+                         "id":  "xai",
+                         "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/xai.srs",
+                         "sourceProject":  "MetaCubeX/meta-rules-dat",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "f1a4382667633961f6888235991b425c3e6b0f1775cf891f7c8113c6c6e22623",
+                         "sizeBytes":  87
+                     }
+                 ]
+}

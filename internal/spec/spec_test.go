@@ -36,6 +36,19 @@ func TestDecodeDefaultsAndStrictBoundary(t *testing.T) {
 	}
 }
 
+func TestDecodeRejectsCaseAliasesAndUnknownNestedFields(t *testing.T) {
+	for _, body := range []string{
+		`{"Mode":"direct"}`, `{"inbound":{"mixedPort":7890,"MixedPort":9999}}`,
+		`{"omhyBridge":{"SHA256":""}}`, `{"xrayBridge":{"unexpected":false}}`,
+		`{"nodes":[{"id":"n","tag":"node","Alias":"test","outbound":{"type":"socks","server":"edge.example","server_port":1080}}]}`,
+		`{"inbound":{"tun":{"mtu":"1500"}}}`,
+	} {
+		if _, err := Decode([]byte(body)); err == nil {
+			t.Errorf("accepted invalid config %s", body)
+		}
+	}
+}
+
 func TestValidateRejectsInvalidSpec(t *testing.T) {
 	tests := map[string]func(*RunSpec){
 		"mode":         func(s *RunSpec) { s.Mode = "other" },
@@ -104,4 +117,27 @@ func FuzzDecode(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestValidatedNodesKeepCanonicalInputsSeparate(t *testing.T) {
+	config := sample()
+	config.Nodes = append(config.Nodes,
+		Node{ID: "hop", Tag: "Hop", Outbound: []byte(`{"type":"socks","server":"edge.example","server_port":1080,"detour":"n1"}`)},
+		Node{ID: "bridge", Tag: "Bridge", Outbound: []byte(`{"type":"oh-my-hysteria","server":"edge.example","server_port":443,"password":"test","tls":{"enabled":true},"obfs":{"type":"gecko","password":"test","min_packet_size":1300}}`)},
+	)
+	original := string(config.Nodes[2].Outbound)
+	validated, err := config.ValidateAndParse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if validated.Nodes[1].Detour != "n1" || validated.Nodes[2].Bridge != "omhy" || validated.Nodes[2].Fields["obfs"].(map[string]any)["max_packet_size"] != float64(1300) {
+		t.Fatal("lost embedded detour, bridge selection or hopping defaults")
+	}
+	if digest := validated.StartupDigest(); digest == "" || digest != config.StartupDigest() || string(config.Nodes[2].Outbound) != original {
+		t.Fatal("validation changed the startup identity or the caller's outbound")
+	}
+	config.Nodes[1].Detour = "bridge"
+	if result, err := config.ValidateAndParse(); err == nil || result != nil {
+		t.Fatal("conflicting detour published a partial result")
+	}
 }

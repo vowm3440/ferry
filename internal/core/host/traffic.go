@@ -16,6 +16,15 @@ type rawConnectionsPayload struct {
 	DownloadTotal int64           `json:"downloadTotal"`
 	Memory        int64           `json:"memory"`
 	Connections   []rawConnection `json:"connections"`
+	topApps       []AppUsage
+	generation    uint64
+}
+
+type connectionFlight struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	payload rawConnectionsPayload
+	err     error
 }
 
 type connectionSnapshot struct {
@@ -29,24 +38,68 @@ type connectionSnapshot struct {
 }
 
 func (h *Host) fetchRawConnections(ctx context.Context, running *instance) (*rawConnectionsPayload, error) {
-	h.mu.RLock()
-	if h.current == running && h.connCache != nil && time.Since(h.connCacheAt) < connectionsCacheTTL {
-		cached := h.connCache
-		h.mu.RUnlock()
-		return cached, nil
-	}
-	h.mu.RUnlock()
-	var payload rawConnectionsPayload
-	if err := running.request(ctx, http.MethodGet, "/connections", nil, &payload); err != nil {
-		return nil, err
+	if ctx.Err() != nil {
+		return nil, errCanceled
 	}
 	h.mu.Lock()
-	if h.current == running {
-		h.connCache = &payload
-		h.connCacheAt = time.Now()
+	if h.current != running {
+		h.mu.Unlock()
+		return nil, errStopped
+	}
+	if h.connCache != nil && time.Since(h.connCacheAt) < connectionsCacheTTL {
+		cached := h.connCache
+		h.mu.Unlock()
+		return cached, nil
+	}
+	flight := h.connFlight
+	if flight == nil {
+		// Only the host can invalidate the shared request. Each caller may
+		// independently stop waiting without interrupting other callers.
+		upstream, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		flight = &connectionFlight{done: make(chan struct{}), cancel: cancel}
+		flight.payload.generation = h.connCacheGen
+		h.connFlight = flight
+		go h.loadConnections(upstream, running, flight)
 	}
 	h.mu.Unlock()
-	return &payload, nil
+	select {
+	case <-ctx.Done():
+		return nil, errCanceled
+	case <-flight.done:
+		if flight.err != nil {
+			return nil, flight.err
+		}
+		return &flight.payload, nil
+	}
+}
+
+func (h *Host) loadConnections(ctx context.Context, running *instance, flight *connectionFlight) {
+	flight.err = running.request(ctx, http.MethodGet, "/connections", nil, &flight.payload)
+	flight.cancel()
+	if flight.err == nil {
+		flight.payload.topApps = computeTopApps(flight.payload.Connections)
+	}
+	h.mu.Lock()
+	if h.current == running && h.connCacheGen == flight.payload.generation {
+		h.connFlight = nil
+		if flight.err == nil {
+			h.connCache = &flight.payload
+			h.connCacheAt = time.Now()
+		}
+	} else {
+		flight.err = errCanceled
+	}
+	h.mu.Unlock()
+	close(flight.done)
+}
+
+func (h *Host) invalidateConnectionsLocked() {
+	h.connCacheGen++
+	if h.connFlight != nil {
+		h.connFlight.cancel()
+	}
+	h.connFlight, h.connCache = nil, nil
+	h.connCacheAt = time.Time{}
 }
 
 func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
@@ -66,6 +119,9 @@ func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
 	if h.current != running {
 		return zeroTraffic(), nil
 	}
+	if payload.generation != h.connCacheGen {
+		return zeroTraffic(), errCanceled
+	}
 	snapshot := connectionSnapshot{
 		UploadTotal:   payload.UploadTotal,
 		DownloadTotal: payload.DownloadTotal,
@@ -81,7 +137,7 @@ func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
 	result := h.traffic
 	result.UpHistory = append([]int64{}, result.UpHistory...)
 	result.DownHistory = append([]int64{}, result.DownHistory...)
-	result.TopApps = computeTopApps(payload.Connections)
+	result.TopApps = slices.Clone(payload.topApps)
 	return result, nil
 }
 

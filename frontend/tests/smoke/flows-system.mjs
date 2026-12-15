@@ -3,6 +3,7 @@
 import { CLIPPED, NO_OVERFLOW, createChecks, launchBrowser, sleep, startServer } from './harness.mjs';
 import { createFakeBackend } from './fake-backend.mjs';
 import { fakeSystem } from './fake-system.mjs';
+import { fakeInspect } from './fake-inspect.mjs';
 import { consoleReport, createTicker, openBridgePage } from './bridge-kit.mjs';
 
 const { check, summary } = createChecks();
@@ -223,6 +224,91 @@ async function bareSection(browser) {
   }
 }
 
+async function tunRecoverySection(browser) {
+  console.log('\n== S7 服务状态未知、版本不匹配与 TUN 恢复 ==');
+  const repair = Promise.withResolvers();
+  const start = Promise.withResolvers();
+  let readable = false;
+  let enabled = true;
+  const fake = createFakeBackend({
+    capabilities: ['system.service', 'system.tun', 'connections'],
+    extra: [fakeInspect, ({ Rejected }) => ({
+      'Core.Start': async () => {
+        await start.promise;
+        throw new Rejected('当前 TUN 配置需要系统服务');
+      },
+      'System.ServiceStatus': () => {
+        if (!readable) throw new Rejected('无法确认服务状态');
+        return { installed: true, running: true, needsRepair: true, startType: 'auto', version: 'old' };
+      },
+      'System.TunStatus': () => ({ enabled, running: false, stack: 'mixed', strictRoute: true, excludes: [] }),
+      'System.RepairService': async () => {
+        await repair.promise;
+        throw new Rejected('已取消修复');
+      },
+      'System.SetTun': (on) => { enabled = on; },
+    })],
+  });
+  seed(fake);
+  const server = await startServer(fake.handle);
+  const writes = () => fake.s.log.filter(({ method }) => FORBIDDEN.includes(method) || method === 'Core.Start');
+  try {
+    const page = await openBridgePage(browser, server);
+    await page.waitFor(`document.body.innerText.includes('内核未启动')`);
+    await goPage(page, 7);
+    await page.waitFor(`document.querySelector('#set-tun .svc-actions') !== null`);
+    const row = await page.text('#set-tun .svc-actions');
+    check('S7 服务状态未知时不显示安装入口', row.includes('重新检测') && !row.includes('安装服务'), row);
+    readable = true;
+    await page.clickText('重新检测', '#set-tun button');
+    check('S7 重新检测后显示服务需更新', await page.waitFor(`document.querySelector('#set-tun .svc-actions')?.innerText.includes('需更新')`));
+    await goPage(page, 1);
+    const tile = '[data-tile="tun"]';
+    const banner = '.hero .tun-recovery';
+    await page.waitFor(`document.querySelector('[data-tile="tun"]')?.innerText.includes('服务需更新')`);
+    const labels = ['修复服务', '关闭 TUN'];
+    const hasActions = async (selector) => {
+      const buttons = await page.eval(`[...document.querySelectorAll('${selector} button')].map(el => el.innerText.trim())`);
+      return labels.every((item) => buttons.includes(item));
+    };
+    const detail = await page.text(tile);
+    check('S7 TUN 卡片显示需更新和两个恢复入口', detail.includes('服务需更新，TUN 未运行') && await hasActions(tile), detail);
+    check('S7 概览顶部给出原因和两个恢复入口', (await page.text(banner)).includes('系统服务与当前 Ferry 版本不匹配，TUN 暂时无法启动') && await hasActions(banner));
+    check('S7 检测与页面切换不触发服务或 TUN 写操作', writes().length === 0);
+    await layout(page, 's-tun-recovery', 'S7 概览服务恢复');
+    await page.click('button.power');
+    await page.eval(`document.querySelectorAll('.tun-recovery button').forEach(el => el.click())`);
+    start.resolve();
+    check('S7 启动失败时展示后端提示', await page.waitFor(`document.querySelector('.hero')?.innerText.includes('当前 TUN 配置需要系统服务')`));
+    check('S7 启动中禁止修复服务和关闭 TUN', q(writes().map(item => item.method)) === '["Core.Start"]', q(writes()));
+
+    await page.clickText('修复服务', banner + ' button');
+    await page.eval(`document.querySelectorAll('[data-tile="tun"] button, button.power').forEach(el => el.click())`);
+    for (const [index, title] of [[2, '节点'], [5, '连接']]) {
+      await goPage(page, index);
+      await page.waitFor(`document.querySelector('h1')?.innerText.trim() === ${q(title)} && document.querySelector('main')?.innerText.includes('启动内核')`);
+      await page.clickText('启动内核', 'main button');
+      check(`S7 修复期间${title}页不能重复启动内核`, writes().length === 2, q(writes()));
+    }
+    await goPage(page, 1);
+    await page.waitFor(`document.querySelector('.hero .tun-recovery') !== null`);
+    repair.resolve();
+    const cancelled = await toastHas(page, '已取消修复');
+    check('S7 修复中禁止重复修复、关闭 TUN 和启动内核', cancelled && q(writes().map(item => item.method)) === '["Core.Start","System.RepairService"]', q(writes()));
+    await page.clickText('关闭 TUN', tile + ' button');
+    const closed = await toastHas(page, 'TUN 模式已关闭');
+    check('S7 关闭 TUN 只提交 false 并撤下恢复提示', closed && writes().length === 3 && q(writes().at(-1)) === q({ method: 'System.SetTun', args: [false] }) && !(await page.text(banner)));
+    check('S7 关闭 TUN 成功后不再显示旧配置的启动失败提示', !(await page.text('.hero')).includes('当前 TUN 配置需要系统服务'));
+    const report = consoleReport(page, fake);
+    check('S7 没有意外的控制台错误或警告', report.others.length === 0 && report.rejected === report.expected, report.others.join('\n      '));
+    page.close();
+  } finally {
+    start.resolve();
+    repair.resolve();
+    await server.close();
+  }
+}
+
 const fake = createFakeBackend({ capabilities: ['subs.text', 'system.proxy', 'backup', 'diagnostics', 'settings.persist'], extra: [fakeSystem] });
 seed(fake);
 const server = await startServer(fake.handle);
@@ -247,6 +333,7 @@ try {
   page.close();
 
   await bareSection(browser);
+  await tunRecoverySection(browser);
   passed = summary();
 } catch (error) {
   console.error('冒烟脚本自身出错：', error);

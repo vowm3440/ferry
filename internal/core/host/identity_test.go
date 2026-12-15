@@ -11,7 +11,10 @@ import (
 func TestCoreInstanceIdentityChangesOnSuccessfulReplacement(t *testing.T) {
 	h := New()
 	run := &instance{started: time.Now()}
-	h.attachRunning(run, spec.Default())
+	h.attachRunning(run, spec.Default(), spec.Default().StartupDigest())
+	if got := h.Status().StartupDigest; got == "" || got != spec.Default().StartupDigest() {
+		t.Fatalf("missing startup digest: %q", got)
+	}
 	read := func(count int) string {
 		t.Helper()
 		raw, err := json.Marshal(h.Status())
@@ -35,7 +38,10 @@ func TestCoreInstanceIdentityChangesOnSuccessfulReplacement(t *testing.T) {
 		t.Fatal("status polling changed instance identity")
 	}
 	h.detach()
-	h.attachRunning(&instance{started: time.Now()}, spec.Default())
+	if h.Status().StartupDigest != "" {
+		t.Fatal("stale startup digest")
+	}
+	h.attachRunning(&instance{started: time.Now()}, spec.Default(), spec.Default().StartupDigest())
 	if read(1) == first {
 		t.Fatal("replacement reused the previous instance identity")
 	}

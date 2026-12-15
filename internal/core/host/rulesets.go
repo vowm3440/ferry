@@ -3,7 +3,9 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 
 	"ferry/internal/core/rulesets"
@@ -12,6 +14,7 @@ import (
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
+	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json/badoption"
 	M "github.com/sagernet/sing/common/metadata"
@@ -21,7 +24,7 @@ import (
 // received through the GUI protocol. New() remains usable without a catalogue.
 func NewWithRuleSets(root string) *Host {
 	h := New()
-	h.ruleSets = rulesets.New(root)
+	h.ruleSets = rulesets.NewWithBundled(root)
 	if filepath.IsAbs(root) {
 		h.cachePath = filepath.Join(filepath.Dir(filepath.Clean(root)), "cache.db")
 	}
@@ -82,18 +85,19 @@ func (h *Host) RuleSetSetMirror(_ context.Context, prefix string) error {
 	return nil
 }
 
-func (h *Host) loadRuleSets(s spec.RunSpec, options *option.Options) error {
-	if h.ruleSets != nil && len(s.RuleSets) > 0 {
-		if err := h.ruleSets.SyncCustom(s.RuleSets); err != nil {
-			return userError(err.Error())
-		}
-	}
+func (h *Host) loadRuleSets(s spec.RunSpec, options *option.Options, needsBridge bool) error {
 	dnsSets := dnsReferencedRuleSets(s)
 	for _, id := range s.ReferencedRuleSets() {
 		if h.ruleSets == nil {
 			return userError("规则引用的离线资源未安装，请先下载规则集")
 		}
-		plain, err := h.ruleSets.Load(id)
+		plain, err := h.ruleSets.LoadForSpec(id, s.RuleSets)
+		// Preserve offline bootstrap for a standalone core. A child process
+		// requires every referenced set to be available before it starts.
+		if !needsBridge && errors.Is(err, os.ErrNotExist) && !spec.ValidRuleSetID(id) {
+			h.logs.WriteMessage(log.LevelWarn, fmt.Sprintf("Rule set %s is not downloaded. An empty set is used for this run. Update it from the Rule Sets page after the core starts.", id))
+			plain, err = placeholderRuleSet(), nil
+		}
 		if err != nil {
 			return userError("离线规则集缺失或无效，请在规则集页面下载后重试")
 		}
@@ -103,6 +107,12 @@ func (h *Host) loadRuleSets(s spec.RunSpec, options *option.Options) error {
 		options.Route.RuleSet = append(options.Route.RuleSet, option.RuleSet{Type: "inline", Tag: badoption.Listable[string]{id}, InlineOptions: plain})
 	}
 	return nil
+}
+
+func placeholderRuleSet() option.PlainRuleSet {
+	return option.PlainRuleSet{Rules: []option.HeadlessRule{{
+		Type: C.RuleTypeDefault, DefaultOptions: option.DefaultHeadlessRule{Domain: []string{"unfetched-ruleset.invalid"}},
+	}}}
 }
 
 func dnsReferencedRuleSets(s spec.RunSpec) map[string]bool {

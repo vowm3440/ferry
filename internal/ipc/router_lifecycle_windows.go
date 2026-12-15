@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"ferry/internal/spec"
 	"ferry/internal/telemetry"
 	"net/url"
 	"time"
@@ -69,14 +70,27 @@ func (r *Router) start(ctx context.Context, config json.RawMessage, service *boo
 	if service != nil {
 		r.startedID, r.startClaim, r.claimPID = "", "", 0
 	}
-	var svc *Client
-	if service == nil || *service {
-		svc = r.serviceClient(service == nil)
+	// Explicit user-mode rollback must also refresh the candidate's last
+	// probe. Only a normal Start may wake a stopped service.
+	svc, err := r.serviceRoute(service == nil)
+	if err != nil {
+		return err
 	}
-	if svc != nil {
+	if svc != nil && (service == nil || *service) {
 		return r.startService(ctx, svc, config, service != nil)
 	}
 	if r.hasServiceOwner() || service != nil && *service {
+		return errUnconfirmedService
+	}
+	if svc != nil {
+		st, err := svc.Status(ctx)
+		if err != nil || st.Status != "stopped" || !st.ServiceMode {
+			return errUnconfirmedService
+		}
+	}
+	// A service may disappear after the application's TUN preflight.
+	var request struct{ Inbound spec.Inbound }
+	if json.Unmarshal(config, &request) != nil || request.Inbound.Tun.Enabled {
 		return errUnconfirmedService
 	}
 	if err := r.process.Start(ctx, config); err != nil {
@@ -84,6 +98,7 @@ func (r *Router) start(ctx context.Context, config json.RawMessage, service *boo
 	}
 	r.mu.Lock()
 	r.userActive = true
+	r.probeUncertain = false
 	r.svcReplaced = false
 	r.mu.Unlock()
 	return nil
@@ -104,7 +119,9 @@ func (r *Router) startService(ctx context.Context, svc *Client, config json.RawM
 	}
 	var reply instanceIdentity
 	if err := svc.call(ctx, "POST", path, config, &reply); err != nil {
+		r.mu.Lock()
 		r.startUnsettled = exclusive
+		r.mu.Unlock()
 		r.invalidateServiceCheck()
 		return err
 	}
@@ -244,7 +261,23 @@ func (r *Router) stopUser(ctx context.Context) error {
 	return nil
 }
 
-var errUnconfirmedService = errors.New("无法确认原服务内核实例，请重试或重新连接")
+// StopLocalError cannot adopt a service that appeared since the status read.
+func (r *Router) StopLocalError(ctx context.Context) error {
+	r.lifecycle.Lock()
+	defer r.lifecycle.Unlock()
+	if r.maintaining.Load() || r.startUnsettled || r.hasServiceOwner() || r.isProbeUncertain() {
+		return errUnconfirmedService
+	}
+	return r.stopUser(ctx)
+}
+
+func (r *Router) isProbeUncertain() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.probeUncertain
+}
+
+var errUnconfirmedService = NewUserError("无法确认原服务内核实例，请重试或重新连接")
 
 func (r *Router) hasServiceOwner() bool {
 	r.mu.Lock()
@@ -252,33 +285,37 @@ func (r *Router) hasServiceOwner() bool {
 	return r.svcActive || r.svcOwned
 }
 
-// Called after the elevated transaction confirmed rollback. A timed-out GUI
-// may still remember the retired candidate. Require an absent/stopped SCM
-// registration, or a verified idle host, before relinquishing its ownership.
+// Called only after a confirmed rollback. A restored foreign GUI binding is
+// conclusive only when SCM also proves that the candidate PID has retired.
 func (r *Router) ConfirmServiceRetired(ctx context.Context) error {
 	r.lifecycle.Lock()
 	defer r.lifecycle.Unlock()
 	if !r.hasServiceOwner() && !r.startUnsettled {
 		return nil
 	}
-	find := r.findService
-	if find == nil {
-		find = r.loadMatchedService
-	}
-	info, _, _, matched := find()
-	if info.unconfirmed || (!info.Installed && !info.knownAbsent) || (info.Running && !matched) {
+	r.clearCachedService()
+	p := r.find()
+	info := p.info
+	if info.unconfirmed || !info.Installed && !info.knownAbsent || info.PID != 0 && (info.PID == r.ownerPID || info.PID == r.claimPID) {
 		return errUnconfirmedService
 	}
-	if info.Running {
-		r.clearCachedService()
+	switch p.kind {
+	case probeAbsent, probeStopped:
+	case probeForeignGUI:
+		if info.Running && info.PID == 0 {
+			return errUnconfirmedService
+		}
+	case probeMatched:
 		svc := r.serviceClient(false)
-		if svc == nil {
+		if svc == nil || svc.servicePID != info.PID {
 			return errUnconfirmedService
 		}
 		st, err := svc.Status(ctx)
 		if err != nil || st.Status != "stopped" || !st.ServiceMode {
 			return errUnconfirmedService
 		}
+	default:
+		return errUnconfirmedService
 	}
 	r.forgetServiceOwner()
 	return nil

@@ -285,7 +285,12 @@ func (r *windowsRegistration) remove() error {
 	return ipc.ErrServiceOutcomeUnknown
 }
 
-func stableStatus(s *mgr.Service) (svc.Status, error) {
+type serviceControl interface {
+	Query() (svc.Status, error)
+	Control(svc.Cmd) (svc.Status, error)
+}
+
+func stableStatus(s serviceControl) (svc.Status, error) {
 	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
 		st, err := s.Query()
@@ -300,15 +305,31 @@ func stableStatus(s *mgr.Service) (svc.Status, error) {
 	return svc.Status{}, errors.New("无法确认服务已完成状态切换")
 }
 
-func stopRegistration(s *mgr.Service) error {
+func stopRegistration(s serviceControl) error {
 	st, err := stableStatus(s)
 	if err != nil || st.State == svc.Stopped {
 		return err
 	}
+	// Only a running service has a reliable PID. Pin it before Stop because
+	// SCM can report Stopped before the process releases its image.
+	proc, openErr := windows.OpenProcess(windows.SYNCHRONIZE, false, st.ProcessId)
+	if openErr == nil {
+		defer windows.CloseHandle(proc)
+	}
 	if _, err := s.Control(svc.Stop); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
 		return err
 	}
-	return waitForState(s, svc.Stopped)
+	if err := waitForState(s, svc.Stopped); err != nil || openErr != nil {
+		return err
+	}
+	state, err := windows.WaitForSingleObject(proc, 5000)
+	if err != nil {
+		return err
+	}
+	if state != windows.WAIT_OBJECT_0 {
+		return errors.New("等待原系统服务进程退出超时")
+	}
+	return nil
 }
 
 func startRegistration(s *mgr.Service) error {
@@ -322,7 +343,7 @@ func startRegistration(s *mgr.Service) error {
 	return waitForState(s, svc.Running)
 }
 
-func waitForState(s *mgr.Service, want svc.State) error {
+func waitForState(s serviceControl, want svc.State) error {
 	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
 		st, err := s.Query()

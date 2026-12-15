@@ -3,7 +3,6 @@ package host
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"regexp"
 	"sort"
@@ -21,7 +20,8 @@ const minGlobalSecretLen = 4
 
 var (
 	logURL                 = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s]+`)
-	structuredSecretRegexp = regexp.MustCompile(`(?i)\b(password|uuid|private_key|pre_shared_key|preshared_key|auth_str|token)\b(\s*[:=]\s*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,;}\]]+))`)
+	logSHA256              = regexp.MustCompile(`(?i)[0-9a-f]{2}(?:[:-]?[0-9a-f]{2}){31}`)
+	structuredSecretRegexp = regexp.MustCompile(`(?i)\b(password|uuid|private_key|pre_shared_key|preshared_key|auth|auth_str|token)\b(["']?\s*[:=]\s*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,;}\]]+))`)
 )
 
 type logBuffer struct {
@@ -37,20 +37,20 @@ type logBuffer struct {
 
 func newLogBuffer() *logBuffer { return &logBuffer{level: log.LevelInfo, source: rand.Text()} }
 
-func (b *logBuffer) configure(s spec.RunSpec) {
+func (b *logBuffer) configure(levelName string, nodes []spec.ParsedNode, bridgeSecrets ...string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.secrets = nil
 	b.shortSecrets = nil
-	if level, err := log.ParseLevel(s.Log.Level); err == nil {
+	if level, err := log.ParseLevel(levelName); err == nil {
 		b.level = level
 	}
 	seen := make(map[string]bool)
-	for _, node := range s.Nodes {
-		var data map[string]any
-		if json.Unmarshal(node.Outbound, &data) == nil {
-			b.collectSecretsValue(data, seen)
-		}
+	for _, secret := range bridgeSecrets {
+		b.recordSecret(secret, seen)
+	}
+	for _, node := range nodes {
+		b.collectSecretsValue(node.Fields, seen)
 	}
 	sort.Slice(b.secrets, func(i, j int) bool { return len(b.secrets[i]) > len(b.secrets[j]) })
 }
@@ -62,6 +62,9 @@ func (b *logBuffer) collectSecretsValue(v any, seen map[string]bool) {
 			if isSecretField(key) {
 				if secret, ok := value.(string); ok {
 					b.recordSecret(secret, seen)
+					if key == "pin_sha256" {
+						b.recordSecret(strings.ToUpper(secret), seen)
+					}
 					continue
 				}
 			}
@@ -76,7 +79,7 @@ func (b *logBuffer) collectSecretsValue(v any, seen map[string]bool) {
 
 func isSecretField(key string) bool {
 	switch key {
-	case "password", "uuid", "private_key", "pre_shared_key", "preshared_key", "auth_str", "token":
+	case "password", "uuid", "private_key", "pre_shared_key", "preshared_key", "auth_str", "token", "pin_sha256":
 		return true
 	}
 	return false
@@ -102,6 +105,11 @@ func (b *logBuffer) redactMessage(message string) string {
 	for _, secret := range b.secrets {
 		message = strings.ReplaceAll(message, secret, "[凭据已隐藏]")
 	}
+	// A certificate or executable fingerprint may be printed in another
+	// case or with separators after validation normalized its stored value.
+	if len(message) >= 64 {
+		message = logSHA256.ReplaceAllString(message, "[凭据已隐藏]")
+	}
 	if len(b.shortSecrets) > 0 {
 		message = structuredSecretRegexp.ReplaceAllStringFunc(message, func(match string) string {
 			sub := structuredSecretRegexp.FindStringSubmatch(match)
@@ -113,6 +121,19 @@ func (b *logBuffer) redactMessage(message string) string {
 		})
 	}
 	return message
+}
+
+func (b *logBuffer) bridgeReporter(name string) func(string, bool) {
+	return func(detail string, exited bool) {
+		message := name + " 辅核"
+		if exited {
+			message += "意外退出，相关节点将暂时无法连接，请检查日志或重启内核"
+		}
+		if detail != "" {
+			message += "：" + detail
+		}
+		b.WriteMessage(log.LevelError, message)
+	}
 }
 
 func (b *logBuffer) WriteMessage(level log.Level, message string) {
@@ -186,16 +207,18 @@ func (h *Host) SetLogLevel(ctx context.Context, level string) error {
 	if err != nil {
 		return errors.New("日志级别无效")
 	}
-	if ctx.Err() != nil {
-		return errCanceled
-	}
-	i := h.active()
-	if i == nil {
-		return errStopped
-	}
-	i.box.LogFactory().SetLevel(parsed)
-	h.logs.mu.Lock()
-	h.logs.level = parsed
-	h.logs.mu.Unlock()
-	return nil
+	return h.operate(ctx, func() error {
+		i := h.active()
+		if i == nil {
+			return errStopped
+		}
+		i.box.LogFactory().SetLevel(parsed)
+		h.logs.mu.Lock()
+		h.logs.level = parsed
+		h.logs.mu.Unlock()
+		h.mu.Lock()
+		h.state.LogLevel = level
+		h.mu.Unlock()
+		return nil
+	})
 }

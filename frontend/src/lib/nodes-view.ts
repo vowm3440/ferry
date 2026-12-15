@@ -39,7 +39,8 @@ export interface MemberView {
   /** 前置代理目标 ID 与展示名（链式代理），无则为空串。 */
   readonly detour: string;
   readonly detourName: string;
-  readonly needsBridge?: string;
+  readonly needsBridge?: Node['needsBridge'];
+  readonly bridgeMissing?: boolean;
   readonly latencyMs: number;
   /** idle / testing / ok / timeout；分组与未知成员恒为 idle。 */
   readonly latencyStatus: string;
@@ -73,6 +74,7 @@ const PROTOCOL_LABELS: ReadonlyMap<string, string> = new Map([
   ['socks', 'SOCKS'],
   ['http', 'HTTP'],
   ['hysteria2', 'Hysteria2'],
+  ['oh-my-hysteria', 'oh-my-hysteria'],
   ['tuic', 'TUIC'],
   ['wireguard', 'WireGuard'],
 ]);
@@ -85,6 +87,7 @@ const PROTOCOL_BADGES: ReadonlyMap<string, string> = new Map([
   ['socks', 'SOCKS'],
   ['http', 'HTTP'],
   ['hysteria2', 'HY2'],
+  ['oh-my-hysteria', 'OMHY'],
   ['tuic', 'TUIC'],
   ['wireguard', 'WG'],
 ]);
@@ -159,6 +162,7 @@ function nodeMember(node: Node, selected: boolean): MemberView {
     detour: node.detour ?? '',
     detourName: node.detourName ?? '',
     ...(node.needsBridge ? { needsBridge: node.needsBridge } : {}),
+    ...(node.bridgeMissing ? { bridgeMissing: true } : {}),
     latencyMs: node.latencyMs,
     latencyStatus: node.latencyStatus,
     favorite: node.favorite,
@@ -298,6 +302,8 @@ export function buildGroupViews(list: NodeList, filter: NodeFilter): GroupView[]
 }
 
 export interface CurrentSelection {
+  readonly needsBridge?: Node['needsBridge'];
+  readonly bridgeMissing?: boolean;
   readonly name: string;
   readonly badge: string;
   /** 「分组名 · 协议」一类的说明。 */
@@ -324,6 +330,8 @@ export function currentSelection(list: NodeList): CurrentSelection | null {
   return {
     name: member.name,
     badge: member.badge,
+    ...(member.needsBridge ? { needsBridge: member.needsBridge } : {}),
+    ...(member.bridgeMissing ? { bridgeMissing: true } : {}),
     detail: `${groupName} · ${member.protocol}`,
     automatic: false,
     latencyMs: member.latencyMs,

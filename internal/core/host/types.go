@@ -13,6 +13,8 @@ type State struct {
 	MixedPort      uint16 `json:"mixedPort,omitempty"`
 	RestartCount   int    `json:"restartCount"`
 	CoreInstanceID string `json:"coreInstanceId,omitempty"`
+	StartupDigest  string `json:"startupDigest,omitempty"`
+	LogLevel       string `json:"logLevel,omitempty"`
 	Error          string `json:"error,omitempty"`
 }
 

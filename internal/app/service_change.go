@@ -47,7 +47,11 @@ func (s *Session) changeService(ctx context.Context, action string) error {
 	// Reacquiring the privileged transaction lock settles any earlier helper.
 	c.setMaintenance(false)
 	if err := c.capture(ctx); err != nil {
-		return errors.Join(err, tx.Finish(false))
+		finishErr := tx.Finish(false)
+		if errors.Is(finishErr, ipc.ErrServiceOutcomeUnknown) {
+			return c.fence(errors.Join(err, finishErr))
+		}
+		return errors.Join(err, finishErr)
 	}
 	if err := c.pause(ctx); err != nil {
 		return c.rollback(err, false)
@@ -72,6 +76,8 @@ func (s *Session) changeService(ctx context.Context, action string) error {
 
 func (c *serviceChange) complete() error {
 	s := c.s
+	// Service and user cores store rule sets in different directories.
+	s.invalidateRuleSetSyncLocked()
 	s.recovery = c.recovery
 	if c.finishRelaunch == nil {
 		return nil
@@ -95,6 +101,16 @@ func (c *serviceChange) complete() error {
 }
 
 func (c *serviceChange) capture(ctx context.Context) error {
+	// Fencing an unknown helper outcome needs these even if Status fails.
+	c.recovery = c.s.recovery
+	c.recovery.attempts = slices.Clone(c.recovery.attempts)
+	if c.s.proxy != nil {
+		owned, _, err := c.s.proxy.Status()
+		if err != nil {
+			return err
+		}
+		c.ownedProxy = owned
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -102,11 +118,20 @@ func (c *serviceChange) capture(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if st.Status == "error" && !st.ServiceMode {
+		if err := c.clearLocalError(ctx); err != nil {
+			return err
+		}
+		st, err = c.s.remote.Status(ctx)
+		if err != nil {
+			return err
+		}
+		c.stopped = st.Status == "stopped"
+	}
 	if st.Status != "running" && st.Status != "stopped" {
 		return errors.New("无法确认内核运行状态，请稍后重试")
 	}
-	c.original, c.recovery, c.state = c.s.snapshot(), c.s.recovery, st
-	c.recovery.attempts = slices.Clone(c.recovery.attempts)
+	c.original, c.state = c.s.snapshot(), st
 	c.selected = maps.Clone(c.original.Selected)
 	if st.Status == "running" {
 		if inspect, ok := c.s.remote.(ipc.SelectionInspector); ok {
@@ -116,10 +141,17 @@ func (c *serviceChange) capture(ctx context.Context) error {
 			}
 		}
 	}
-	if c.s.proxy != nil {
-		c.ownedProxy, _, err = c.s.proxy.Status()
+	return nil
+}
+
+func (c *serviceChange) clearLocalError(ctx context.Context) error {
+	stop := c.s.remote.Stop
+	if local, ok := c.s.remote.(interface{ StopLocalError(context.Context) error }); ok {
+		stop = local.StopLocalError
+	} else if owner, ok := c.s.remote.(interface{ StopStarted(context.Context) error }); ok {
+		stop = owner.StopStarted
 	}
-	return err
+	return stop(ctx)
 }
 
 func (c *serviceChange) pause(ctx context.Context) error {
@@ -136,7 +168,7 @@ func (c *serviceChange) pause(ctx context.Context) error {
 			return err
 		}
 		c.stopped = true
-	} else if owner, ok := c.s.remote.(interface{ StopStarted(context.Context) error }); ok {
+	} else if owner, ok := c.s.remote.(interface{ StopStarted(context.Context) error }); ok && !c.stopped {
 		if err := owner.StopStarted(ctx); err != nil {
 			return err
 		}
@@ -222,14 +254,12 @@ func (c *serviceChange) start(ctx context.Context, cfg spec.RunSpec, service boo
 	}); ok {
 		start = func(ctx context.Context, data json.RawMessage) error { return router.StartInMode(ctx, data, service) }
 	}
-	if err := c.s.startConfigWith(ctx, cfg, start); err != nil {
+	if err := sendStartupConfig(ctx, startupConfig(cfg), start); err != nil {
 		return err
 	}
 	// Live selections can differ from the saved selection in an adopted GUI.
-	for group, node := range c.selected {
-		if err := c.s.remote.SelectNode(ctx, group, node); err != nil {
-			return err
-		}
+	if err := c.s.restoreSelections(ctx, cfg, filterValidSelections(cfg, c.selected)); err != nil {
+		return err
 	}
 	st, err := c.s.remote.Status(ctx)
 	if err != nil {

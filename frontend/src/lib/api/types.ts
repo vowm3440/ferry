@@ -56,7 +56,8 @@ export interface Node {
   latencyMs: number;
   latencyStatus: string;
   latencySource?: string;
-  needsBridge?: string;
+  needsBridge?: 'xray' | 'omhy';
+  bridgeMissing?: boolean;
   selected: boolean;
   favorite: boolean;
 }
@@ -204,6 +205,7 @@ export interface DnsSettings {
 
 export interface XrayBridgeConfig {
   enabled: boolean;
+  disabled?: boolean;
   binaryPath: string;
   sha256: string;
 }
@@ -249,6 +251,8 @@ export interface SettingsValue {
   blockWebRtc?: boolean;
   defaultInterface?: string;
   xrayBridge?: XrayBridgeConfig;
+  omhyBridge?: XrayBridgeConfig;
+  omhyBundledReady?: boolean;
   autoSceneEnabled: boolean;
   scenes: NetworkScene[];
   ruleSetAutoUpdate: boolean;

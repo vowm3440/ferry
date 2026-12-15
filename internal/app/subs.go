@@ -73,9 +73,11 @@ func (s *Subs) List(context.Context) ([]Subscription, error) {
 	s.session.mu.Lock()
 	defer s.session.mu.Unlock()
 	list := make([]Subscription, 0, len(s.session.subs))
+	bundledOMHY := s.session.omhyReadyFunc()
 	for i := range s.session.subs {
-		backfillSubUsage(&s.session.subs[i], s.session.config.Nodes)
-		list = append(list, s.session.subs[i].view.clone())
+		sub := &s.session.subs[i]
+		backfillSubUsage(sub, s.session.config.Nodes)
+		list = append(list, sub.view.clone().withBridgeWarnings(s.session.config, sub.rawNodes, bundledOMHY))
 	}
 	return list, nil
 }
@@ -131,7 +133,7 @@ func (s *Subs) add(ctx context.Context, name string, parsed convert.Result, sour
 		return Subscription{}, err
 	}
 	view.Skipped = skipped
-	return view, nil
+	return view.withBridgeWarnings(s.session.config, fresh, s.session.omhyReadyFunc()), nil
 }
 
 func filterValidSelections(cfg spec.RunSpec, sel map[string]string) map[string]string {

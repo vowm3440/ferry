@@ -43,6 +43,15 @@ func (s *Subs) ExportNode(_ context.Context, id, format string) (string, error) 
 	}
 	node := s.session.config.Nodes[idx]
 	if format == "uri" || format == "base64" {
+		switch node.OutboundType() {
+		case "oh-my-hysteria":
+			// The exporter must see the complete node to reject lossy links.
+			return convert.Export([]spec.Node{node}, nil, format)
+		case "hysteria2":
+			if detour, err := node.EffectiveDetour(); err != nil || detour != "" {
+				return "", errors.New("Hysteria2 前置代理无法完整表示为 URI，请使用 Clash 或 sing-box JSON")
+			}
+		}
 		node.Detour = ""
 		if clean, err := stripOutboundDetour(node.Outbound); err == nil {
 			node.Outbound = clean

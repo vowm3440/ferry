@@ -10,17 +10,18 @@ import (
 	"github.com/sagernet/sing-box/experimental/deprecated"
 	corejson "github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestV100XrayBridgeExemptsProcessFromTunLoopAndSkipsLoopbackDetour(t *testing.T) {
+func TestV100XrayBridgeExemptsProcessFromTunLoopAndRejectsDetour(t *testing.T) {
 	s := spec.Default()
 	s.Mode = "global"
 	s.Inbound.Tun.Enabled = true
 	s.XrayBridge = spec.XrayBridgeConfig{
 		Enabled:    true,
-		BinaryPath: `C:\Tools\Xray\xray.exe`,
+		BinaryPath: filepath.Join(t.TempDir(), "xray.exe"),
 		SHA256:     strings.Repeat("a", 64),
 	}
 	s.Nodes = []spec.Node{
@@ -44,6 +45,10 @@ func TestV100XrayBridgeExemptsProcessFromTunLoopAndSkipsLoopbackDetour(t *testin
 		},
 	}
 
+	if _, err := compile.Compile(s); err == nil {
+		t.Fatal("a bridge cannot honor the configured remote detour")
+	}
+	s.Nodes[1].Detour = ""
 	opts, err := compile.CompileWithBridge(s, map[string]compile.BridgeEndpoint{
 		"n-xhttp": {Port: 42345, Username: "u1", Password: "p1"},
 	})

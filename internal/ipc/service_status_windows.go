@@ -43,6 +43,7 @@ func QueryServiceStatus(name string) (ServiceInfo, error) {
 	handle, err := windows.OpenService(scm, serviceName, windows.SERVICE_QUERY_STATUS|windows.SERVICE_QUERY_CONFIG)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+			info.knownAbsent = true
 			return info, nil
 		}
 		return info, errors.New("无法查询系统服务状态")

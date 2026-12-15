@@ -105,7 +105,7 @@ func (r *Router) LogPage(ctx context.Context, q telemetry.LogPageRequest) (telem
 	return r.logs.read(ctx, client, 0, q, func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		local := r.userActive || r.service == nil && !r.svcOwned && !r.probeUncertain
+		local := !r.startUnsettled && !r.svcActive && !r.svcOwned && (r.userActive || r.service == nil && !r.probeUncertain)
 		return local && !r.maintaining.Load() && r.process.currentClient() == client
 	})
 }

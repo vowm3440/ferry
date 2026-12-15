@@ -2,8 +2,12 @@ package convert
 
 import (
 	"fmt"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+
+	"ferry/internal/spec/policy"
 )
 
 func clashDialerOptions(o, raw map[string]any) string {
@@ -13,8 +17,8 @@ func clashDialerOptions(o, raw map[string]any) string {
 			if !ok {
 				return "Clash 拨号参数无效"
 			}
-			if flag {
-				o[field] = true
+			if flag || o["type"] == "hysteria2" {
+				o[field] = flag
 			}
 		}
 	}
@@ -25,6 +29,9 @@ func clashDialerOptions(o, raw map[string]any) string {
 		}
 		switch strings.ToLower(strings.TrimSpace(text)) {
 		case "", "dual":
+			if o["type"] == "hysteria2" {
+				o["domain_strategy"] = ""
+			}
 		case "ipv4":
 			o["domain_strategy"] = "ipv4_only"
 		case "ipv6":
@@ -158,47 +165,51 @@ func formatClashSSPluginOpts(plugin string, raw any) (string, string) {
 }
 
 func clashHysteriaExtras(o, raw map[string]any) string {
-	if obfs, ok := raw["obfs"]; ok {
-		o["obfs"] = map[string]any{"type": obfs, "password": raw["obfs-password"]}
-	}
-	for key, field := range map[string]string{"up": "up_mbps", "down": "down_mbps"} {
-		if value, ok := raw[key]; ok {
-			mbps, valid := parseBandwidthMbps(value)
-			if !valid {
-				return "Hysteria2 带宽参数无效"
-			}
-			o[field] = mbps
+	var ports []string
+	for _, key := range []string{"ports", "mport"} {
+		value, ok := raw[key]
+		if !ok {
+			continue
 		}
-	}
-	if portsRaw, ok := raw["ports"]; ok {
-		portsStr := fmt.Sprintf("%v", portsRaw)
-		ports, valid := parseHysteriaPorts(portsStr)
-		if !valid {
-			return "Hysteria2 端口跳跃参数无效"
+		parsed, valid := clashHysteriaPorts(value)
+		if !valid || (ports != nil && !slices.Equal(ports, parsed)) {
+			return "Hysteria2 端口跳跃参数无效或冲突"
 		}
+		ports = parsed
+	}
+	if ports != nil {
 		o["server_ports"] = ports
 	}
-	if hopRaw, ok := raw["hop-interval"]; ok {
-		dur, valid := normalizeHopInterval(hopRaw)
-		if !valid {
-			return "Hysteria2 端口跳跃间隔无效"
+	return applyHysteriaOptions(o, raw)
+}
+
+func clashHysteriaPorts(value any) ([]string, bool) {
+	switch v := value.(type) {
+	case string:
+		return policy.ParseHysteriaPorts(v)
+	case int:
+		return policy.ParseHysteriaPorts(strconv.Itoa(v))
+	case int64:
+		return policy.ParseHysteriaPorts(strconv.FormatInt(v, 10))
+	}
+	list, ok := value.([]any)
+	if !ok || len(list) == 0 || len(list) > 32 {
+		return nil, false
+	}
+	parts := make([]string, len(list))
+	for i, item := range list {
+		switch v := item.(type) {
+		case string:
+			parts[i] = v
+		case int:
+			parts[i] = strconv.Itoa(v)
+		case int64:
+			parts[i] = strconv.FormatInt(v, 10)
+		default:
+			return nil, false
 		}
-		o["hop_interval"] = dur
 	}
-	if hopMax, ok := raw["hop-interval-max"]; ok {
-		dur, valid := normalizeHopInterval(hopMax)
-		if !valid {
-			return "Hysteria2 端口跳跃最大间隔无效"
-		}
-		o["hop_interval_max"] = dur
-	}
-	if bbr, ok := raw["bbr-profile"]; ok {
-		o["bbr_profile"] = bbr
-	}
-	if dcp, ok := raw["disable-chrome-parrot"]; ok {
-		o["disable_chrome_parrot"] = dcp
-	}
-	return ""
+	return policy.ParseHysteriaPorts(strings.Join(parts, ","))
 }
 
 func clashWSTransport(raw map[string]any) (map[string]any, string) {

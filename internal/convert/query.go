@@ -15,9 +15,16 @@ func parseQuery(raw string) (url.Values, string) {
 	if err != nil {
 		return nil, "链接查询参数无效"
 	}
+	return uniqueQuery(query, false)
+}
+
+func uniqueQuery(query url.Values, strict bool) (url.Values, string) {
 	for key, values := range query {
 		if len(values) <= 1 {
 			continue
+		}
+		if strict {
+			return nil, "链接包含重复参数"
 		}
 		first := values[0]
 		for _, v := range values[1:] {

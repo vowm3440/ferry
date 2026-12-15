@@ -22,7 +22,10 @@ func (s RunSpec) validateSettings() error {
 	if s.Route.DefaultInterface != "" && (len(s.Route.DefaultInterface) > 128 || strings.ContainsFunc(s.Route.DefaultInterface, unicode.IsControl)) {
 		return errors.New("物理出口网卡名称无效")
 	}
-	if err := validateXrayBridge(s.XrayBridge); err != nil {
+	if err := ValidateBridge("Xray", s.XrayBridge); err != nil {
+		return err
+	}
+	if err := ValidateBridge("oh-my-hysteria", s.OMHYBridge); err != nil {
 		return err
 	}
 	if s.Inbound.MixedPort == 0 {
@@ -95,7 +98,7 @@ func validDNS(value string) bool {
 	return !strings.ContainsAny(u.Host, "\\%")
 }
 
-func (s RunSpec) validateGroups(ids map[string]bool, dynamicMemberLimit int) error {
+func (s RunSpec) validateGroups(ids map[string]bool, dynamicMemberLimit int, detours map[string]string) error {
 	groups := make(map[string]Group)
 	for _, group := range s.Groups {
 		if !validID(group.ID) || ids[group.ID] || !validLabel(group.Name) {
@@ -125,7 +128,7 @@ func (s RunSpec) validateGroups(ids map[string]bool, dynamicMemberLimit int) err
 			return errors.New("分组存在循环引用或层级超过限制")
 		}
 	}
-	return nil
+	return validateDetours(detours, ids, groups)
 }
 
 func validateGroup(group Group) error {

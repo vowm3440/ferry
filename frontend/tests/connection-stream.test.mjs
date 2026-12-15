@@ -33,8 +33,10 @@ test('installs the returned empty baseline before Ready, applies deltas once, an
   stream.receive(delta(3, { counters: [[1, 32, 42]], sampleMs: 1000 }));
   assert.equal(published.at(-1).list[1], unchanged);
   assert.deepEqual(published.at(-1).rates.get('uuid-b'), { up: 0, down: 0 });
+  const idleRate = published.at(-1).rates.get('uuid-b');
   stream.receive(delta(4, { settled: true, sampleMs: 5100 }));
   assert.deepEqual(published.at(-1).rates.get('uuid-a'), { up: 0, down: 0 });
+  assert.equal(published.at(-1).rates.get('uuid-b'), idleRate);
   const count = published.length;
   stream.receive(delta(4, { settled: true }));
   assert.equal(published.length, count);

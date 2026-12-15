@@ -7,10 +7,36 @@ import {
   diagnosticsFilename,
   persistenceNote,
   sysProxyTile,
+  tunTile,
 } from '../src/lib/system-view.ts';
 
 const AT = new Date(2026, 10, 15, 9, 5, 7).getTime();
 const BASE = { capsLoaded: true, capable: true, status: null, error: '', running: false, busy: false, mixedPort: 7890 };
+
+const service = { installed: true, running: true, startType: 'auto', version: '1' };
+const configured = { enabled: true, running: false, stack: 'mixed', strictRoute: true, excludes: [] };
+
+test('tunTile：服务状态优先于已保存的 TUN 开关，未确认时不提供安装', () => {
+  assert.deepEqual(tunTile(null, configured), { action: 'retry', detail: '检测中…' });
+  assert.deepEqual(tunTile({ ...service, installed: false, running: false }, configured), {
+    action: 'install', detail: 'TUN 已配置，需安装服务',
+  });
+  assert.deepEqual(tunTile({ ...service, running: false }, configured), {
+    action: 'start', detail: '服务已停止，TUN 未运行',
+  });
+  for (const running of [true, false]) {
+    const outdated = { ...service, running, needsRepair: true };
+    assert.deepEqual(tunTile(outdated, configured), { action: 'repair', detail: '服务需更新，TUN 未运行' });
+    assert.deepEqual(tunTile(outdated, { ...configured, enabled: false }), { action: 'repair', detail: '服务需更新' });
+  }
+});
+
+test('tunTile：服务就绪后区分 TUN 已配置、运行中、关闭和读取失败', () => {
+  assert.deepEqual(tunTile(service, configured), { action: 'toggle', detail: '已启用，等待启动' });
+  assert.deepEqual(tunTile(service, { ...configured, running: true }), { action: 'toggle', detail: '已开启' });
+  assert.deepEqual(tunTile(service, { ...configured, enabled: false }), { action: 'toggle', detail: '未开启' });
+  assert.equal(tunTile(service, null).action, 'retry');
+});
 
 test('backupFilename / diagnosticsFilename：带本地时间戳，精确到秒', () => {
   assert.equal(backupFilename(AT), 'ferry-backup-20261115-090507.ferrybak');

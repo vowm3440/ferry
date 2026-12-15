@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -15,6 +16,26 @@ import (
 )
 
 type Settings struct{ session *Session }
+
+// Older desktop clients reconstruct settings without omhyBridge. Distinguish
+// that omission from an explicit reset, including when loading strict backups.
+func (v *SettingsValue) UnmarshalJSON(data []byte) error {
+	type plain SettingsValue
+	wire := struct {
+		*plain
+		OMHY *spec.XrayBridgeConfig `json:"omhyBridge"`
+	}{plain: (*plain)(v)}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return err
+	}
+	v.omhyBridgeOmitted = wire.OMHY == nil
+	if wire.OMHY != nil {
+		v.OMHYBridge = *wire.OMHY
+	}
+	return nil
+}
 
 func defaultSettings() SettingsValue {
 	v := SettingsValue{Lightweight: true, Language: "zh-CN", Theme: "system", SubscriptionUA: "clash.meta", SubscriptionUpdateHours: 24, RuleSetUpdateHours: 24, UpdateChannel: release.DefaultUpdateChannel(), ClashAPIMode: "random"}
@@ -86,6 +107,9 @@ func fromSpec(v SettingsValue, s spec.RunSpec) SettingsValue {
 	v.BlockWebRTC = s.Route.BlockWebRTC
 	v.DefaultInterface = s.Route.DefaultInterface
 	v.XrayBridge = s.XrayBridge
+	v.OMHYBridge = s.OMHYBridge
+	v.OMHYBundledReady = false
+	v.omhyBridgeOmitted = false
 	if v.RuleSetUpdateHours == 0 {
 		v.RuleSetUpdateHours = 24
 	}
@@ -115,6 +139,7 @@ func (s *Settings) Get(context.Context) (SettingsValue, error) {
 	if v.RuleSetUpdateHours == 0 {
 		v.RuleSetUpdateHours = 24
 	}
+	v.OMHYBundledReady = s.session.omhyBundledReady()
 	return v, nil
 }
 
@@ -168,6 +193,10 @@ func (s *Settings) Set(ctx context.Context, v SettingsValue) error {
 	v = normalizeSettingsInput(v)
 	s.session.mu.Lock()
 	next := s.session.declaredSnapshot()
+	if v.omhyBridgeOmitted {
+		v.OMHYBridge = next.Config.OMHYBridge
+		v.omhyBridgeOmitted = false
+	}
 	if v.Theme != next.Settings.Theme {
 		next.BootPreferences.ThemeChosen = true
 	}
@@ -201,9 +230,7 @@ func (s *Settings) Set(ctx context.Context, v SettingsValue) error {
 }
 
 func (s *Settings) applySettingsLocked(ctx context.Context, next savedSession, autoStart bool, prevPort uint16) error {
-	oldBytes, _ := json.Marshal(s.session.config)
-	newBytes, _ := json.Marshal(next.Config)
-	if bytes.Equal(oldBytes, newBytes) {
+	if sameRunSpecJSON(s.session.config, next.Config) {
 		return s.commitSettingsWithAutoStart(next, autoStart)
 	}
 	if err := s.applyAutoStartChange(autoStart); err != nil {
@@ -221,6 +248,15 @@ func (s *Settings) applySettingsLocked(ctx context.Context, next savedSession, a
 		}
 	}
 	return nil
+}
+
+func sameRunSpecJSON(a, b spec.RunSpec) bool {
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	oldBytes, _ := json.Marshal(a)
+	newBytes, _ := json.Marshal(b)
+	return bytes.Equal(oldBytes, newBytes)
 }
 
 func (s *Settings) applyAutoStartChange(autoStart bool) error {
@@ -242,8 +278,11 @@ func normalizeSettingsInput(v SettingsValue) SettingsValue {
 	v.DNS.Hosts = cloneDNSHosts(v.DNS.Hosts)
 	v.DNS.FakeIPFilter = cloneStrings(v.DNS.FakeIPFilter)
 	v.DefaultInterface = strings.TrimSpace(v.DefaultInterface)
-	v.XrayBridge.BinaryPath = strings.TrimSpace(v.XrayBridge.BinaryPath)
-	v.XrayBridge.SHA256 = strings.ToLower(strings.TrimSpace(v.XrayBridge.SHA256))
+	for _, bridge := range []*spec.XrayBridgeConfig{&v.XrayBridge, &v.OMHYBridge} {
+		bridge.BinaryPath = strings.TrimSpace(bridge.BinaryPath)
+		bridge.SHA256 = strings.ToLower(strings.TrimSpace(bridge.SHA256))
+	}
+	v.OMHYBundledReady = false
 	if v.RuleSetUpdateHours == 0 {
 		v.RuleSetUpdateHours = 24
 	}
@@ -268,6 +307,7 @@ func applySettingsToConfig(config spec.RunSpec, v SettingsValue) spec.RunSpec {
 	route.DefaultInterface = strings.TrimSpace(v.DefaultInterface)
 	config.Route = route
 	config.XrayBridge = v.XrayBridge
+	config.OMHYBridge = v.OMHYBridge
 	dns := config.DNS
 	dns.Mode = "redirhost"
 	dns.Remote = v.DNS.Remote

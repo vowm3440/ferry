@@ -1,12 +1,12 @@
 ; Ferry NSIS Installer Script (LZMA Solid)
-; Build with: makensis /DVERSION=1.1.0-alpha.1 /DOUTFILE=..\dist\Ferry-1.1.0-alpha.1-windows-amd64-setup.exe installer.nsi
+; Build with: makensis /DVERSION=1.1.0 /DOUTFILE=..\dist\Ferry-1.1.0-windows-amd64-setup.exe installer.nsi
 
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.1.0-alpha.1"
+  !define VERSION "1.1.0"
 !endif
 !ifndef BINDIR
   !define BINDIR "..\bin"
@@ -47,6 +47,7 @@ Section "Ferry Core & GUI" SecMain
   SetOutPath "$PLUGINSDIR"
   File "${BINDIR}\Ferry.exe"
   File "${BINDIR}\ferry-core.exe"
+  File /nonfatal "${BINDIR}\oh-my-hysteria.exe"
 
   ; The packaged helper stages both program images and any installed service
   ; before asking the GUI to exit. Only it owns the service and rollback.
@@ -64,6 +65,9 @@ Section "Ferry Core & GUI" SecMain
   File "..\LICENSE"
   File "..\NOTICE"
   File "..\README.md"
+
+  SetOutPath "$INSTDIR\rulesets"
+  File "${BINDIR}\rulesets\*.srs"
 
   WriteRegStr HKLM "Software\Ferry" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Ferry" "DisplayName" "Ferry"
@@ -117,10 +121,13 @@ Section "Uninstall"
 
   Delete "$INSTDIR\Ferry.exe"
   Delete "$INSTDIR\ferry-core.exe"
+  Delete "$INSTDIR\oh-my-hysteria.exe"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\Uninstall.exe"
+  Delete "$INSTDIR\rulesets\*.srs"
+  RMDir "$INSTDIR\rulesets"
   RMDir "$INSTDIR"
 
   ; Clean up autostart and both HKLM + HKCU deep-link registrations.

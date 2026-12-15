@@ -85,6 +85,19 @@ jobs:
           Split-Path -Parent $exe | Out-File -FilePath $env:GITHUB_PATH -Append
           Write-Host "Using NSIS: $exe ($(& $exe /VERSION))"
 
+      - name: Stage verified bundled oh-my-hysteria v1.4.1 binary
+        shell: pwsh
+        run: |
+          $expectedSha = '00a61698ce8227aea6f6c0174ce3afbe9ab0ac4adead14968e32e170ede7d6bf'
+          $url = 'https://github.com/zjl88858/oh-my-hysteria/releases/download/v1.4.1/oh-my-hysteria-windows-amd64.exe'
+          $releaseBin = Join-Path $env:RUNNER_TEMP 'ferry-release-bin'
+          New-Item -ItemType Directory -Path $releaseBin -Force | Out-Null
+          $dst = Join-Path $releaseBin 'oh-my-hysteria.exe'
+          Invoke-WebRequest -Uri $url -OutFile $dst -UseBasicParsing
+          $actualSha = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) { throw "oh-my-hysteria SHA-256 mismatch: $actualSha" }
+          Write-Host "Staged verified oh-my-hysteria.exe ($actualSha)"
+
       - name: Build, verify, and package release artifacts
         shell: pwsh
         env:

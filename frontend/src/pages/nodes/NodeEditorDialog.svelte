@@ -6,9 +6,11 @@
   import Icon from '../../lib/components/Icon.svelte';
   import Segmented from '../../lib/components/Segmented.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
+  import { buildWizardJson, createWizard, parseWizardJson } from '../../lib/node-wizard';
   import { nodeDisplayName, validDetourCandidates } from '../../lib/nodes-view';
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
+  import HysteriaFields from './HysteriaFields.svelte';
 
   interface Props {
     open: boolean;
@@ -26,19 +28,29 @@
   let tag = $state('');
   let alias = $state('');
   let detour = $state('');
-  let proto = $state('vless');
-  let server = $state('');
-  let portText = $state('443');
-  let secret = $state('');
-  let method = $state('2022-blake3-aes-128-gcm');
-  let sni = $state('');
+  let wizard = $state(createWizard());
   let jsonText = $state('');
+  let generated = '';
+  let canEditForm = $state(false);
+  let confirmDiscard = $state(false);
   let loadingDetail = $state(false);
+  let detailFailed = $state(false);
   let error = $state('');
   let confirmDelete = $state(false);
   let syncedKey = '';
 
   const busy = $derived(nodes.savingGroup || loadingDetail);
+  const isHysteria = $derived(wizard.proto === 'hysteria2' || wizard.proto === 'oh-my-hysteria');
+  const hopping = $derived(isHysteria && wizard.serverPorts.trim() !== '');
+  const noDetour = $derived.by(() => {
+    if (cloneMode || loadingDetail) return target?.type === 'oh-my-hysteria';
+    if (tab === 'form') return wizard.proto === 'oh-my-hysteria';
+    try {
+      return JSON.parse(jsonText)?.type === 'oh-my-hysteria';
+    } catch {
+      return false;
+    }
+  });
   const tabOptions = $derived([
     { value: 'form' as const, label: tr('向导表单', 'Wizard Form') },
     { value: 'json' as const, label: tr('安全 JSON', 'Safe JSON') },
@@ -53,29 +65,13 @@
     };
   });
 
-  function buildWizardJson(): string {
-    const p = Number.parseInt(portText.trim(), 10) || 443;
-    const host = server.trim();
-    const out: Record<string, unknown> = { type: proto, server: host, server_port: p };
-    if (proto === 'vless') {
-      out.uuid = secret.trim();
-      if (sni.trim() !== '') out.tls = { enabled: true, server_name: sni.trim(), utls: { enabled: true, fingerprint: 'chrome' } };
-    } else if (proto === 'trojan') {
-      out.password = secret.trim();
-      out.tls = { enabled: true, server_name: sni.trim() || host };
-    } else if (proto === 'shadowsocks') {
-      out.method = method;
-      out.password = secret.trim();
-    } else if (proto === 'hysteria2') {
-      out.password = secret.trim();
-      out.tls = { enabled: true, server_name: sni.trim() || host, alpn: ['h3'] };
-    } else if (proto === 'socks') {
-      out.version = '5';
-      if (secret.trim() !== '') out.password = secret.trim();
-    } else if (proto === 'http') {
-      if (secret.trim() !== '') out.password = secret.trim();
+  function generate(): string | null {
+    try {
+      return buildWizardJson(wizard);
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : tr('请检查节点参数。', 'Check the node settings.');
+      return null;
     }
-    return JSON.stringify(out, null, 2);
   }
 
   $effect(() => {
@@ -85,35 +81,59 @@
     if (!open) return;
     error = '';
     confirmDelete = false;
+    confirmDiscard = false;
+    detailFailed = false;
+    loadingDetail = false;
+    jsonText = generated = '';
+    canEditForm = target === null;
     if (target === null) {
       tab = 'form';
       tag = '';
       alias = '';
       detour = '';
-      proto = 'vless';
-      server = '';
-      portText = '443';
-      secret = '';
-      sni = '';
-      jsonText = buildWizardJson();
+      wizard = createWizard();
       return;
     }
-    tag = cloneMode ? `${nodeDisplayName(target)} (副本)` : target.tag;
+    tag = cloneMode ? `${nodeDisplayName(target)} (${tr('副本', 'Copy')})` : target.tag;
     alias = cloneMode ? '' : (target.alias ?? '');
     detour = target.detour ?? '';
     tab = cloneMode ? 'form' : 'json';
     if (!cloneMode) {
       loadingDetail = true;
       void nodes.getNode(target.id).then((res) => {
+        if (key !== syncedKey) return;
         loadingDetail = false;
-        if (res.ok) jsonText = res.detail.outboundJson;
-        else error = res.message;
+        if (res.ok) {
+          jsonText = res.detail.outboundJson;
+          const parsed = parseWizardJson(jsonText);
+          if (parsed) {
+            wizard = parsed;
+            generated = jsonText;
+            canEditForm = true;
+          }
+        } else {
+          detailFailed = true;
+          error = res.message;
+        }
       });
     }
   });
 
   function switchTab(next: 'form' | 'json'): void {
-    if (next === 'json' && target === null) jsonText = buildWizardJson();
+    if (busy || !canEditForm || next === tab) return;
+    error = '';
+    if (next === 'json') {
+      const text = generate();
+      if (text === null) return;
+      jsonText = generated = text;
+    } else if (jsonText !== generated) {
+      const parsed = parseWizardJson(jsonText);
+      if (!parsed) {
+        confirmDiscard = true;
+        return;
+      }
+      wizard = parsed;
+    }
     tab = next;
   }
 
@@ -135,7 +155,7 @@
 
   async function submit(event?: SubmitEvent): Promise<void> {
     event?.preventDefault();
-    if (busy) return;
+    if (busy || detailFailed) return;
     const cleanTag = tag.trim();
     if (cleanTag === '') {
       error = tr('请填写节点名称', 'Please enter a node name');
@@ -152,12 +172,13 @@
       onclose();
       return;
     }
-    const outboundJson = target === null && tab === 'form' ? buildWizardJson() : jsonText;
+    const outboundJson = tab === 'form' ? generate() : jsonText;
+    if (outboundJson === null) return;
     const res = await nodes.saveNode({
       id: target?.id ?? '',
       tag: cleanTag,
       alias: alias.trim(),
-      detour,
+      detour: noDetour ? '' : detour,
       outboundJson,
     });
     if (!res.ok) {
@@ -173,7 +194,7 @@
   {open}
   title={cloneMode ? tr('克隆节点并改链', 'Clone & Chain Node') : target === null ? tr('新建单节点', 'New Manual Node') : tr('编辑单节点 / 别名', 'Edit Node & Alias')}
   {busy}
-  width={540}
+  width={620}
   backdropClose={false}
   onclose={close}
 >
@@ -193,7 +214,7 @@
 
     <label class="field">
       <span class="label">{tr('前置中转代理（可选，实现链式落地）', 'Upstream Pre-Proxy (Optional Chain)')}</span>
-      <select class="select" bind:value={detour}>
+      <select class="select" disabled={noDetour} bind:value={detour}>
         <option value="">{tr('无（直连服务器）', 'None (Direct to server)')}</option>
         {#if detourCandidates.groups.length > 0}
           <optgroup label={tr('策略组', 'Proxy Groups')}>
@@ -210,84 +231,107 @@
           </optgroup>
         {/if}
       </select>
+      {#if noDetour}<small class="muted">{tr('OMHY 不支持前置代理。', 'OMHY does not support an upstream proxy.')}</small>{/if}
     </label>
 
     {#if !cloneMode}
-      {#if target === null}
+      {#if canEditForm}
         <div class="field">
-          <Segmented options={tabOptions} value={tab} label={tr('编辑模式', 'Editor mode')} onchange={switchTab} />
+          <Segmented options={tabOptions} value={tab} label={tr('编辑模式', 'Editor mode')} disabled={busy} onchange={switchTab} />
         </div>
       {/if}
 
-      {#if target === null && tab === 'form'}
+      {#if tab === 'form'}
         <div class="row2">
           <label class="field">
             <span class="label">{tr('协议', 'Protocol')}</span>
-            <select class="select" bind:value={proto}>
+            <select class="select" name="protocol" bind:value={wizard.proto} onchange={(event) => {
+              if (event.currentTarget.value === 'oh-my-hysteria') detour = '';
+              if (event.currentTarget.value === 'hysteria2' && !['salamander', 'gecko'].includes(wizard.obfs)) wizard.obfs = '';
+              error = '';
+            }}>
               <option value="vless">VLESS</option>
               <option value="trojan">Trojan</option>
               <option value="shadowsocks">Shadowsocks / SS2022</option>
               <option value="hysteria2">Hysteria2</option>
+              <option value="oh-my-hysteria">oh-my-hysteria (OMHY)</option>
               <option value="socks">SOCKS5</option>
               <option value="http">HTTP</option>
             </select>
           </label>
           <label class="field">
-            <span class="label">{tr('端口', 'Port')}</span>
-            <input class="control num" type="number" min="1" max="65535" bind:value={portText} />
+            <span class="label">{hopping ? tr('端口（已使用跳跃端口）', 'Port (hopping active)') : tr('端口', 'Port')}</span>
+            <input class="control num" name="port" type="text" inputmode="numeric" disabled={hopping} bind:value={wizard.portText} />
           </label>
         </div>
         <div class="row2">
           <label class="field">
             <span class="label">{tr('服务器地址', 'Server')}</span>
-            <input class="control mono" type="text" placeholder="node.example.com" bind:value={server} />
+            <input class="control mono" name="server" type="text" placeholder="node.example.com" bind:value={wizard.server} />
           </label>
           <label class="field">
-            <span class="label">{proto === 'vless' ? 'UUID' : tr('密码 / 密钥', 'Password / Key')}</span>
-            <input class="control mono" type="text" bind:value={secret} />
+            <span class="label">{wizard.proto === 'vless' ? 'UUID' : tr('密码 / 密钥', 'Password / Key')}</span>
+            <input class="control mono" name="secret" type={wizard.proto === 'vless' ? 'text' : 'password'} autocomplete="off" bind:value={wizard.secret} />
           </label>
         </div>
-        {#if proto === 'shadowsocks'}
+        {#if wizard.proto === 'shadowsocks'}
           <label class="field">
             <span class="label">{tr('加密方式', 'Cipher')}</span>
-            <select class="select mono" bind:value={method}>
+            <select class="select mono" bind:value={wizard.method}>
               <option value="2022-blake3-aes-128-gcm">2022-blake3-aes-128-gcm</option>
               <option value="2022-blake3-aes-256-gcm">2022-blake3-aes-256-gcm</option>
               <option value="aes-256-gcm">aes-256-gcm</option>
               <option value="chacha20-ietf-poly1305">chacha20-ietf-poly1305</option>
             </select>
           </label>
-        {:else if proto === 'vless' || proto === 'trojan' || proto === 'hysteria2'}
+        {:else if wizard.proto === 'vless' || wizard.proto === 'trojan' || isHysteria}
           <label class="field">
             <span class="label">SNI ({tr('可选', 'Optional')})</span>
-            <input class="control mono" type="text" placeholder="example.com" bind:value={sni} />
+            <input class="control mono" name="sni" type="text" placeholder="example.com" bind:value={wizard.sni} />
           </label>
+        {/if}
+        {#if isHysteria}<HysteriaFields bind:form={wizard} />{/if}
+        {#if !wizard.server && !wizard.secret}
+          <button class="btn sm" type="button" onclick={() => { tab = 'json'; jsonText = generated = ''; error = ''; }}>
+            {tr('直接输入已有 JSON', 'Enter existing JSON directly')}
+          </button>
         {/if}
       {:else}
         <label class="field">
           <span class="label">{tr('受控 sing-box Outbound JSON（保存时经过白名单安全净化）', 'Controlled sing-box Outbound JSON (Sanitized on Save)')}</span>
-          <textarea class="control mono json-area" rows="10" spellcheck="false" bind:value={jsonText}></textarea>
+          <textarea class="control mono json-area" rows="10" disabled={busy || detailFailed} spellcheck="false" bind:value={jsonText}></textarea>
         </label>
       {/if}
     {/if}
 
-    {#if error !== ''}
-      <div class="inline-error" role="alert"><Icon name="alert" /><span>{error}</span></div>
-    {/if}
   </form>
 
   {#snippet footer()}
+    {#if error !== ''}
+      <div class="inline-error" role="alert"><Icon name="alert" /><span>{error}</span></div>
+    {/if}
     {#if target !== null && !cloneMode}
       <button type="button" class="btn danger mr-auto" aria-disabled={busy} onclick={() => { if (!busy) confirmDelete = true; }}>
         <Icon name="trash" />{tr('删除节点', 'Delete')}
       </button>
     {/if}
     <button type="button" class="btn" aria-disabled={busy} onclick={close}>{tr('取消', 'Cancel')}</button>
-    <button type="submit" form="node-workshop-form" class="btn primary" aria-disabled={busy}>
+    <button type="submit" form="node-workshop-form" class="btn primary" disabled={detailFailed} aria-disabled={busy}>
       {busy ? tr('处理中…', 'Saving…') : cloneMode ? tr('创建副本', 'Create Clone') : tr('保存节点', 'Save Node')}
     </button>
   {/snippet}
 </Dialog>
+
+<ConfirmDialog
+  open={confirmDiscard}
+  title={tr('返回向导表单？', 'Return to the wizard?')}
+  message={tr('表单保留切换前的内容。返回会丢弃手动修改的 JSON，包括仅 JSON 支持的字段。', 'The wizard retains the previous form values. Returning discards manual JSON changes, including JSON-only fields.')}
+  confirmLabel={tr('丢弃修改并返回', 'Discard edits and return')}
+  cancelLabel={tr('继续编辑 JSON', 'Keep editing JSON')}
+  danger
+  onconfirm={() => { confirmDiscard = false; tab = 'form'; }}
+  oncancel={() => (confirmDiscard = false)}
+/>
 
 <ConfirmDialog
   open={confirmDelete && target !== null}
@@ -308,7 +352,7 @@
 
   .row2 {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
   }
 
@@ -316,6 +360,13 @@
     min-height: 180px;
     font-size: 12px;
     line-height: 1.45;
+  }
+
+  .inline-error {
+    flex-basis: 100%;
+    max-height: 20vh;
+    overflow: auto;
+    overflow-wrap: anywhere;
   }
 
   .mr-auto {

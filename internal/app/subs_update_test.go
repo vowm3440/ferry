@@ -78,7 +78,10 @@ func TestUpdateDoesNotOverwriteConcurrentEdits(t *testing.T) {
 func TestAutomaticRefreshAndLiveCoreReload(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
+		if calls.Add(1) == 3 {
+			fmt.Fprint(w, "socks5://127.0.0.1:1081")
+			return
+		}
 		fmt.Fprint(w, "socks5://127.0.0.1:1080")
 	}))
 	defer server.Close()
@@ -99,8 +102,13 @@ func TestAutomaticRefreshAndLiveCoreReload(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal("subscription refreshed before due")
 	}
+	before := session.revision
 	subs.updateDue(ctx, time.Now().Add(2*time.Hour))
-	if calls.Load() != 2 || remote.starts != 2 || core.Status(ctx).Status != "running" {
+	if calls.Load() != 2 || remote.starts != 1 || session.revision != before+1 || session.subs[0].view.Status != "ok" {
+		t.Fatalf("unchanged subscription should only commit metadata: calls=%d starts=%d revision=%d", calls.Load(), remote.starts, session.revision)
+	}
+	subs.updateDue(ctx, time.Now().Add(3*time.Hour))
+	if calls.Load() != 3 || remote.starts != 2 || core.Status(ctx).Status != "running" {
 		t.Fatal("due subscription was not refreshed into the running core")
 	}
 }

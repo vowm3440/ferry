@@ -40,7 +40,7 @@ func TestResolveAppGroupsPreserveProcessPreconditions(t *testing.T) {
 	r := spec.Rule{ID: "r", Name: "先解析", Enabled: true, Network: "tcp", Action: "direct", ResolveBefore: true,
 		Apps: []string{"@group:browsers", "edge.exe"}, Hosts: []string{"example.com", "203.0.113.0/24"}, Ports: []string{"443"}}
 	value, err := BuildResolve(s, r)
-	if err != nil || value["server"] != "__dns_direct" {
+	if err != nil || value["server"] != "__dns_remote" {
 		t.Fatalf("resolve: %v, %v", value, err)
 	}
 	matchCompiled(t, value, []matchCase{

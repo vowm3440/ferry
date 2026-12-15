@@ -1,22 +1,16 @@
 package compile
 
 import (
-	"encoding/json"
-	"errors"
-	"ferry/internal/core/policy"
 	"ferry/internal/spec"
-	specpolicy "ferry/internal/spec/policy"
+	"maps"
 )
 
-func compileOutbounds(s spec.RunSpec, bridges map[string]BridgeEndpoint) ([]any, []any, error) {
-	result := make([]any, 0, len(s.Nodes)+len(s.Groups)+2)
+func compileOutbounds(nodes []spec.ParsedNode, groups []spec.Group, bridges map[string]BridgeEndpoint) ([]any, []any) {
+	result := make([]any, 0, len(nodes)+len(groups)+2)
 	endpoints := make([]any, 0)
-	ids := make([]string, 0, len(s.Nodes))
-	for _, node := range s.Nodes {
-		item, isEndpoint, err := compileNodeOutbound(node, bridges)
-		if err != nil {
-			return nil, nil, err
-		}
+	ids := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		item, isEndpoint := compileNodeOutbound(node, bridges)
 		if isEndpoint {
 			endpoints = append(endpoints, item)
 		} else {
@@ -24,53 +18,40 @@ func compileOutbounds(s spec.RunSpec, bridges map[string]BridgeEndpoint) ([]any,
 		}
 		ids = append(ids, node.ID)
 	}
-	if len(s.Groups) == 0 {
+	if len(groups) == 0 {
 		result = append(result, map[string]any{"type": "selector", "tag": ProxyTag, "outbounds": ids, "default": ids[0], "interrupt_exist_connections": true})
 	}
-	for _, group := range s.Groups {
+	for _, group := range groups {
 		result = append(result, compileGroup(group))
 	}
 	result = append(result, map[string]any{"type": "direct", "tag": "__direct"})
-	if usesBlockOutbound(s.Groups) {
+	if usesBlockOutbound(groups) {
 		result = append(result, map[string]any{"type": "block", "tag": "__block"})
 	}
-	return result, endpoints, nil
+	return result, endpoints
 }
 
-func compileNodeOutbound(node spec.Node, bridges map[string]BridgeEndpoint) (any, bool, error) {
-	data, err := policy.SanitizeOutbound(node.Outbound)
-	if err != nil {
-		return nil, false, err
-	}
-	var outbound map[string]any
-	if json.Unmarshal(data, &outbound) != nil {
-		return nil, false, errors.New("节点配置无效")
-	}
-	detour, err := node.EffectiveDetour()
-	if err != nil {
-		return nil, false, err
-	}
-	if specpolicy.OutboundNeedsXrayBridge(outbound) {
+func compileNodeOutbound(node spec.ParsedNode, bridges map[string]BridgeEndpoint) (map[string]any, bool) {
+	if node.Bridge != "" {
 		if ep, ok := bridges[node.ID]; ok {
 			return map[string]any{
 				"type": "socks", "tag": node.ID, "version": "5",
 				"server": "127.0.0.1", "server_port": ep.Port,
 				"username": ep.Username, "password": ep.Password,
-			}, false, nil
+			}, false
 		}
-		return map[string]any{"type": "block", "tag": node.ID}, false, nil
+		return map[string]any{"type": "block", "tag": node.ID}, false
 	}
-	if outbound["type"] == "wireguard" {
-		return compileWireGuardEndpoint(node.ID, outbound, detour), true, nil
+	if node.Kind == "wireguard" {
+		return compileWireGuardEndpoint(node.ID, node.Fields, node.Detour), true
 	}
+	outbound := maps.Clone(node.Fields)
 	outbound["tag"] = node.ID
 	migrateLegacyDomainStrategy(outbound)
-	if detour != "" {
-		outbound["detour"] = detour
-	} else {
-		delete(outbound, "detour")
+	if node.Detour != "" {
+		outbound["detour"] = node.Detour
 	}
-	return outbound, false, nil
+	return outbound, false
 }
 
 func migrateLegacyDomainStrategy(o map[string]any) {
@@ -101,18 +82,14 @@ func usesBlockOutbound(groups []spec.Group) bool {
 
 func compileWireGuardEndpoint(tag string, o map[string]any, detour string) map[string]any {
 	peers := []any{}
-	if rawPeers, ok := o["peers"].([]any); ok && len(rawPeers) > 0 {
+	if rawPeers, ok := o["peers"].([]any); ok {
 		for _, item := range rawPeers {
-			if p, ok := item.(map[string]any); ok {
-				cp := map[string]any{}
-				for k, v := range p {
-					cp[k] = v
-				}
-				if _, hasAllowed := cp["allowed_ips"]; !hasAllowed {
-					cp["allowed_ips"] = []string{"0.0.0.0/0", "::/0"}
-				}
-				peers = append(peers, cp)
+			peer := item.(map[string]any)
+			if _, hasAllowed := peer["allowed_ips"]; !hasAllowed {
+				peer = maps.Clone(peer)
+				peer["allowed_ips"] = []string{"0.0.0.0/0", "::/0"}
 			}
+			peers = append(peers, peer)
 		}
 	} else {
 		peer := map[string]any{

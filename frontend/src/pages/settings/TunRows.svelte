@@ -39,7 +39,7 @@
   const canTun = $derived(caps.has(CAP_TUN));
   const canSelfHeal = $derived(caps.has(CAP_TUN_SELFHEAL));
   const svc = $derived(system.service);
-  const busy = $derived(system.serviceAction !== '');
+  const busy = $derived(system.serviceBusy);
 
   const svcLabel = $derived.by<string>(() => {
     if (svc === null) return tr('检测中…', 'Checking…');
@@ -149,6 +149,7 @@
   }
 
   async function runService(action: Exclude<ServiceAction, ''>): Promise<void> {
+    if (busy) return;
     const result = await system.runServiceAction(action);
     if (!result.ok) {
       toasts.error(result.message);
@@ -186,7 +187,11 @@
   <SettingRow title={tr('系统服务', 'System Service')} wide>
     <div class="svc-actions">
       <span class="chip">{svcLabel}</span>
-      {#if !svc?.installed}
+      {#if svc === null}
+        <button type="button" class="btn sm" disabled={busy} onclick={() => void system.refresh()}>
+          {tr('重新检测', 'Check again')}
+        </button>
+      {:else if !svc.installed}
         <button type="button" class="btn sm primary" aria-disabled={busy} onclick={() => void runService('install')}>
           {system.serviceAction === 'install' ? tr('安装中…', 'Installing…') : tr('安装服务', 'Install Service')}
         </button>

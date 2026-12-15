@@ -24,10 +24,8 @@ func TestRouterReadOnlyPollsNeverWakeServiceAndStartDoes(t *testing.T) {
 	defer stop()
 
 	r := NewRouter(filepath.Join(t.TempDir(), "ferry-core.exe"))
-	r.findService = func() (ServiceInfo, InstallPaths, ClientAuth, bool) {
-		return ServiceInfo{Installed: true, Running: running.Load(), StartType: "auto", PID: uint32(os.Getpid())},
-			InstallPaths{ServiceCorePath: `C:\ProgramData\Ferry\service\ferry-core.exe`},
-			ClientAuth{CoreExeSHA256: tok, Token: tok}, true
+	r.findService = func() serviceProbe {
+		return fixtureService(ServiceInfo{Installed: true, Running: running.Load(), StartType: "auto", PID: uint32(os.Getpid())}, InstallPaths{ServiceCorePath: `C:\ProgramData\Ferry\service\ferry-core.exe`}, ClientAuth{CoreExeSHA256: tok, Token: tok})
 	}
 	r.wakeService = func(string) error {
 		wakes.Add(1)
@@ -73,10 +71,8 @@ func TestRouterStatusSyncsActiveFlagForReconnectedService(t *testing.T) {
 	defer stop()
 
 	r := NewRouter(filepath.Join(t.TempDir(), "ferry-core.exe"))
-	r.findService = func() (ServiceInfo, InstallPaths, ClientAuth, bool) {
-		return ServiceInfo{Installed: true, Running: true, StartType: "auto", PID: uint32(os.Getpid())},
-			InstallPaths{ServiceCorePath: `C:\ProgramData\Ferry\service\ferry-core.exe`},
-			ClientAuth{CoreExeSHA256: tok, Token: tok}, true
+	r.findService = func() serviceProbe {
+		return fixtureService(ServiceInfo{Installed: true, Running: true, StartType: "auto", PID: uint32(os.Getpid())}, InstallPaths{ServiceCorePath: `C:\ProgramData\Ferry\service\ferry-core.exe`}, ClientAuth{CoreExeSHA256: tok, Token: tok})
 	}
 	r.dialService = func(expectedPID uint32, _ InstallPaths, auth ClientAuth) (*Client, error) {
 		v := &fakeVerifier{allowClient: true, allowServer: true}
@@ -106,13 +102,11 @@ func TestRouterCloseStillStopsServiceAfterTransientSCMDrop(t *testing.T) {
 	var scmAvailable atomic.Bool
 	scmAvailable.Store(true)
 	r := NewRouter(filepath.Join(t.TempDir(), "ferry-core.exe"))
-	r.findService = func() (ServiceInfo, InstallPaths, ClientAuth, bool) {
+	r.findService = func() serviceProbe {
 		if !scmAvailable.Load() {
-			return ServiceInfo{}, InstallPaths{}, ClientAuth{}, false
+			return serviceProbe{}
 		}
-		return ServiceInfo{Installed: true, Running: true, StartType: "auto", PID: uint32(os.Getpid())},
-			InstallPaths{ServiceCorePath: `C:\ProgramData\Ferry\service\ferry-core.exe`},
-			ClientAuth{CoreExeSHA256: tok, Token: tok}, true
+		return fixtureService(ServiceInfo{Installed: true, Running: true, StartType: "auto", PID: uint32(os.Getpid())}, InstallPaths{ServiceCorePath: `C:\ProgramData\Ferry\service\ferry-core.exe`}, ClientAuth{CoreExeSHA256: tok, Token: tok})
 	}
 	r.dialService = func(expectedPID uint32, _ InstallPaths, auth ClientAuth) (*Client, error) {
 		v := &fakeVerifier{allowClient: true, allowServer: true}

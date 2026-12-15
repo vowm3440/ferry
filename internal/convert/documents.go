@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-var documentKey = regexp.MustCompile(`(?m)^(proxies|proxy-groups|outbounds|endpoints|servers)\s*:`)
+var documentKey = regexp.MustCompile(`(?m)^(proxies|proxy-groups|outbounds|endpoints|servers)\s*:|^[ \t]*["']?(server|auth)["']?[ \t]*:(\s|$)`)
 
 func structuredDocument(text string) bool {
 	text = strings.TrimSpace(text)
@@ -30,6 +30,9 @@ func parseDocument(text string) (Result, error) {
 	count := 0
 	if !boundedYAML(&root, 0, &count) {
 		return Result{}, errors.New("订阅包含 YAML 别名或超过结构限制")
+	}
+	if isOMHYClient(&root) {
+		return parseOMHYClient(&root)
 	}
 	var document map[string]any
 	if root.Decode(&document) != nil {

@@ -1,9 +1,9 @@
-# Ferry 实施状态与待办盘点（2026-12-10 — `v1.1.0-alpha.1` `alpha` 预览分支）
+# Ferry 实施状态与待办盘点（2026-12-15 — `v1.1.0` 正式版）
 
 ## 已完成能力概览
 
 1. **双进程安全、~20 MB 内存治理与瘦身内核（P0 / P2 / v1.0.0）**
-   - `Ferry.exe`（Wails 3.1 + Svelte 5）与 `ferry-core.exe`（内嵌 `sing-box` 1.14.7）独立编译运行；`internal/core/boxinclude` 仅注册客户端白名单协议，剔除服务端入站、Tor、SSH、ACME 与 gRPC 守护服务；配合 `internal/memctl` 软内存上限、`.srs` 单遍加载与默认真轻量 WebView2 销毁生命周期，托盘驻留双进程总工作集保持在 **~20 MB 以内**。
+   - `Ferry.exe`（Wails 3.1 + Svelte 5）与 `ferry-core.exe`（内嵌 `sing-box` 1.14.9，默认随包附带 SHA-256 锁定 `oh-my-hysteria` v1.4.1 辅核）独立编译运行；`internal/core/boxinclude` 仅注册客户端白名单协议，剔除服务端入站、Tor、SSH、ACME 与 gRPC 守护服务；配合 `internal/memctl` 软内存上限、`.srs` 单遍加载与默认真轻量 WebView2 销毁生命周期，托盘驻留双进程总工作集保持在 **~20 MB 以内**。
    - 支持用户态子进程模式（随机命名管道 + 匿名 stdin 传递 256 位令牌）与 `FerryCore` Windows 服务模式（一次性 UAC 安装至管理员独占 `ProgramData\Ferry\service` 目录，双向核验进程 PID、授权用户 SID、句柄锁定 SHA-256 与 256 位令牌，支持可选 SPKI 签名叠加校验）。
 2. **订阅、自定义策略组、链式代理与分享互操作（P1 / P4 / v0.4.0）**
    - 支持 VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC、AnyTLS、WireGuard、SOCKS、HTTP 节点的受限白名单解析、编译与双向导出（URI / Base64 / Clash YAML / sing-box JSON / SIP008）。

@@ -13,6 +13,7 @@
   import { core } from '../lib/stores/core.svelte';
   import { nav } from '../lib/stores/nav.svelte';
   import { nodes } from '../lib/stores/nodes.svelte';
+  import { system } from '../lib/stores/system.svelte';
   import { toasts } from '../lib/stores/toasts.svelte';
   import GroupDialog from './nodes/GroupDialog.svelte';
   import GroupSection from './nodes/GroupSection.svelte';
@@ -41,11 +42,18 @@
   const filter = $derived<NodeFilter>({ query, favoritesOnly, sort });
   const groups = $derived((void i18n.locale, buildGroupViews(nodes.list, filter)));
   const hasNodes = $derived(nodes.list.groups.length > 0 || nodes.list.nodes.length > 0);
+  const missingBridges = $derived.by(() => {
+    const names = new Set<string>();
+    for (const node of nodes.list.nodes) {
+      if (node.bridgeMissing) names.add(node.needsBridge === 'omhy' ? 'oh-my-hysteria' : 'Xray');
+    }
+    return [...names].join(' / ');
+  });
   const filtering = $derived(query.trim() !== '' || favoritesOnly);
   const noMatch = $derived(filtering && groups.every((group) => group.members.length === 0));
   const selectable = $derived(!core.transitioning);
   /** 内核正在处理别的操作：相关按钮暂不响应，但不禁用，以免丢掉键盘焦点。 */
-  const coreBusy = $derived(core.pending !== null || core.transitioning);
+  const coreBusy = $derived(system.serviceBusy);
   const canLatency = $derived(caps.has(CAP_LATENCY));
   const canEditGroups = $derived(caps.has(CAP_NODE_GROUPS));
   const canDetour = $derived(caps.has(CAP_NODE_DETOUR));
@@ -281,6 +289,14 @@
         >
           {core.transitioning ? tr('处理中…', 'Working…') : tr('启动内核', 'Start Core')}
         </button>
+      </div>
+    {/if}
+
+    {#if missingBridges}
+      <div class="inline-note gap" role="status">
+        <Icon name="alert" />
+        <span class="grow">{tr(`部分节点需要 ${missingBridges} 辅核桥接。请在「设置 → 代理与入站」中配置并启用。`, `Some nodes require ${missingBridges}. Configure and enable the bridge in Settings → Proxy & Inbounds.`)}</span>
+        <button type="button" class="btn sm" onclick={() => nav.go('settings')}>{tr('前往设置', 'Open Settings')}</button>
       </div>
     {/if}
 

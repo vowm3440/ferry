@@ -42,7 +42,7 @@ func (n *Nodes) Get(_ context.Context, id string) (NodeDetail, error) {
 	if json.Indent(&pretty, node.Outbound, "", "  ") != nil {
 		pretty.Write(node.Outbound)
 	}
-	view, err := n.buildNodeView(node, nil, n.detourLabelMap())
+	view, err := n.buildNodeView(node, nil, n.detourLabelMap(), n.session.omhyReadyFunc())
 	if err != nil {
 		return NodeDetail{}, err
 	}
@@ -70,7 +70,7 @@ func (n *Nodes) SaveNode(ctx context.Context, input NodeInput) (Node, error) {
 	if err := n.session.reconfigureDeclared(ctx, next); err != nil {
 		return Node{}, err
 	}
-	return n.buildNodeView(specNode, nil, n.detourLabelMap())
+	return n.buildNodeView(specNode, nil, n.detourLabelMap(), n.session.omhyReadyFunc())
 }
 
 func (n *Nodes) CloneNode(ctx context.Context, id, newTag, detour string) (Node, error) {
@@ -100,7 +100,7 @@ func (n *Nodes) CloneNode(ctx context.Context, id, newTag, detour string) (Node,
 	if err := n.session.reconfigureDeclared(ctx, next); err != nil {
 		return Node{}, err
 	}
-	return n.buildNodeView(cloned, nil, n.detourLabelMap())
+	return n.buildNodeView(cloned, nil, n.detourLabelMap(), n.session.omhyReadyFunc())
 }
 
 func (n *Nodes) RemoveNode(ctx context.Context, id string) error {

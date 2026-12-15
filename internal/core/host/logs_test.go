@@ -1,7 +1,6 @@
 package host
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -10,9 +9,7 @@ import (
 )
 
 func TestSEC4LogRedactionHandlesSlicesAndShortSecrets(t *testing.T) {
-	s := spec.Default()
-	s.Log.Level = "debug"
-	outbound, _ := json.Marshal(map[string]any{
+	outbound := map[string]any{
 		"type":     "wireguard",
 		"password": "ab",
 		"peers": []any{
@@ -27,11 +24,10 @@ func TestSEC4LogRedactionHandlesSlicesAndShortSecrets(t *testing.T) {
 				"uuid":  "11111111-2222-3333-4444-555555555555",
 			},
 		},
-	})
-	s.Nodes = []spec.Node{{ID: "n1", Tag: "wg", Outbound: outbound}}
+	}
 
 	buf := newLogBuffer()
-	buf.configure(s)
+	buf.configure("debug", []spec.ParsedNode{{ID: "n1", Tag: "wg", Fields: outbound}})
 
 	// Slice secrets must be redacted.
 	buf.WriteMessage(log.LevelInfo, "handshake failed psk=nested-slice-psk-998877 uuid=11111111-2222-3333-4444-555555555555")
@@ -52,5 +48,51 @@ func TestSEC4LogRedactionHandlesSlicesAndShortSecrets(t *testing.T) {
 	}
 	if strings.Contains(entries[2].Message, `"ab"`) || strings.Contains(entries[2].Message, "token=1") {
 		t.Fatalf("short secrets leaked in structured log fields: %q", entries[2].Message)
+	}
+}
+
+func TestBridgeLogsUseNodeSecretRedaction(t *testing.T) {
+	buf := newLogBuffer()
+	pin := strings.Repeat("ab", 32)
+	buf.configure("error", []spec.ParsedNode{{Fields: map[string]any{
+		"password": "auth-private",
+		"obfs":     map[string]any{"password": "obfs-private"},
+		"tls":      map[string]any{"pin_sha256": pin},
+	}}})
+	buf.bridgeReporter("oh-my-hysteria")("auth-private obfs-private "+pin+" "+strings.ToUpper(pin), true)
+	entries := buf.snapshot(0, 10)
+	if len(entries) != 1 || strings.Contains(entries[0].Message, "private") || strings.Contains(strings.ToLower(entries[0].Message), pin) {
+		t.Fatal("bridge log bypassed configured secret redaction")
+	}
+}
+
+func TestBridgeLogsHideFormattedPins(t *testing.T) {
+	buf := newLogBuffer()
+	pin := strings.Repeat("ab", 32)
+	buf.configure("error", []spec.ParsedNode{{Fields: map[string]any{
+		"tls": map[string]any{"pin_sha256": pin},
+	}}})
+	for _, sep := range []string{"", ":", "-"} {
+		formatted := strings.Repeat("aB"+sep, 31) + "aB"
+		buf.bridgeReporter("oh-my-hysteria")("pinSHA256="+formatted, false)
+	}
+	entries := buf.snapshot(0, 10)
+	if len(entries) != 3 {
+		t.Fatal("missing diagnostics")
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Message, "aB") || !strings.Contains(entry.Message, "pinSHA256=") {
+			t.Fatal("formatted certificate pin was exposed or diagnostic was lost")
+		}
+	}
+}
+
+func TestBridgeLogsHideShortAuthenticationFields(t *testing.T) {
+	buf := newLogBuffer()
+	buf.configure("error", []spec.ParsedNode{{Fields: map[string]any{"password": "xz"}}})
+	buf.bridgeReporter("oh-my-hysteria")(`auth: xz {"password":"xz", "auth":"xz"} xz.example`, false)
+	entries := buf.snapshot(0, 1)
+	if len(entries) != 1 || strings.Count(entries[0].Message, "xz") != 1 || !strings.HasSuffix(entries[0].Message, "xz.example") {
+		t.Fatal("short auth value exposed or unrelated text damaged")
 	}
 }

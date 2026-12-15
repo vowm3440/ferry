@@ -13,7 +13,12 @@ type adapter struct{ core *host.Host }
 
 func (a *adapter) Status() ipc.State {
 	s := a.core.Status()
-	return ipc.State{Status: s.Status, Mode: s.Mode, UptimeMs: s.UptimeMs, MemoryBytes: s.MemoryBytes, Version: s.Version, CoreVersion: s.CoreVersion, ServiceMode: s.ServiceMode, TunEnabled: &s.TunEnabled, MixedPort: s.MixedPort, RestartCount: s.RestartCount, CoreInstanceID: s.CoreInstanceID, Error: s.Error}
+	return ipc.State{
+		Status: s.Status, Mode: s.Mode, UptimeMs: s.UptimeMs, MemoryBytes: s.MemoryBytes,
+		Version: s.Version, CoreVersion: s.CoreVersion, ServiceMode: s.ServiceMode,
+		TunEnabled: &s.TunEnabled, MixedPort: s.MixedPort, RestartCount: s.RestartCount,
+		CoreInstanceID: s.CoreInstanceID, StartupDigest: s.StartupDigest, LogLevel: s.LogLevel, Error: s.Error,
+	}
 }
 
 func (a *adapter) Start(ctx context.Context, raw json.RawMessage) error {

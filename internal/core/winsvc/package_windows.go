@@ -4,6 +4,7 @@ package winsvc
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"ferry/internal/instance"
 	"ferry/internal/ipc"
 	"ferry/internal/wintrust"
+	"ferry/internal/xraypin"
 	"golang.org/x/sys/windows"
 )
 
@@ -73,7 +75,39 @@ func stagePackage(core, installDir string) (*packageUpdate, error) {
 		p.changes = append(p.changes, change)
 		p.digests = append(p.digests, digest)
 	}
+	if change, digest, ok, err := stageOptionalPackageOMHY(core, installDir, dir, xraypin.BundledOMHYSHA256); err != nil {
+		return nil, errors.Join(err, removePackageStage(dir, p.stageID))
+	} else if ok {
+		p.changes = append(p.changes, change)
+		p.digests = append(p.digests, digest)
+	}
 	return p, nil
+}
+
+func stageOptionalPackageOMHY(core, installDir, stageDir, expectedSHA256 string) (fileChange, string, bool, error) {
+	name := xraypin.BundledOMHYFilename
+	src := filepath.Join(filepath.Dir(core), name)
+	info, err := os.Lstat(src)
+	if os.IsNotExist(err) || (err == nil && !info.Mode().IsRegular()) {
+		return fileChange{}, "", false, nil
+	}
+	if err != nil {
+		return fileChange{}, "", false, err
+	}
+	change := fileChange{
+		live:      filepath.Join(installDir, name),
+		candidate: filepath.Join(stageDir, name),
+		backup:    filepath.Join(stageDir, name+".previous"),
+	}
+	digest, err := copyFileDigest(src, change.candidate)
+	if err != nil {
+		return fileChange{}, "", false, err
+	}
+	if subtle.ConstantTimeCompare([]byte(digest), []byte(expectedSHA256)) != 1 {
+		_ = os.Remove(change.candidate)
+		return fileChange{}, "", false, nil
+	}
+	return change, digest, true, nil
 }
 
 func removePackageStage(dir string, expected diskIdentity) error {
@@ -100,7 +134,10 @@ func cleanPackagePayload(dir string, expected diskIdentity) error {
 	if err != nil || current != expected {
 		return errors.New("暂存安装目录已被替换")
 	}
-	for _, name := range []string{"Ferry.exe", "ferry-core.exe", "Ferry.exe.previous", "ferry-core.exe.previous"} {
+	for _, name := range []string{
+		"Ferry.exe", "ferry-core.exe", xraypin.BundledOMHYFilename,
+		"Ferry.exe.previous", "ferry-core.exe.previous", xraypin.BundledOMHYFilename + ".previous",
+	} {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
 			return err
 		}

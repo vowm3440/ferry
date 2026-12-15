@@ -5,11 +5,13 @@
   import Icon from '../lib/components/Icon.svelte';
   import { i18n, tr } from '../lib/i18n/index.svelte';
   import { watchSections } from '../lib/scrollspy';
-  import { isValidMtu, parsePort, sameSettings, userAgentError, withAutomationOff } from '../lib/settings-view';
+  import { isOMHYBridgeActive, isValidMtu, parsePort, sameSettings, userAgentError, withAutomationOff } from '../lib/settings-view';
   import { caps } from '../lib/stores/caps.svelte';
   import { connection } from '../lib/stores/connection.svelte';
   import { core } from '../lib/stores/core.svelte';
+  import { nodes } from '../lib/stores/nodes.svelte';
   import { settings } from '../lib/stores/settings.svelte';
+  import { subs } from '../lib/stores/subs.svelte';
   import { toasts } from '../lib/stores/toasts.svelte';
   import { persistenceNote } from '../lib/system-view';
   import AboutRows from './settings/AboutRows.svelte';
@@ -157,6 +159,10 @@
     saveError = '';
     const candidate: SettingsValue = { ...base, mixedPort: resolvedPort };
     const payload = caps.has(CAP_AUTOMATION) ? candidate : withAutomationOff(candidate);
+    const bridgeChanged = isOMHYBridgeActive(payload) !== isOMHYBridgeActive(settings.value)
+      || Boolean(payload.omhyBridge?.enabled) !== Boolean(settings.value?.omhyBridge?.enabled)
+      || Boolean(payload.omhyBridge?.disabled) !== Boolean(settings.value?.omhyBridge?.disabled)
+      || Boolean(payload.xrayBridge?.enabled) !== Boolean(settings.value?.xrayBridge?.enabled);
     const backend = connection.backend;
     const result = await settings.save(payload);
     if (backend !== connection.backend) return false;
@@ -165,6 +171,7 @@
       toasts.error(result.message);
       return false;
     }
+    if (bridgeChanged) await Promise.all([nodes.refresh(), subs.refresh()]);
     if (settings.error !== '') {
       saveError = tr(`设置已提交，但重新读取失败：${settings.error}`, `Settings saved, but reload failed: ${settings.error}`);
       return false;
@@ -235,6 +242,7 @@
             onChange={setDraft}
             onPortText={setPortText}
             onCommit={commitDraft}
+            commitError={saveError}
           />
         </SettingSection>
         <SettingSection id="set-dns" title={tr('DNS 与分流', 'DNS & Split Resolution')}>

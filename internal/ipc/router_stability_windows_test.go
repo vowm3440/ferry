@@ -201,11 +201,8 @@ func TestRouterCloseStopsActiveServiceAndExitedDetectsServicePIDChange(t *testin
 	var usePipe2 atomic.Bool
 
 	r := NewRouter(filepath.Join(t.TempDir(), "ferry-core.exe"))
-	r.findService = func() (ServiceInfo, InstallPaths, ClientAuth, bool) {
-		return ServiceInfo{Installed: true, Running: true, StartType: "auto", PID: pid.Load()},
-			InstallPaths{ServiceCorePath: `C:\ProgramData\Ferry\service\ferry-core.exe`},
-			ClientAuth{CoreExeSHA256: tok, Token: tok},
-			true
+	r.findService = func() serviceProbe {
+		return fixtureService(ServiceInfo{Installed: true, Running: true, StartType: "auto", PID: pid.Load()}, InstallPaths{ServiceCorePath: `C:\ProgramData\Ferry\service\ferry-core.exe`}, ClientAuth{CoreExeSHA256: tok, Token: tok})
 	}
 	r.dialService = func(expectedPID uint32, _ InstallPaths, auth ClientAuth) (*Client, error) {
 		target := pipe1

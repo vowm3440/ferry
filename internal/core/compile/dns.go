@@ -9,18 +9,14 @@ import (
 	"strings"
 )
 
-func compileDNS(s spec.RunSpec) map[string]any {
-	servers := compileDNSServers(s)
+func compileDNS(s spec.RunSpec, nodes []spec.ParsedNode) map[string]any {
+	servers, rules := initialDNSConfig(s, nodes)
 	inbounds, qtypes := fakeIPTargets(s)
-	rules := []any{}
-	if hostsSrv, hostsRule := compileDNSHosts(s.DNS.Hosts); hostsSrv != nil {
-		servers = append(servers, hostsSrv)
-		rules = append(rules, hostsRule)
-	}
 	rules = append(rules, map[string]any{"clash_mode": "direct", "action": "route", "server": "__dns_direct"})
 	if s.DNS.Mode == "fakeip" {
 		rules = append(rules,
 			map[string]any{"clash_mode": "global", "inbound": inbounds, "query_type": qtypes, "action": "route", "server": "__dns_fakeip"},
+			map[string]any{"clash_mode": "global", "inbound": inbounds, "query_type": []string{"HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"},
 			map[string]any{"clash_mode": "global", "action": "route", "server": "__dns_remote"},
 		)
 	} else {
@@ -46,6 +42,9 @@ func compileDNS(s spec.RunSpec) map[string]any {
 		}
 		servers = append(servers, compileFakeIPServer(s.DNS.Strategy))
 		rules = append(rules, map[string]any{"inbound": inbounds, "query_type": qtypes, "action": "route", "server": "__dns_fakeip"})
+		rules = append(rules, fakeIPServiceBindingRule(inbounds))
+	} else if s.Inbound.Tun.Enabled && s.DNS.Strategy == "ipv4_only" {
+		rules = append(rules, fakeIPServiceBindingRule([]string{"__tun"}))
 	}
 	return map[string]any{
 		"servers":    servers,
@@ -56,19 +55,57 @@ func compileDNS(s spec.RunSpec) map[string]any {
 	}
 }
 
+func initialDNSConfig(s spec.RunSpec, nodes []spec.ParsedNode) ([]any, []any) {
+	servers := compileDNSServers(s)
+	rules := []any{}
+	if hostsSrv, hostsRule := compileDNSHosts(s.DNS.Hosts); hostsSrv != nil {
+		servers = append(servers, hostsSrv)
+		rules = append(rules, hostsRule)
+	}
+	// Windows DNS Client may resolve a lazy bridge's server on its behalf.
+	// Resolve only those exact names before global mode or FakeIP can loop.
+	if domains := bridgeServers(s, nodes); len(domains) > 0 {
+		rules = append(rules, map[string]any{"inbound": []string{"__tun"}, "query_type": []string{"A", "AAAA"}, "domain": domains, "action": "route", "server": "__dns_direct"})
+	}
+	return servers, rules
+}
+
+func bridgeServers(s spec.RunSpec, nodes []spec.ParsedNode) []string {
+	if !s.Inbound.Tun.Enabled || (!s.OMHYBridge.Enabled && !s.XrayBridge.Enabled) {
+		return nil
+	}
+	var domains []string
+	seen := map[string]bool{}
+	for _, node := range nodes {
+		if !(s.OMHYBridge.Enabled && node.Bridge == "omhy") && !(s.XrayBridge.Enabled && node.Bridge == "xray") {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSuffix(node.Fields["server"].(string), "."))
+		if _, err := netip.ParseAddr(host); err != nil && !seen[host] {
+			domains = append(domains, host)
+			seen[host] = true
+		}
+	}
+	return domains
+}
+
+func fakeIPServiceBindingRule(inbounds []string) map[string]any {
+	return map[string]any{"inbound": inbounds, "query_type": []string{"HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"}
+}
+
 func compileDNSServers(s spec.RunSpec) []any {
 	directSrv, directNeeds := dnsServer(s.DNS.Direct, "__dns_direct", "__direct", "__dns_bootstrap")
 	bootstrapTag := "__dns_bootstrap"
 	if !directNeeds && s.DNS.Direct != "local" {
 		bootstrapTag = "__dns_direct"
 	}
-	remoteSrv, remoteNeeds := dnsServer(s.DNS.Remote, "__dns_remote", defaultProxy(s), bootstrapTag)
+	remoteSrv, remoteNeeds := dnsServer(s.DNS.Remote, "__dns_remote", DefaultProxy(s), bootstrapTag)
 	needsBootstrap := directNeeds || (bootstrapTag == "__dns_bootstrap" && remoteNeeds)
 	servers := []any{remoteSrv, directSrv}
 	for _, srv := range s.DNS.Servers {
 		detour := "__direct"
 		if srv.Detour == "proxy" {
-			detour = defaultProxy(s)
+			detour = DefaultProxy(s)
 		}
 		compiledSrv, srvNeeds := dnsServer(srv.Address, customDNSTag(srv.ID), detour, bootstrapTag)
 		if srvNeeds && bootstrapTag == "__dns_bootstrap" {

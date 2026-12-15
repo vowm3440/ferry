@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -79,6 +80,8 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 	cfg.BlockQUIC = true
 	cfg.BlockWebRTC = true
 	cfg.DefaultInterface = "WLAN"
+	bridge := spec.XrayBridgeConfig{Enabled: true, BinaryPath: filepath.Join(t.TempDir(), "oh-my-hysteria.exe"), SHA256: strings.Repeat("ab", 32)}
+	cfg.OMHYBridge = bridge
 	cfg.GitHubMirror = "https://ghfast.top/"
 	disableIntranet := false
 	cfg.AutoSceneEnabled = true
@@ -94,6 +97,16 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 	if err := settings.Set(ctx, cfg); err != nil {
 		t.Fatalf("Settings.Set: %v", err)
 	}
+	checkBridge := func(step string) {
+		t.Helper()
+		v, err := settings.Get(ctx)
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		if err != nil || v.OMHYBridge != bridge || session.config.OMHYBridge != bridge {
+			t.Fatalf("%s lost OMHY bridge settings: %v", step, err)
+		}
+	}
+	checkBridge("Settings.Set")
 
 	// Property 1: Settings.Set preserved Tun.Enabled, Aliases, Detours, Dynamic Fallback Group, Hosts, Mirror.
 	session.mu.Lock()
@@ -127,6 +140,7 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 		t.Fatal("Settings.SetTheme accepted invalid theme")
 	}
 	afterTheme, _ := settings.Get(ctx)
+	checkBridge("Settings.SetTheme")
 	if afterTheme.Theme != "dark" {
 		t.Fatalf("Settings.SetTheme did not persist theme: got %q", afterTheme.Theme)
 	}
@@ -143,6 +157,7 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 		t.Fatalf("EvaluateScene: %v", err)
 	}
 	gotCfg, _ := settings.Get(ctx)
+	checkBridge("EvaluateScene")
 	for _, dr := range gotCfg.DNS.Rules {
 		if dr.ID == "dns-preset-cn" && !dr.Enabled {
 			t.Fatal("EvaluateScene(EnableIntranetDNS=false) wrongly disabled domestic dns-preset-cn rule")
@@ -166,10 +181,32 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 	if _, err := rules.ImportPack(ctx, packJSON, "prepend"); err != nil {
 		t.Fatalf("ImportPack: %v", err)
 	}
+	checkBridge("ImportPack")
+	// Property 4: OMHYBridge.Disabled survives partial view updates and Settings.Set ignores read-only OMHYBundledReady.
+	disabledBridge := spec.XrayBridgeConfig{Disabled: true}
+	cfg2, err := settings.Get(ctx)
+	if err != nil {
+		t.Fatalf("Settings.Get for disabled bridge: %v", err)
+	}
+	cfg2.OMHYBridge = disabledBridge
+	cfg2.OMHYBundledReady = true
+	if err := settings.Set(ctx, cfg2); err != nil {
+		t.Fatalf("Settings.Set disabled bridge: %v", err)
+	}
+	if err := settings.SetTheme(ctx, "light"); err != nil {
+		t.Fatalf("Settings.SetTheme after disabled bridge: %v", err)
+	}
+	afterDisabled, err := settings.Get(ctx)
+	if err != nil || afterDisabled.OMHYBridge != disabledBridge {
+		t.Fatalf("OMHYBridge.Disabled lost across partial view update: %+v err=%v", afterDisabled.OMHYBridge, err)
+	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	if !session.config.Inbound.Tun.Enabled {
 		t.Fatal("ImportPack zeroed Inbound.Tun.Enabled")
+	}
+	if session.config.OMHYBridge != disabledBridge || session.settings.OMHYBundledReady {
+		t.Fatalf("disabled OMHY bridge or read-only bundled flag corrupted: cfg=%+v ready=%v", session.config.OMHYBridge, session.settings.OMHYBundledReady)
 	}
 	if len(session.config.Nodes) != 2 || session.config.Nodes[1].ID != n2.ID || session.config.Nodes[1].Detour != n1.ID {
 		t.Fatalf("ImportPack altered nodes: %+v", session.config.Nodes)
@@ -272,6 +309,7 @@ func TestTunZeroSpuriousRestartOnRouteChatter(t *testing.T) {
 	rt.fingerprintFn = func() netmon.NetworkFingerprint { return stableFP }
 	rt.lastFingerprint = stableFP
 	session.mu.Unlock()
+	session.SetServiceController(&fakeServiceController{installed: true, running: true})
 	if err := session.startConfig(ctx, session.config); err != nil {
 		t.Fatalf("initial start: %v", err)
 	}

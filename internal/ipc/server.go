@@ -74,17 +74,16 @@ func registerExtraRoutes(mux *http.ServeMux, b Backend) {
 }
 
 func authenticated(token string, next http.Handler) http.Handler {
-	slots := make(chan struct{}, 8)
+	slots := make(chan struct{}, requestConcurrencyLimit)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if len(token) != 64 || subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
 			writeError(w, 401, "内核连接未授权")
 			return
 		}
-		select {
-		case slots <- struct{}{}:
+		if acquireRequestSlot(slots, r) {
 			defer func() { <-slots }()
-		default:
+		} else {
 			writeError(w, 429, "内核忙，请稍后重试")
 			return
 		}

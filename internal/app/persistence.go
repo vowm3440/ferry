@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 
 	"ferry/internal/spec"
@@ -105,6 +106,9 @@ func (s *Session) commit(state savedSession) error {
 }
 
 func (s *Session) apply(state savedSession) {
+	if !slices.Equal(s.config.RuleSets, state.Config.RuleSets) {
+		s.invalidateRuleSetSyncLocked()
+	}
 	s.bootPrefs = state.BootPreferences
 	s.config, s.settings = state.Config.Clone(), state.Settings.clone()
 	s.favorites, s.selected = maps.Clone(state.Favorites), maps.Clone(state.Selected)

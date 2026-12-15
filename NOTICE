@@ -7,3 +7,12 @@ Ferry is an independent project and is not affiliated with sing-box.
 Other dependency notices and licenses remain in the respective upstream
 modules identified by go.mod/go.sum and frontend/pnpm-lock.yaml. Distribution
 packaging must include applicable notices and corresponding source.
+
+Bundled geographic rule sets are sourced from SagerNet/sing-geosite,
+SagerNet/sing-geoip, and MetaCubeX/meta-rules-dat. Their source project and
+license are recorded per asset in internal/core/rulesets/bundled/manifest.json.
+The bundled rule data is distributed under the listed upstream license terms.
+
+Bundled oh-my-hysteria (v1.4.1, optional companion binary) is an upstream
+auxiliary Hysteria2-extension client licensed under MIT-0 / MIT. Ferry is an
+independent project and is not affiliated with oh-my-hysteria.

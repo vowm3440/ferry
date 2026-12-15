@@ -54,7 +54,11 @@ func clashDraft(raw map[string]any) (draft, string) {
 }
 
 func validateClashKeys(raw map[string]any) string {
-	known := strings.Fields("name type server port ports hop-interval hop-interval-max bbr-profile disable-chrome-parrot uuid username password version psk userkey reuse obfs-opts flow encryption packet-encoding cipher alterId tls skip-cert-verify servername sni alpn client-fingerprint reality-opts ech-opts tls-fragment network ws-opts ws-path ws-headers grpc-opts h2-opts http-opts httpupgrade-opts xhttp-opts splithttp-opts udp udp-over-tcp udp-over-tcp-version plugin plugin-opts smux tfo mptcp ip-version obfs obfs-password up down congestion-controller udp-relay-mode zero-rtt-handshake reduce-rtt disable-sni heartbeat heartbeat-interval idle-session-check-interval idle-session-timeout min-idle-session ip ipv6 private-key public-key pre-shared-key reserved mtu persistent-keepalive workers peers dialer-proxy")
+	known := strings.Fields("name type server port uuid username password version psk userkey reuse obfs-opts flow encryption packet-encoding cipher alterId tls skip-cert-verify servername sni alpn client-fingerprint reality-opts ech-opts tls-fragment network ws-opts ws-path ws-headers grpc-opts h2-opts http-opts httpupgrade-opts xhttp-opts splithttp-opts udp udp-over-tcp udp-over-tcp-version plugin plugin-opts smux tfo mptcp ip-version congestion-controller udp-relay-mode zero-rtt-handshake reduce-rtt disable-sni heartbeat heartbeat-interval idle-session-check-interval idle-session-timeout min-idle-session ip ipv6 private-key public-key pre-shared-key reserved mtu persistent-keepalive workers peers dialer-proxy")
+	if clashKind(raw["type"]) == "hysteria2" {
+		known = append(known, strings.Fields("ports mport obfs obfs-password gecko-min-packet-size gecko-max-packet-size up down upmbps downmbps")...)
+		known = append(known, hysteriaOptionKeys...)
+	}
 	for key := range raw {
 		if !containsKey(known, key) {
 			return "节点含当前不支持的 Clash 字段"
@@ -80,6 +84,9 @@ func clashUDP(o, raw map[string]any) string {
 
 func clashKind(value any) string {
 	kind, _ := value.(string)
+	if kind == "hy2" {
+		return "hysteria2"
+	}
 	if kind == "ss" {
 		return "shadowsocks"
 	}
@@ -92,8 +99,6 @@ func clashKind(value any) string {
 func clashExtras(o, raw map[string]any, kind string) string {
 	for key, required := range map[string]string{
 		"flow": "vless", "encryption": "vless",
-		"obfs": "hysteria2", "obfs-password": "hysteria2", "up": "hysteria2", "down": "hysteria2", "ports": "hysteria2", "hop-interval": "hysteria2",
-		"hop-interval-max": "hysteria2", "bbr-profile": "hysteria2", "disable-chrome-parrot": "hysteria2",
 		"congestion-controller": "tuic", "udp-relay-mode": "tuic", "zero-rtt-handshake": "tuic", "reduce-rtt": "tuic", "heartbeat": "tuic", "heartbeat-interval": "tuic",
 		"idle-session-check-interval": "anytls", "idle-session-timeout": "anytls", "min-idle-session": "anytls",
 		"psk": "snell", "userkey": "snell", "reuse": "snell", "obfs-opts": "snell",
@@ -249,6 +254,9 @@ func clashTLS(o, raw map[string]any, kind string) string {
 		enabled = flag
 	}
 	if !enabled {
+		if _, exists := raw["ech-opts"]; exists {
+			return "TLS 未启用但提供了 ECH 参数"
+		}
 		if raw["reality-opts"] != nil {
 			return "TLS 未启用但提供了 Reality 参数"
 		}
@@ -337,21 +345,33 @@ func clashTLSFields(tls, raw map[string]any) string {
 		}
 	}
 	if echRaw, exists := raw["ech-opts"]; exists {
-		if ech, ok := echRaw.(map[string]any); ok {
-			mapped := map[string]any{}
-			if en, ok := ech["enable"].(bool); ok {
-				mapped["enabled"] = en
+		return clashECH(tls, echRaw)
+	}
+	return ""
+}
+
+func clashECH(tls map[string]any, raw any) string {
+	opts, ok := raw.(map[string]any)
+	if !ok || len(opts) == 0 {
+		return "Clash ECH 参数无效"
+	}
+	ech := map[string]any{"enabled": true}
+	for key, value := range opts {
+		switch key {
+		case "enable":
+			enabled, ok := value.(bool)
+			if !ok {
+				return "Clash ECH 开关无效"
 			}
-			if cfg, ok := ech["config"].(string); ok && cfg != "" {
-				mapped["config"] = []string{cfg}
-			} else if cfgList, ok := ech["config"].([]any); ok {
-				mapped["config"] = cfgList
-			}
-			if len(mapped) > 0 {
-				tls["ech"] = mapped
-			}
+			ech["enabled"] = enabled
+		case "config":
+			// SanitizeOutbound validates and normalizes the inline config for every source.
+			ech["config"] = value
+		default:
+			return "Clash ECH 含不支持的字段"
 		}
 	}
+	tls["ech"] = ech
 	return ""
 }
 

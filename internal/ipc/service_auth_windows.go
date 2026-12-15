@@ -42,9 +42,13 @@ func GenerateServiceToken() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-// HashFileLocked opens path with FILE_SHARE_READ only so the file cannot be
-// replaced or modified while the returned release handle remains open.
+// HashFileLocked resolves parent aliases and locks the physical directory chain
+// and file. The final file component remains subject to wintrust reparse checks.
 func HashFileLocked(path string) (digest, finalPath string, release func() error, err error) {
+	path, err = resolveGUIImagePath(path)
+	if err != nil {
+		return "", "", nil, err
+	}
 	file, err := wintrust.Open(path)
 	if err != nil {
 		return "", "", nil, err

@@ -27,7 +27,7 @@ func NewClient(credentials Credentials) *Client {
 func NewClientWithDialer(token string, dial func(context.Context) (net.Conn, error)) *Client {
 	transport := &http.Transport{
 		DialContext:           func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) },
-		MaxConnsPerHost:       4,
+		MaxConnsPerHost:       8,
 		MaxIdleConnsPerHost:   2,
 		IdleConnTimeout:       5 * time.Minute,
 		ResponseHeaderTimeout: 15 * time.Second,

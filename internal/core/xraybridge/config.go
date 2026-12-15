@@ -6,22 +6,19 @@ package xraybridge
 import (
 	"encoding/json"
 	"errors"
-	"ferry/internal/spec"
 	"fmt"
 	"strings"
+
+	"ferry/internal/core/auxbridge"
+	"ferry/internal/spec"
 )
 
 // Endpoint describes one authenticated loopback SOCKS5 bridge target.
-type Endpoint struct {
-	NodeID   string
-	Port     uint16
-	Username string
-	Password string
-}
+type Endpoint = auxbridge.Endpoint
 
 // BuildConfig builds a minimal, loopback-only Xray JSON configuration for the
 // given bridged nodes. Credentials and config are piped over stdin, never disk.
-func BuildConfig(nodes []spec.Node, endpoints []Endpoint) ([]byte, error) {
+func BuildConfig(nodes []spec.ParsedNode, endpoints []Endpoint) ([]byte, error) {
 	if len(nodes) == 0 || len(nodes) != len(endpoints) {
 		return nil, errors.New("Xray 桥接节点与端口数量不匹配")
 	}
@@ -69,23 +66,21 @@ func buildSocksInbound(tag string, ep Endpoint) map[string]any {
 	}
 }
 
-func buildXrayOutbound(tag string, node spec.Node) (map[string]any, error) {
-	var o map[string]any
-	if err := json.Unmarshal(node.Outbound, &o); err != nil {
-		return nil, errors.New("无法解析 Xray 桥接节点配置")
+func buildXrayOutbound(tag string, node spec.ParsedNode) (map[string]any, error) {
+	if node.Bridge != "xray" || node.Detour != "" {
+		return nil, errors.New("Xray 桥接节点配置无效")
 	}
-	kind, _ := o["type"].(string)
-	server, _ := o["server"].(string)
-	port, _ := o["server_port"].(float64)
-	settings, err := buildProtocolSettings(kind, server, int(port), o)
+	server := node.Fields["server"].(string)
+	port := int(node.Fields["server_port"].(float64))
+	settings, err := buildProtocolSettings(node.Kind, server, port, node.Fields)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{
 		"tag":            tag,
-		"protocol":       kind,
+		"protocol":       node.Kind,
 		"settings":       settings,
-		"streamSettings": buildStreamSettings(o),
+		"streamSettings": buildStreamSettings(node.Fields),
 	}, nil
 }
 

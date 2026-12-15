@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"slices"
@@ -13,6 +12,7 @@ import (
 
 	"ferry/internal/ipc"
 	"ferry/internal/spec"
+	"ferry/internal/spec/policy"
 	"ferry/internal/telemetry"
 )
 
@@ -36,7 +36,7 @@ func (c *Core) LatencyTestWithMode(ctx context.Context, ids []string, mode strin
 		return nil, err
 	}
 	if len(testable) == 0 && skipped > 0 {
-		return nil, errors.New("所选节点为纯 UDP（Hysteria2/TUIC/WireGuard）或链式代理节点，不支持 TCP 握手测速，请启动内核后使用 HTTP 测速")
+		return nil, errors.New("所选节点为纯 UDP（Hysteria2/oh-my-hysteria/TUIC/WireGuard）或链式代理节点，不支持 TCP 握手测速，请启动内核后使用 HTTP 测速")
 	}
 	c.session.markTesting(testable)
 	result := probeTCPTargets(ctx, testable, targets)
@@ -47,20 +47,42 @@ func (c *Core) LatencyTestWithMode(ctx context.Context, ids []string, mode strin
 	return result, nil
 }
 
+func bridgeDisabled(cfg spec.RunSpec, node spec.Node, bundledOMHY func() bool) bool {
+	info, err := policy.OutboundDisplay(node.Outbound)
+	return err != nil || !bridgeEnabledWith(cfg, info.Bridge, bundledOMHY)
+}
+
+func httpProbeNodes(cfg spec.RunSpec, ids []string, bundledOMHY func() bool) ([]string, error) {
+	if len(ids) == 0 || len(ids) > 1024 {
+		return nil, errors.New("请选择需要测速的节点")
+	}
+	byID := make(map[string]spec.Node, len(cfg.Nodes))
+	for _, node := range cfg.Nodes {
+		byID[node.ID] = node
+	}
+	testable := make([]string, 0, len(ids))
+	for _, id := range ids {
+		node, ok := byID[id]
+		if !ok {
+			return nil, errors.New("测速节点不存在")
+		}
+		if !bridgeDisabled(cfg, node, bundledOMHY) {
+			testable = append(testable, id)
+		}
+	}
+	if len(testable) == 0 {
+		return nil, errors.New("请先启用所选节点需要的辅核，再进行 HTTP 测速")
+	}
+	return testable, nil
+}
+
 func isTCPIncompatibleNode(node spec.Node) (string, bool) {
-	if detour, _ := node.EffectiveDetour(); detour != "" {
-		return "", true
-	}
-	var ep struct {
-		Type   string `json:"type"`
-		Server string `json:"server"`
-		Port   uint16 `json:"server_port"`
-	}
-	if json.Unmarshal(node.Outbound, &ep) != nil {
+	ep, err := policy.OutboundDisplay(node.Outbound)
+	if err != nil || node.Detour != "" || ep.Detour != "" {
 		return "", true
 	}
 	switch strings.ToLower(ep.Type) {
-	case "hysteria2", "tuic", "wireguard":
+	case "hysteria2", "oh-my-hysteria", "tuic", "wireguard":
 		return "", true
 	}
 	if ep.Server == "" || ep.Port == 0 {
@@ -149,6 +171,13 @@ func (n *Nodes) PruneTimedOut(ctx context.Context) (PruneResult, error) {
 	defer n.session.mu.Unlock()
 	next := n.session.declaredSnapshot()
 	protected := protectedNodeRefs(next.Config)
+	// A stale timeout may have come from an inert block placeholder.
+	bundledOMHY := n.session.omhyReadyFunc()
+	for _, node := range next.Config.Nodes {
+		if bridgeDisabled(next.Config, node, bundledOMHY) {
+			protected[node.ID] = true
+		}
+	}
 	removed, skipped := 0, 0
 	for _, id := range timedOut {
 		if protected[id] || !slices.ContainsFunc(next.Config.Nodes, func(node spec.Node) bool { return node.ID == id }) {
@@ -208,11 +237,14 @@ func protectedNodeRefs(cfg spec.RunSpec) map[string]bool {
 func (n *Nodes) InspectExit(ctx context.Context, nodeID string) (telemetry.ExitInfo, error) {
 	nodeID = strings.TrimSpace(nodeID)
 	n.session.mu.Lock()
-	exists := slices.ContainsFunc(n.session.config.Nodes, func(node spec.Node) bool { return node.ID == nodeID })
+	node, missing := n.session.nodeBridgeStatus(n.session.config, nodeID)
 	inspector, ok := n.session.remote.(ipc.ExitInspector)
 	n.session.mu.Unlock()
-	if !exists {
+	if node.ID == "" {
 		return telemetry.ExitInfo{}, errors.New("节点不存在")
+	}
+	if missing != "" {
+		return telemetry.ExitInfo{}, bridgeRequiredError(missing)
 	}
 	if !ok {
 		return telemetry.ExitInfo{}, errors.New("当前内核不支持出口体检")

@@ -4,25 +4,35 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"ferry/internal/spec"
 	"fmt"
-	"gopkg.in/yaml.v3"
+	"strconv"
 	"strings"
 	"time"
+
+	"ferry/internal/spec"
+	"ferry/internal/spec/policy"
+	"gopkg.in/yaml.v3"
 )
 
 func Export(nodes []spec.Node, groups []spec.Group, format string) (string, error) {
 	config := spec.Default()
 	config.Nodes = nodes
 	config.Groups = groups
-	if len(nodes) == 0 || config.Validate() != nil {
+	parsed, err := config.ValidateAndParse()
+	if err != nil || len(parsed.Nodes) == 0 {
+		if format == "uri" || format == "base64" {
+			for _, node := range nodes {
+				if target, err := node.EffectiveDetour(); (target != "" || err != nil) && policy.NodeBridge(node.Outbound) == "omhy" {
+					return "", errors.New("oh-my-hysteria 不支持前置代理，请移除前置代理后使用 JSON 导出")
+				}
+			}
+		}
 		return "", errors.New("没有可导出的有效节点")
 	}
 	var result []byte
-	var err error
 	if format == "uri" || format == "base64" {
-		lines := []string{}
-		for _, node := range nodes {
+		lines := make([]string, 0, len(parsed.Nodes))
+		for _, node := range parsed.Nodes {
 			link, err := exportURI(node)
 			if err != nil {
 				return "", err
@@ -34,7 +44,7 @@ func Export(nodes []spec.Node, groups []spec.Group, format string) (string, erro
 			result = []byte(base64.StdEncoding.EncodeToString(result))
 		}
 	} else if format == "singbox" || format == "clash" {
-		document, buildErr := exportDocument(nodes, groups, format)
+		document, buildErr := exportDocument(parsed.Nodes, groups, format)
 		if buildErr != nil {
 			return "", buildErr
 		}
@@ -52,7 +62,7 @@ func Export(nodes []spec.Node, groups []spec.Group, format string) (string, erro
 	return string(result), nil
 }
 
-func exportNames(nodes []spec.Node, groups []spec.Group) map[string]string {
+func exportNames(nodes []spec.ParsedNode, groups []spec.Group) map[string]string {
 	names := map[string]string{"__direct": "DIRECT", "__block": "REJECT"}
 	used := map[string]bool{"DIRECT": true, "REJECT": true}
 	add := func(id, name string) {
@@ -74,7 +84,7 @@ func exportNames(nodes []spec.Node, groups []spec.Group) map[string]string {
 	return names
 }
 
-func exportDocument(nodes []spec.Node, groups []spec.Group, format string) (map[string]any, error) {
+func exportDocument(nodes []spec.ParsedNode, groups []spec.Group, format string) (map[string]any, error) {
 	names := exportNames(nodes, groups)
 	outbounds, endpoints, err := exportDocumentNodes(nodes, format, names)
 	if err != nil {
@@ -96,7 +106,7 @@ func exportDocument(nodes []spec.Node, groups []spec.Group, format string) (map[
 	return doc, nil
 }
 
-func exportDocumentNodes(nodes []spec.Node, format string, names map[string]string) ([]any, []any, error) {
+func exportDocumentNodes(nodes []spec.ParsedNode, format string, names map[string]string) ([]any, []any, error) {
 	outbounds, endpoints := []any{}, []any{}
 	for _, node := range nodes {
 		value, isEndpoint, err := exportNodeEntry(node, format, names)
@@ -165,17 +175,10 @@ func groupsReference(groups []spec.Group, memberID string) bool {
 	return false
 }
 
-func exportNodeEntry(node spec.Node, format string, names map[string]string) (map[string]any, bool, error) {
-	var value map[string]any
-	if json.Unmarshal(node.Outbound, &value) != nil {
-		return nil, false, errors.New("节点无法导出")
-	}
+func exportNodeEntry(node spec.ParsedNode, format string, names map[string]string) (map[string]any, bool, error) {
+	value := node.Fields
 	name := names[node.ID]
-	detourID, err := node.EffectiveDetour()
-	if err != nil {
-		return nil, false, errors.New("节点前置代理配置无效")
-	}
-	detourName := names[detourID]
+	detourName := names[node.Detour]
 	delete(value, "detour")
 	if format == "clash" {
 		mapped, err := exportClash(value)
@@ -188,7 +191,7 @@ func exportNodeEntry(node spec.Node, format string, names map[string]string) (ma
 		}
 		return mapped, false, nil
 	}
-	if value["type"] == "wireguard" {
+	if node.Kind == "wireguard" {
 		return exportWireGuardSingbox(value, name, detourName), true, nil
 	}
 	value["tag"] = name
@@ -201,6 +204,10 @@ func exportNodeEntry(node spec.Node, format string, names map[string]string) (ma
 func scalar(value any) string {
 	if value == nil {
 		return ""
+	}
+	// JSON numbers such as the maximum bandwidth must round-trip as decimals.
+	if n, ok := value.(float64); ok {
+		return strconv.FormatFloat(n, 'f', -1, 64)
 	}
 	return fmt.Sprint(value)
 }

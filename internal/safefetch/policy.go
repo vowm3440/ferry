@@ -20,11 +20,23 @@ const ProbeReplacementWarning = "分组提供的探测地址已替换为默认�
 // Normalize after deriving the group ID: persisted selection and routing rules
 // continue referring to the same group on the next subscription update.
 func NormalizeImportedProbe(target *string) bool {
-	if *target == "" || *target == DefaultProbeURL {
+	if *target == "" || *target == DefaultProbeURL || trustedConnectivityProbe(*target) {
 		return false
 	}
 	*target = DefaultProbeURL
 	return true
+}
+
+func trustedConnectivityProbe(raw string) bool {
+	switch raw {
+	case "http://www.gstatic.com/generate_204", "https://www.gstatic.com/generate_204",
+		"http://connectivitycheck.gstatic.com/generate_204", "https://connectivitycheck.gstatic.com/generate_204",
+		"http://cp.cloudflare.com/generate_204", "https://cp.cloudflare.com/generate_204",
+		"http://www.apple.com/library/test/success.html", "https://www.apple.com/library/test/success.html":
+		return true
+	default:
+		return false
+	}
 }
 
 var (

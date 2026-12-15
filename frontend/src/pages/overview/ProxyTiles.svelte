@@ -8,7 +8,8 @@
   import { settings } from '../../lib/stores/settings.svelte';
   import { system } from '../../lib/stores/system.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
-  import { sysProxyTile } from '../../lib/system-view';
+  import { sysProxyTile, tunTile } from '../../lib/system-view';
+  import TunControls from './TunControls.svelte';
 
   const tile = $derived(
     (void i18n.locale,
@@ -25,34 +26,14 @@
 
   const failed = $derived(caps.has(CAP_SYS_PROXY) && system.proxyError !== '');
   const canTun = $derived(caps.has(CAP_TUN));
-  const svcInstalled = $derived(system.service?.installed === true);
-  const svcNeedsRepair = $derived(system.service?.needsRepair === true);
-  const svcReady = $derived(svcInstalled && system.service?.running === true && !svcNeedsRepair);
-  const svcBusy = $derived(system.serviceAction !== '');
-  const tunOn = $derived(system.tun?.enabled === true);
+  const tun = $derived((void i18n.locale, tunTile(system.service, system.tun)));
+  const tunRunning = $derived(tun.action === 'toggle' && system.tun?.running === true);
 
   async function toggle(next: boolean): Promise<void> {
     if (system.proxyBusy) return;
     const result = await system.setSysProxy(next);
     if (result.ok) toasts.ok(next ? tr('系统代理已开启', 'System proxy enabled') : tr('系统代理已关闭', 'System proxy disabled'));
     else toasts.error(result.message);
-  }
-
-  async function toggleTun(next: boolean): Promise<void> {
-    if (system.tunBusy) return;
-    const result = await system.setTun(next);
-    if (result.ok) toasts.ok(next ? tr('TUN 模式已开启', 'TUN mode enabled') : tr('TUN 模式已关闭', 'TUN mode disabled'));
-    else toasts.error(result.message);
-  }
-
-  async function handleServiceAction(action: 'install' | 'repair'): Promise<void> {
-    if (svcBusy) return;
-    const result = await system.runServiceAction(action);
-    if (!result.ok) {
-      toasts.error(result.message);
-      return;
-    }
-    toasts.ok(tr('系统服务已就绪，正在重启软件与内核…', 'Service ready; restarting Ferry and core…'));
   }
 </script>
 
@@ -82,36 +63,13 @@
   </div>
 
   {#if canTun}
-    <div class="tile" class:on={tunOn} class:off={!svcReady && !tunOn} data-tile="tun">
+    <div class="tile" class:on={tunRunning} class:off={tun.action !== 'toggle'} data-tile="tun">
       <div class="ic"><Icon name="shield" /></div>
       <div class="grow">
         <div class="t">{tr('TUN 模式', 'TUN Mode')}</div>
-        <div class="d">
-          {#if svcReady || tunOn}
-            {tunOn ? tr('已开启', 'On') : tr('未开启', 'Off')}
-          {:else if svcInstalled}
-            {svcNeedsRepair ? tr('服务需更新', 'Update required') : tr('服务未运行', 'Service stopped')}
-          {:else}
-            {tr('未安装服务', 'Not installed')}
-          {/if}
-        </div>
+        <div class="d">{tun.detail}</div>
       </div>
-      {#if svcReady || tunOn}
-        <Switch
-          checked={tunOn}
-          disabled={system.tunBusy}
-          label={tr('TUN 模式', 'TUN Mode')}
-          onchange={(next) => void toggleTun(next)}
-        />
-      {:else if svcInstalled}
-        <button type="button" class="btn sm" aria-disabled={svcBusy} onclick={() => void handleServiceAction('repair')}>
-          {svcBusy ? tr('处理中…', 'Working…') : svcNeedsRepair ? tr('修复服务', 'Repair') : tr('启动服务', 'Start')}
-        </button>
-      {:else}
-        <button type="button" class="btn sm" aria-disabled={svcBusy} onclick={() => void handleServiceAction('install')}>
-          {svcBusy ? tr('安装中…', 'Installing…') : tr('安装服务', 'Install')}
-        </button>
-      {/if}
+      <TunControls action={tun.action} />
     </div>
   {:else}
     <div class="tile off" data-tile="tun">
@@ -151,7 +109,12 @@
   }
 
   .tile.off {
+    flex-wrap: wrap;
     background: var(--surface-2);
+  }
+
+  .tile.off .grow {
+    flex-basis: 130px;
   }
 
   .ic {

@@ -1,6 +1,6 @@
 //go:build windows
 
-package xraybridge
+package auxbridge
 
 import (
 	"os/exec"

@@ -66,6 +66,10 @@ func InspectBinary(rawPath string) (BinaryInfo, error) {
 
 // LockBinary holds the authenticated executable and its path stable through Start.
 func LockBinary(rawPath, expectedSHA256 string) (*wintrust.VerifiedFile, error) {
+	return lockBinaryWith(rawPath, expectedSHA256, wintrust.Open)
+}
+
+func lockBinaryWith(rawPath, expectedSHA256 string, open func(string) (*wintrust.VerifiedFile, error)) (*wintrust.VerifiedFile, error) {
 	expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
 	if len(expected) != 64 {
 		return nil, errors.New("Xray 辅核未锁定有效的 64 位 SHA-256 哈希")
@@ -77,7 +81,7 @@ func LockBinary(rawPath, expectedSHA256 string) (*wintrust.VerifiedFile, error) 
 	if err != nil {
 		return nil, err
 	}
-	file, err := wintrust.Open(path)
+	file, err := open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -91,6 +95,17 @@ func LockBinary(rawPath, expectedSHA256 string) (*wintrust.VerifiedFile, error) 
 
 func VerifyBinary(rawPath, expectedSHA256 string) (string, error) {
 	file, err := LockBinary(rawPath, expectedSHA256)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	return file.FinalPath(), nil
+}
+
+// VerifyBinaryFile verifies a regular file's constant-time SHA-256 without
+// opening ancestor directories, for read-only inspection inside admin-only dirs.
+func VerifyBinaryFile(rawPath, expectedSHA256 string) (string, error) {
+	file, err := lockBinaryWith(rawPath, expectedSHA256, wintrust.OpenFile)
 	if err != nil {
 		return "", err
 	}

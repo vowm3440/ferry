@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 
@@ -22,6 +21,7 @@ type Node struct {
 	Detour        string `json:"detour,omitempty"`
 	DetourName    string `json:"detourName,omitempty"`
 	NeedsBridge   string `json:"needsBridge,omitempty"`
+	BridgeMissing bool   `json:"bridgeMissing,omitempty"`
 	LatencyMs     int    `json:"latencyMs"`
 	LatencyStatus string `json:"latencyStatus"`
 	LatencySource string `json:"latencySource,omitempty"`
@@ -55,22 +55,23 @@ func (n *Nodes) List(context.Context) (NodeList, error) {
 	n.session.mu.Lock()
 	defer n.session.mu.Unlock()
 	list := NodeList{Groups: []Group{}, Nodes: []Node{}}
+	selected := desiredSelections(n.session.config, n.session.selected)
 	for _, g := range n.session.config.Groups {
-		selected := n.session.selected[g.ID]
-		if selected == "" && len(g.Members) > 0 {
-			selected = g.Members[0]
-		}
 		view := n.groupView(g)
-		view.Selected = selected
-		view.ImplicitBlock = g.Type == "select" && selected == "__block" && n.session.selected[g.ID] == ""
+		view.Selected = selected[g.ID]
+		if g.Type != "select" && len(g.Members) > 0 {
+			view.Selected = g.Members[0]
+		}
+		view.ImplicitBlock = g.Type == "select" && view.Selected == "__block" && n.session.selected[g.ID] != "__block"
 		list.Groups = append(list.Groups, view)
 	}
 	if len(list.Groups) == 0 && len(n.session.config.Nodes) > 0 {
-		list.Groups = n.defaultGroup()
+		list.Groups = n.defaultGroup(selected["proxy"])
 	}
 	targetNames := n.detourLabelMap()
+	bundledOMHY := n.session.omhyReadyFunc()
 	for _, node := range n.session.config.Nodes {
-		v, err := n.buildNodeView(node, list.Groups, targetNames)
+		v, err := n.buildNodeView(node, list.Groups, targetNames, bundledOMHY)
 		if err != nil {
 			return NodeList{}, err
 		}
@@ -96,24 +97,20 @@ func (n *Nodes) detourLabelMap() map[string]string {
 	return labels
 }
 
-func (n *Nodes) buildNodeView(node spec.Node, groups []Group, targetNames map[string]string) (Node, error) {
-	var display struct {
-		Type   string `json:"type"`
-		Server string `json:"server"`
-		Port   uint16 `json:"server_port"`
-	}
-	if json.Unmarshal(node.Outbound, &display) != nil {
+func (n *Nodes) buildNodeView(node spec.Node, groups []Group, targetNames map[string]string, bundledOMHY func() bool) (Node, error) {
+	info, err := policy.OutboundDisplay(node.Outbound)
+	if err != nil {
 		return Node{}, errors.New("节点数据无效")
 	}
-	detour, _ := node.EffectiveDetour()
-	bridge := ""
-	if policy.NeedsXrayBridge(node.Outbound) {
-		bridge = "xray"
+	detour, err := node.ResolveDetour(info.Detour)
+	if err != nil {
+		return Node{}, err
 	}
 	v := Node{
-		ID: node.ID, Tag: node.Tag, Alias: node.Alias, Name: node.DisplayName(), Type: display.Type,
-		Server: display.Server, Port: display.Port, Detour: detour, DetourName: targetNames[detour],
-		NeedsBridge: bridge, LatencyMs: -1, LatencyStatus: "idle", Favorite: n.session.favorites[node.ID],
+		ID: node.ID, Tag: node.Tag, Alias: node.Alias, Name: node.DisplayName(), Type: info.Type,
+		Server: info.Server, Port: info.Port, Detour: detour, DetourName: targetNames[detour],
+		NeedsBridge: info.Bridge, BridgeMissing: info.Bridge != "" && !bridgeEnabledWith(n.session.config, info.Bridge, bundledOMHY),
+		LatencyMs: -1, LatencyStatus: "idle", Favorite: n.session.favorites[node.ID],
 	}
 	n.session.inspection.mu.Lock()
 	if measured, ok := n.session.inspection.latencies[node.ID]; ok {
@@ -130,14 +127,10 @@ func (n *Nodes) buildNodeView(node spec.Node, groups []Group, targetNames map[st
 	return v, nil
 }
 
-func (n *Nodes) defaultGroup() []Group {
+func (n *Nodes) defaultGroup(selected string) []Group {
 	members := make([]string, 0, len(n.session.config.Nodes))
 	for _, node := range n.session.config.Nodes {
 		members = append(members, node.ID)
-	}
-	selected := n.session.selected["proxy"]
-	if selected == "" {
-		selected = members[0]
 	}
 	return []Group{{ID: "proxy", Name: "代理", Type: "select", Members: members, Selected: selected}}
 }

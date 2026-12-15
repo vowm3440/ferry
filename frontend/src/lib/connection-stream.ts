@@ -72,13 +72,15 @@ function ratesOver(rows: Rows, previous: Rows, ms: number): RateMap {
   const rates = new Map<string, ConnRates>();
   for (const [slot, item] of rows) {
     const old = previous.get(slot);
-    if (old) rates.set(item.id, {
-      up: Math.max(0, item.up - old.up) * 1000 / ms,
-      down: Math.max(0, item.down - old.down) * 1000 / ms,
-    });
+    if (!old) continue;
+    const up = Math.max(0, item.up - old.up) * 1000 / ms;
+    const down = Math.max(0, item.down - old.down) * 1000 / ms;
+    rates.set(item.id, up === 0 && down === 0 ? ZERO_RATE : { up, down });
   }
   return rates;
 }
+
+const ZERO_RATE: ConnRates = Object.freeze({ up: 0, down: 0 });
 
 interface InstalledStream {
   api: ConnectionStreamApi;

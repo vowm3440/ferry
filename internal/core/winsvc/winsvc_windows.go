@@ -11,6 +11,7 @@ import (
 	"ferry/internal/core/host"
 	"ferry/internal/ipc"
 	"ferry/internal/memctl"
+	"log"
 	"net/http"
 	"time"
 
@@ -105,26 +106,62 @@ func (r *serviceRunner) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Serve(listener) }()
 	status <- svc.Status{State: svc.Running, Accepts: accepted}
-	r.waitControl(requests, status, errCh)
-	status <- svc.Status{State: svc.StopPending}
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer shutdownCancel()
-	_ = server.Shutdown(shutdownCtx)
-	_ = coreHost.Stop(shutdownCtx)
-	return false, 0
+	plannedStop, serveErr := waitControl(requests, status, errCh)
+	status <- svc.Status{State: svc.StopPending, WaitHint: 7000}
+	return shutdownService(plannedStop, serveErr, server.Shutdown, coreHost.Stop)
 }
 
-func (r *serviceRunner) waitControl(requests <-chan svc.ChangeRequest, status chan<- svc.Status, errCh <-chan error) {
+// Service-specific failure bits preserve simultaneous failures in the SCM exit code.
+const (
+	serveFailed uint32 = 1 << iota
+	shutdownFailed
+	stopFailed
+)
+
+func shutdownService(plannedStop bool, serveErr error, shutdown, stop func(context.Context) error) (bool, uint32) {
+	var code uint32
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		log.Printf("FerryCore IPC server failed: %v", serveErr)
+		code |= serveFailed
+	}
+	if err := runShutdownStep(shutdown); err != nil {
+		log.Printf("FerryCore IPC shutdown failed: %v", err)
+		code |= shutdownFailed
+	}
+	if err := runShutdownStep(stop); err != nil {
+		log.Printf("FerryCore core stop failed: %v", err)
+		code |= stopFailed
+	}
+	// A nonzero SCM exit would schedule recovery during an intentional stop.
+	if plannedStop {
+		return false, 0
+	}
+	return code != 0, code
+}
+
+func runShutdownStep(step func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return step(ctx)
+}
+
+func waitControl(requests <-chan svc.ChangeRequest, status chan<- svc.Status, errCh <-chan error) (plannedStop bool, serveErr error) {
 	for {
 		select {
-		case <-errCh:
-			return
-		case req := <-requests:
+		case err, ok := <-errCh:
+			if !ok {
+				return false, errors.New("service IPC error channel closed")
+			}
+			return false, err
+		case req, ok := <-requests:
+			if !ok {
+				return false, errors.New("service control channel closed")
+			}
 			switch req.Cmd {
 			case svc.Interrogate:
 				status <- req.CurrentStatus
 			case svc.Stop, svc.Shutdown:
-				return
+				return true, nil
 			}
 		}
 	}

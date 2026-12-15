@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type testBackend struct {
@@ -46,6 +48,73 @@ func TestHandlerRejectsUnauthenticatedMutation(t *testing.T) {
 	w := request(h, "POST", "/v1/start", "wrong", `{}`)
 	if w.Code != http.StatusUnauthorized || b.started {
 		t.Fatalf("unauthorized request mutated backend: %d", w.Code)
+	}
+}
+
+func TestAuthenticatedHandlerQueuesBeyondSixteenActiveRequests(t *testing.T) {
+	token := strings.Repeat("a", 64)
+	releaseAll := make(chan struct{})
+	started := make(chan struct{}, 17)
+	handler := authenticated(token, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		started <- struct{}{}
+		<-releaseAll
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	serve := func() *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/status", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		handler.ServeHTTP(recorder, req)
+		return recorder
+	}
+	for i := 0; i < 16; i++ {
+		go serve()
+	}
+	for i := 0; i < 16; i++ {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("fewer than 16 concurrent requests entered the handler")
+		}
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- serve() }()
+	select {
+	case got := <-done:
+		t.Fatalf("17th request returned immediately with HTTP %d", got.Code)
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(releaseAll)
+	select {
+	case got := <-done:
+		if got.Code != http.StatusNoContent {
+			t.Fatalf("queued request returned HTTP %d", got.Code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued request did not enter after a slot was released")
+	}
+}
+
+func TestClientAllowsEightConnectionsPerHost(t *testing.T) {
+	client := NewClientWithDialer("", func(context.Context) (net.Conn, error) { return nil, nil })
+	defer client.Close()
+	if got := client.transport.MaxConnsPerHost; got != 8 {
+		t.Fatalf("MaxConnsPerHost = %d, want 8", got)
+	}
+}
+
+func TestAdmissionQueueHonorsRequestCancellation(t *testing.T) {
+	slots := make(chan struct{}, 1)
+	slots <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	request := httptest.NewRequest(http.MethodGet, "/v1/status", nil).WithContext(ctx)
+	cancel()
+	started := time.Now()
+	if acquireRequestSlot(slots, request) {
+		t.Fatal("canceled request acquired a busy slot")
+	}
+	if time.Since(started) > 100*time.Millisecond {
+		t.Fatal("canceled request waited for the queue timeout")
 	}
 }
 

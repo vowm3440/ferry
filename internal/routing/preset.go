@@ -1,7 +1,6 @@
 package routing
 
 import (
-	"errors"
 	"slices"
 	"strings"
 
@@ -345,5 +344,3 @@ func cleanDomains(items []string) []string {
 	}
 	return result
 }
-
-var _ = errors.New

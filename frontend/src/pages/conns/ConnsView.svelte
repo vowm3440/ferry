@@ -23,6 +23,7 @@
   import { nav } from '../../lib/stores/nav.svelte';
   import { ruleDraft } from '../../lib/stores/rule-draft.svelte';
   import { rules } from '../../lib/stores/rules.svelte';
+  import { system } from '../../lib/stores/system.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
   import ConnRuleDialog from './ConnRuleDialog.svelte';
   import ConnTable from './ConnTable.svelte';
@@ -60,7 +61,7 @@
     return kept;
   });
   const totals = $derived(totalRates(conns.rates));
-  const coreBusy = $derived(core.pending !== null || core.transitioning);
+  const coreBusy = $derived(system.serviceBusy);
 
   function toggleSort(key: ConnSortKey): void {
     hoverFreeze = false;

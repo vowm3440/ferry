@@ -114,7 +114,9 @@ func parseLine(line string) (spec.Node, string) {
 		draft, reason = parseSocks(line)
 	case "vmess":
 		draft, reason = parseVMess(line)
-	case "hysteria2", "hy2", "tuic", "anytls":
+	case "hysteria2", "hy2", "omhy":
+		draft, reason = parseHysteriaURL(line)
+	case "tuic", "anytls":
 		draft, reason = parseModernURL(line, strings.ToLower(scheme))
 	case "wireguard", "wg":
 		draft, reason = parseWireGuard(line)
@@ -135,6 +137,9 @@ type draft struct {
 }
 
 func finish(d draft) (spec.Node, string) {
+	if d.detour != "" && policy.OutboundBridge(d.outbound) != "" {
+		return spec.Node{}, "桥接节点不支持前置代理"
+	}
 	data, err := json.Marshal(d.outbound)
 	if err != nil {
 		return spec.Node{}, "节点参数无法编码"
@@ -148,20 +153,24 @@ func finish(d draft) (spec.Node, string) {
 		hashInput = append(append([]byte(nil), clean...), "\x00"+d.detour...)
 	}
 	sum := sha256.Sum256(hashInput)
-	return spec.Node{ID: "n-" + hex.EncodeToString(sum[:8]), Tag: label(d), Outbound: clean}, ""
+	return spec.Node{ID: "n-" + hex.EncodeToString(sum[:8]), Tag: label(d.name, clean), Outbound: clean}, ""
 }
 
-func label(d draft) string {
+func label(name string, clean json.RawMessage) string {
 	cleaned := strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
 		}
 		return r
-	}, d.name))
+	}, name))
 	if cleaned == "" || !utf8.ValidString(cleaned) {
-		server, _ := d.outbound["server"].(string)
-		port, _ := d.outbound["server_port"].(int)
-		cleaned = server + ":" + strconv.Itoa(port)
+		info, _ := policy.OutboundDisplay(clean)
+		port := strconv.Itoa(int(info.Port))
+		if info.Type == "hysteria2" || info.Type == "oh-my-hysteria" {
+			cleaned = net.JoinHostPort(info.Server, port)
+		} else {
+			cleaned = info.Server + ":" + port
+		}
 	}
 	for len(cleaned) > maxLabelBytes {
 		_, size := utf8.DecodeLastRuneInString(cleaned)

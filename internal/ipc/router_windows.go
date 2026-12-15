@@ -4,85 +4,52 @@ package ipc
 
 import (
 	"context"
-	"crypto/subtle"
-	"errors"
 	"ferry/internal/spec"
 	"ferry/internal/telemetry"
 	"net"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-var (
-	selfPrintOnce   sync.Once
-	selfGUIPath     string
-	selfGUISHA256   string
-	selfPrintLoaded bool
-)
-
-func currentGUIFingerprint() (string, string, bool) {
-	selfPrintOnce.Do(func() {
-		exe, err := os.Executable()
-		if err != nil {
-			return
-		}
-		digest, finalPath, release, err := HashFileLocked(exe)
-		if err != nil {
-			return
-		}
-		_ = release()
-		selfGUIPath, selfGUISHA256, selfPrintLoaded = finalPath, digest, true
-	})
-	return selfGUIPath, selfGUISHA256, selfPrintLoaded
-}
-
-func authMatchesGUI(auth ClientAuth, guiPath, guiSHA256 string) bool {
-	if auth.GUIExePath != "" && !equalCanonicalPath(auth.GUIExePath, guiPath) {
-		return false
-	}
-	if auth.GUIExeSHA256 != "" && subtle.ConstantTimeCompare([]byte(auth.GUIExeSHA256), []byte(guiSHA256)) != 1 {
-		return false
-	}
-	return true
-}
-
 // Router directs GUI IPC calls to the running FerryCore Windows service when
 // available, and transparently falls back to the unprivileged child process.
 type Router struct {
-	lifecycle      sync.Mutex
-	mu             sync.Mutex
-	process        *Process
-	service        *Client
-	svcPID         uint32
-	svcTok         string
-	svcActive      bool
-	svcOwned       bool
-	ownerPID       uint32
-	ownerID        string
-	startedID      string
-	startUnsettled bool
-	startClaim     string
-	claimPID       uint32
-	userActive     bool
-	probeUncertain bool
-	svcReplaced    bool
-	usingSvc       bool
-	logs           logSequence
-	badPID         uint32
-	badUntil       time.Time
-	wakeUntil      time.Time
-	lastSvcCheck   time.Time
-	svcCacheTTL    time.Duration
-	maintaining    atomic.Bool
-	findService    func() (ServiceInfo, InstallPaths, ClientAuth, bool)
-	dialService    func(pid uint32, paths InstallPaths, auth ClientAuth) (*Client, error)
-	wakeService    func(name string) error
+	lifecycle       sync.Mutex
+	probeMu         sync.Mutex
+	probeGeneration uint64
+	mu              sync.Mutex
+	process         *Process
+	service         *Client
+	svcPID          uint32
+	svcTok          string
+	svcActive       bool
+	svcOwned        bool
+	ownerPID        uint32
+	ownerID         string
+	startedID       string
+	startUnsettled  bool
+	startClaim      string
+	claimPID        uint32
+	userActive      bool
+	probeUncertain  bool
+	foreignService  bool
+	svcReplaced     bool
+	usingSvc        bool
+	logs            logSequence
+	badPID          uint32
+	badUntil        time.Time
+	wakeUntil       time.Time
+	lastSvcCheck    time.Time
+	svcCacheTTL     time.Duration
+	maintaining     atomic.Bool
+	findService     func() serviceProbe
+	dialService     func(pid uint32, paths InstallPaths, auth ClientAuth) (*Client, error)
+	wakeService     func(name string) error
 }
 
-func NewRouter(coreExecutable string) *Router {
-	return &Router{process: NewProcess(coreExecutable), svcCacheTTL: 5 * time.Second}
+func NewRouter(coreExecutable string, configDir ...string) *Router {
+	return &Router{process: NewProcess(coreExecutable, configDir...), svcCacheTTL: 5 * time.Second}
 }
 
 // SetMaintenance pauses service probing and auto-wake while installing, repairing,
@@ -97,15 +64,10 @@ func (r *Router) SetMaintenance(on bool) {
 func (r *Router) clearCachedService() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.lastSvcCheck = time.Time{}
+	r.probeGeneration++
 	r.badPID = 0
 	r.wakeUntil = time.Time{}
-	if r.service != nil {
-		r.service.Close()
-		r.service = nil
-		r.svcPID = 0
-		r.svcTok = ""
-	}
+	r.dropServiceLocked()
 }
 
 func (r *Router) invalidateServiceCheck() {
@@ -122,135 +84,126 @@ func (r *Router) cacheTTL() time.Duration {
 }
 
 func (r *Router) serviceClient(allowWake bool) *Client {
+	client, _ := r.serviceRoute(allowWake)
+	return client
+}
+
+// Read the outcome of this probe before a background poll can replace it.
+func (r *Router) serviceRoute(allowWake bool) (*Client, error) {
+	r.probeMu.Lock()
+	defer r.probeMu.Unlock()
+	client := r.lookupService(allowWake)
+	if r.maintaining.Load() || client == nil && r.isProbeUncertain() {
+		return nil, errUnconfirmedService
+	}
+	return client, nil
+}
+
+func (r *Router) lookupService(allowWake bool) *Client {
 	r.mu.Lock()
-	userActive := r.userActive
-	r.mu.Unlock()
-	if r.maintaining.Load() || userActive {
+	if r.maintaining.Load() || r.userActive {
+		r.mu.Unlock()
 		return nil
 	}
-	if cached := r.freshCachedService(); cached != nil {
+	if r.service != nil && time.Since(r.lastSvcCheck) < r.cacheTTL() {
+		cached := r.service
+		r.mu.Unlock()
 		return cached
 	}
-	find := r.findService
-	if find == nil {
-		find = r.loadMatchedService
-	}
-	info, paths, auth, ok := find()
-	r.mu.Lock()
-	r.probeUncertain = info.unconfirmed || info.Running
-	if r.svcActive && r.usingSvc && !info.unconfirmed && (info.knownAbsent || info.Installed && !info.Running) {
-		r.svcReplaced = true
-	}
+	generation := r.probeGeneration
 	r.mu.Unlock()
-	if !ok {
-		r.dropServiceClient()
+	p := r.find()
+	if p.kind == probeStopped && allowWake && p.info.StartType != "disabled" {
+		p = r.tryWakeService(generation)
+	}
+	r.mu.Lock()
+	if r.discardProbeLocked(generation) {
+		r.mu.Unlock()
 		return nil
 	}
-	if !info.Running {
-		if !allowWake {
-			r.dropServiceClient()
-			return nil
+	r.foreignService = p.kind == probeForeignGUI
+	r.probeUncertain = p.kind == probeUncertain
+	if p.kind != probeMatched {
+		if r.svcActive && r.usingSvc && (p.kind == probeAbsent || p.kind == probeStopped) {
+			r.svcReplaced = true
 		}
-		info, ok = r.tryWakeService(info)
-		if !ok {
-			r.dropServiceClient()
-			return nil
-		}
+		r.dropServiceLocked()
+		r.mu.Unlock()
+		return nil
 	}
-	if cached, skip := r.cachedOrSkipped(info.PID, auth.Token); cached != nil || skip {
+	if r.service != nil && r.svcPID == p.info.PID && r.svcTok == p.auth.Token {
+		r.lastSvcCheck = time.Now()
+		cached := r.service
+		r.mu.Unlock()
 		return cached
 	}
-	return r.connectAndProbeService(info.PID, paths, auth)
-}
-
-func (r *Router) freshCachedService() *Client {
-	ttl := r.cacheTTL()
-	if ttl <= 0 {
+	if p.info.PID == r.badPID && time.Now().Before(r.badUntil) {
+		r.probeUncertain = true
+		r.mu.Unlock()
 		return nil
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.service != nil && !r.lastSvcCheck.IsZero() && time.Since(r.lastSvcCheck) < ttl {
-		return r.service
-	}
-	return nil
+	r.mu.Unlock()
+	return r.connectAndProbeService(p, generation)
 }
 
-func (r *Router) loadMatchedService() (ServiceInfo, InstallPaths, ClientAuth, bool) {
-	info, err := QueryServiceStatus(ServiceName)
-	if err != nil || !info.Installed {
-		info.unconfirmed = err != nil
-		info.knownAbsent = err == nil && !info.Installed
-		return info, InstallPaths{}, ClientAuth{}, false
+func (r *Router) discardProbeLocked(generation uint64) bool {
+	if r.userActive {
+		return true
 	}
-	paths, err := ServicePaths()
-	if err != nil {
-		return info, InstallPaths{}, ClientAuth{}, false
+	if r.maintaining.Load() || r.probeGeneration != generation {
+		r.probeUncertain, r.foreignService = true, false
+		return true
 	}
-	auth, err := ReadClientAuth(paths.ClientAuthPath)
-	if err != nil || !ServiceBinaryMatches(info.BinaryPath, paths.ServiceCorePath) {
-		return info, InstallPaths{}, ClientAuth{}, false
-	}
-	if guiPath, guiHash, loaded := currentGUIFingerprint(); loaded && !authMatchesGUI(auth, guiPath, guiHash) {
-		return info, InstallPaths{}, ClientAuth{}, false
-	}
-	return info, paths, auth, true
+	return false
 }
 
-func (r *Router) tryWakeService(info ServiceInfo) (ServiceInfo, bool) {
-	if info.StartType == "disabled" {
-		return info, false
-	}
+func (r *Router) tryWakeService(generation uint64) serviceProbe {
 	r.mu.Lock()
 	now := time.Now()
-	allowWake := now.After(r.wakeUntil)
-	if allowWake {
-		r.wakeUntil = now.Add(5 * time.Second)
+	if r.discardProbeLocked(generation) || now.Before(r.wakeUntil) {
+		r.mu.Unlock()
+		return serviceProbe{}
 	}
+	r.wakeUntil = now.Add(5 * time.Second)
 	r.mu.Unlock()
 	wake := r.wakeService
 	if wake == nil {
 		wake = StartWindowsService
 	}
-	if !allowWake || wake(ServiceName) != nil {
-		return info, false
+	if wake(ServiceName) != nil {
+		return serviceProbe{}
 	}
-	if r.findService != nil {
-		refreshed, _, _, ok := r.findService()
-		return refreshed, ok && refreshed.Running && refreshed.PID != 0
+	// The installer may have replaced both the process and its credentials.
+	refreshed := r.find()
+	if refreshed.kind != probeMatched {
+		return serviceProbe{}
 	}
-	refreshed, err := QueryServiceStatus(ServiceName)
-	if err != nil || !refreshed.Running || refreshed.PID == 0 {
-		return refreshed, false
-	}
-	return refreshed, true
+	return refreshed
 }
 
-func (r *Router) cachedOrSkipped(pid uint32, token string) (*Client, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.service != nil && r.svcPID == pid && r.svcTok == token {
-		r.lastSvcCheck = time.Now()
-		return r.service, false
-	}
-	if pid == 0 || (pid == r.badPID && time.Now().Before(r.badUntil)) {
-		return nil, true
-	}
-	return nil, false
-}
-
-func (r *Router) connectAndProbeService(pid uint32, paths InstallPaths, auth ClientAuth) *Client {
+func (r *Router) connectAndProbeService(p serviceProbe, generation uint64) *Client {
 	dial := r.dialService
 	if dial == nil {
 		dial = dialAndVerifyService
 	}
-	client, err := dial(pid, paths, auth)
+	pid := p.info.PID
+	client, err := dial(pid, p.paths, p.auth)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.discardProbeLocked(generation) {
+		if client != nil {
+			client.Close()
+		}
+		return nil
+	}
 	if err != nil {
-		r.markBadPID(pid)
+		r.probeUncertain = true
+		r.badPID = pid
+		r.badUntil = time.Now().Add(3 * time.Second)
+		r.dropServiceLocked()
 		return nil
 	}
 	client.servicePID = pid
-	r.mu.Lock()
 	if r.service != nil {
 		r.service.Close()
 	}
@@ -258,18 +211,10 @@ func (r *Router) connectAndProbeService(pid uint32, paths InstallPaths, auth Cli
 		r.svcReplaced = true
 	}
 	r.usingSvc = true
-	r.service, r.svcPID, r.svcTok = client, pid, auth.Token
+	r.service, r.svcPID, r.svcTok = client, pid, p.auth.Token
 	r.lastSvcCheck = time.Now()
 	r.badPID = 0
-	r.mu.Unlock()
 	return client
-}
-
-func (r *Router) markBadPID(pid uint32) {
-	r.mu.Lock()
-	r.badPID = pid
-	r.badUntil = time.Now().Add(3 * time.Second)
-	r.mu.Unlock()
 }
 
 func newVerifiedServiceClient(pid uint32, paths InstallPaths, auth ClientAuth) (*Client, error) {
@@ -305,42 +250,29 @@ func InspectService(guiExe string) (installed, running, needsRepair bool, startT
 	if !info.Installed {
 		return false, false, false, "disabled", nil
 	}
-	paths, pathErr := ServicePaths()
-	auth, authErr := ReadClientAuth(paths.ClientAuthPath)
-	if pathErr != nil || authErr != nil || !ServiceBinaryMatches(info.BinaryPath, paths.ServiceCorePath) {
-		return true, info.Running, true, info.StartType, nil
-	}
-	if !guiMatchesAuth(guiExe, auth) {
-		return true, info.Running, true, info.StartType, nil
-	}
-	if info.Running {
-		client, dialErr := dialAndVerifyService(info.PID, paths, auth)
-		if dialErr != nil {
-			return true, true, true, info.StartType, nil
+	p := probeRegistration(info, nil, ServicePaths, func() (string, string, bool) {
+		path, digest, ok := currentGUIFingerprint()
+		if ok && compareGUIPath(path, guiExe) == guiSame {
+			return path, digest, true
 		}
-		client.Close()
-	}
-	return true, info.Running, false, info.StartType, nil
-}
-
-func guiMatchesAuth(guiExe string, auth ClientAuth) bool {
-	if auth.GUIExePath == "" && auth.GUIExeSHA256 == "" {
-		return true
-	}
-	if guiPath, guiHash, loaded := currentGUIFingerprint(); loaded && equalCanonicalPath(guiPath, guiExe) {
-		return authMatchesGUI(auth, guiPath, guiHash)
-	}
-	digest, finalPath, release, err := HashFileLocked(guiExe)
-	if err != nil {
-		return false
-	}
-	_ = release()
-	return authMatchesGUI(auth, finalPath, digest)
+		digest, path, release, err := HashFileLocked(guiExe)
+		if err != nil {
+			return "", "", false
+		}
+		_ = release()
+		return path, digest, true
+	})
+	needsRepair, err = p.inspect(dialAndVerifyService)
+	return true, info.Running, needsRepair, info.StartType, err
 }
 
 func (r *Router) dropServiceClient() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.dropServiceLocked()
+}
+
+func (r *Router) dropServiceLocked() {
 	r.usingSvc = false
 	if r.service != nil {
 		r.service.Close()
@@ -359,13 +291,14 @@ func (r *Router) Status(ctx context.Context) (State, error) {
 	if r.maintaining.Load() || r.startUnsettled {
 		return State{}, errUnconfirmedService
 	}
-	if svc := r.serviceClient(false); svc != nil {
+	svc, err := r.serviceRoute(false)
+	if err != nil {
+		return State{}, err
+	}
+	if svc != nil {
 		return r.serviceState(ctx, svc)
 	}
-	r.mu.Lock()
-	unavailable := r.svcActive || r.svcOwned || r.probeUncertain && !r.userActive
-	r.mu.Unlock()
-	if unavailable {
+	if r.hasServiceOwner() {
 		return State{}, errUnconfirmedService
 	}
 	return r.process.Status(ctx)
@@ -482,5 +415,3 @@ func (r *Router) RuleSetSetMirror(ctx context.Context, prefix string) error {
 	}
 	return r.process.RuleSetSetMirror(ctx, prefix)
 }
-
-var _ = errors.New

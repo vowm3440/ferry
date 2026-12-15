@@ -25,11 +25,11 @@ func ownershipHTTPRouter(t *testing.T, handler http.Handler, pid *uint32) *Route
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	r := NewRouter(filepath.Join(t.TempDir(), "ferry-core.exe"))
-	r.findService = func() (ServiceInfo, InstallPaths, ClientAuth, bool) {
+	r.findService = func() serviceProbe {
 		if *pid == 0 {
-			return ServiceInfo{unconfirmed: true}, InstallPaths{}, ClientAuth{}, false
+			return serviceProbe{}
 		}
-		return ServiceInfo{Installed: true, Running: true, PID: *pid}, InstallPaths{}, ClientAuth{Token: strings.Repeat("a", 64)}, true
+		return fixtureService(ServiceInfo{Installed: true, Running: true, PID: *pid}, InstallPaths{}, ClientAuth{Token: strings.Repeat("a", 64)})
 	}
 	r.wakeService = func(string) error { t.Fatal("unexpected service wake"); return nil }
 	r.dialService = func(uint32, InstallPaths, ClientAuth) (*Client, error) {
@@ -213,4 +213,12 @@ func TestRejectedSecondStartCannotRollBackPreviousSuccessfulClaim(t *testing.T) 
 	if err := r.StopStarted(ctx); err != nil || b.Status().CoreInstanceID != first {
 		t.Fatalf("rollback spent a previous transaction's claim: %v", err)
 	}
+}
+
+func fixtureService(info ServiceInfo, paths InstallPaths, auth ClientAuth) serviceProbe {
+	kind := probeStopped
+	if info.Running {
+		kind = probeMatched
+	}
+	return serviceProbe{kind: kind, info: info, paths: paths, auth: auth}
 }

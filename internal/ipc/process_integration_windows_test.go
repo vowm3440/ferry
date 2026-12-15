@@ -229,3 +229,11 @@ func TestProcessRefusesMissingExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestProcessEnvironmentPassesPortableConfigDir(t *testing.T) {
+	base := []string{"PATH=one", "FERRY_CONFIG_DIR=stale", "OTHER=value"}
+	got := processEnvironment(base, "D:/portable/data")
+	if len(got) != 3 || got[0] != "PATH=one" || got[1] != "OTHER=value" || got[2] != "FERRY_CONFIG_DIR=D:/portable/data" {
+		t.Fatalf("process environment = %#v", got)
+	}
+}

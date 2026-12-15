@@ -44,8 +44,8 @@ func TestCompileSplitDNSWithIntranetAndRuleSetsBeforeFakeIP(t *testing.T) {
 	if err := json.Unmarshal(rawRules, &parsed); err != nil {
 		t.Fatal(err)
 	}
-	// Expected: [0]=clash_mode:direct, [1]=clash_mode:global(fakeip), [2]=clash_mode:global(remote), [3]=corp-dns, [4]=cn direct, [5]=fakeip catch-all
-	if len(parsed) != 6 || parsed[0]["clash_mode"] != "direct" || parsed[1]["clash_mode"] != "global" || parsed[2]["clash_mode"] != "global" || parsed[3]["server"] != "__dns_custom_corp-dns" || parsed[4]["server"] != "__dns_direct" || parsed[5]["server"] != "__dns_fakeip" {
+	// Expected: [0]=direct, [1]=global fakeip, [2]=global HTTPS/SVCB NODATA, [3]=global remote, then bypasses and fallback.
+	if len(parsed) != 8 || parsed[0]["clash_mode"] != "direct" || parsed[1]["clash_mode"] != "global" || parsed[1]["server"] != "__dns_fakeip" || parsed[2]["action"] != "predefined" || parsed[2]["rcode"] != "NOERROR" || parsed[3]["clash_mode"] != "global" || parsed[3]["server"] != "__dns_remote" || parsed[4]["server"] != "__dns_custom_corp-dns" || parsed[5]["server"] != "__dns_direct" || parsed[6]["server"] != "__dns_fakeip" || parsed[7]["action"] != "predefined" {
 		t.Fatalf("unexpected DNS rule order (global & intranet/CN must precede catch-all fakeip): %v", parsed)
 	}
 	if options.DNS.IndependentCache {
@@ -117,7 +117,7 @@ func TestCompileIPv4OnlyCapturesAndRejectsPublicIPv6AndOmitsFakeIPv6(t *testing.
 	_ = instance.Close()
 }
 
-func TestCompileDirectProcessBypassesFakeIPSniff100msAndInterruptSelector(t *testing.T) {
+func TestCompileDirectProcessBypassesFakeIPSniff300msAndInterruptSelector(t *testing.T) {
 	s := fixture()
 	s.DNS.Mode = "fakeip"
 	s.Rules = []spec.Rule{
@@ -153,8 +153,8 @@ func TestCompileDirectProcessBypassesFakeIPSniff100msAndInterruptSelector(t *tes
 	}
 	routeRules := parsed["route"].(map[string]any)["rules"].([]any)
 	sniff := routeRules[0].(map[string]any)
-	if sniff["action"] != "sniff" || sniff["timeout"] != "100ms" {
-		t.Fatalf("expected sniff timeout 100ms, got %v", sniff)
+	if sniff["action"] != "sniff" || sniff["timeout"] != "300ms" {
+		t.Fatalf("expected sniff timeout 300ms, got %v", sniff)
 	}
 	outbounds := parsed["outbounds"].([]any)
 	foundInterrupt := false

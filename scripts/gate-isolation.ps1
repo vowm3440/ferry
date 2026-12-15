@@ -57,7 +57,8 @@ function Copy-GateSource([string]$Root, [string]$Destination, [switch]$SkipFront
     foreach ($name in (Get-GateSourceFiles $Root)) {
         if ($name -match '(?:^|/)(?:\.git|\.keys|\.spike|bin|dist|node_modules|coverage[^/]*)(?:/|$)') { continue }
         if ($name -notmatch '^(?:(?:build|cmd|docs|frontend|internal|scripts|testdata|\.github)/|[^/]+$)') { continue }
-        if ([IO.Path]::GetExtension($name) -notin $extensions -and $name -notin @('LICENSE','NOTICE','.gitignore','frontend/.npmrc')) { continue }
+        $bundledRuleSet = $name -cmatch '^internal/core/rulesets/bundled/[a-z0-9-]+.srs$'
+        if (!$bundledRuleSet -and [IO.Path]::GetExtension($name) -notin $extensions -and $name -notin @('LICENSE','NOTICE','.gitignore','frontend/.npmrc')) { continue }
         $source = Join-Path $Root $name
         if (Test-Path -LiteralPath $source -PathType Leaf) { Copy-GateFile $Root $source (Join-Path $Destination $name) }
     }

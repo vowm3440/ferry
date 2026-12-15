@@ -1,21 +1,13 @@
 package convert
 
 import (
-	"net"
 	"net/url"
 	"strconv"
 	"strings"
 )
 
 func parseModernURL(line, kind string) (draft, string) {
-	if kind == "hy2" {
-		kind = "hysteria2"
-	}
-	if u, err := url.Parse(line); err == nil && u.Hostname() != "" && u.Port() == "" {
-		u.Host = net.JoinHostPort(u.Hostname(), "443")
-		line = u.String()
-	}
-	u, q, reason := parseURL(line)
+	u, q, reason := parseURL(line, "443")
 	if reason != "" {
 		return draft{}, reason
 	}
@@ -39,9 +31,6 @@ func parseModernURL(line, kind string) (draft, string) {
 	o["password"], o["tls"] = password, tlsOptions(q)
 	known := []string{"security", "sni", "peer", "alpn", "insecure", "allowInsecure"}
 	switch kind {
-	case "hysteria2":
-		known = append(known, "obfs", "obfs-password", "upmbps", "downmbps", "mport", "hop_interval", "hop-interval")
-		reason = applyHysteria(o, q)
 	case "tuic":
 		known = append(known, "congestion_control", "udp_relay_mode", "zero_rtt_handshake", "disable_sni", "heartbeat")
 		reason = applyTUIC(o, q)
@@ -52,45 +41,6 @@ func parseModernURL(line, kind string) (draft, string) {
 		return draft{}, reason
 	}
 	return draft{name: u.Fragment, outbound: o}, unsupportedParam(q, known...)
-}
-
-func applyHysteria(o map[string]any, q url.Values) string {
-	if q.Get("obfs") != "" {
-		if q.Get("obfs") != "salamander" {
-			return "暂不支持此混淆类型"
-		}
-		o["obfs"] = map[string]any{"type": "salamander", "password": q.Get("obfs-password")}
-	} else if q.Get("obfs-password") != "" {
-		return "未指定混淆类型"
-	}
-	for key, field := range map[string]string{"upmbps": "up_mbps", "downmbps": "down_mbps"} {
-		if raw := q.Get(key); raw != "" {
-			value, ok := parseBandwidthMbps(raw)
-			if !ok {
-				return "带宽参数无效"
-			}
-			o[field] = value
-		}
-	}
-	if mport := q.Get("mport"); mport != "" {
-		ports, ok := parseHysteriaPorts(mport)
-		if !ok {
-			return "Hysteria2 端口跳跃参数无效"
-		}
-		o["server_ports"] = ports
-	}
-	hopRaw := q.Get("hop_interval")
-	if hopRaw == "" {
-		hopRaw = q.Get("hop-interval")
-	}
-	if hopRaw != "" {
-		dur, ok := normalizeHopInterval(hopRaw)
-		if !ok {
-			return "Hysteria2 端口跳跃间隔无效"
-		}
-		o["hop_interval"] = dur
-	}
-	return ""
 }
 
 func parseBandwidthMbps(raw any) (int, bool) {
@@ -122,43 +72,13 @@ func parseBandwidthMbps(raw any) (int, bool) {
 			s = strings.TrimSpace(s[:len(s)-1])
 		}
 		n, err := strconv.Atoi(s)
-		if err != nil || n < 0 || n*mult > 1000000 {
+		if err != nil || n < 0 || n > 1000000/mult {
 			return 0, false
 		}
 		return n * mult, true
 	default:
 		return 0, false
 	}
-}
-
-func parseHysteriaPorts(raw string) ([]string, bool) {
-	var out []string
-	for _, token := range strings.Split(raw, ",") {
-		token = strings.TrimSpace(token)
-		if token == "" {
-			continue
-		}
-		if strings.Contains(token, "-") || strings.Contains(token, ":") {
-			sep := "-"
-			if strings.Contains(token, ":") {
-				sep = ":"
-			}
-			aText, bText, _ := strings.Cut(token, sep)
-			a, err1 := strconv.Atoi(strings.TrimSpace(aText))
-			b, err2 := strconv.Atoi(strings.TrimSpace(bText))
-			if err1 != nil || err2 != nil || a < 1 || b > 65535 || a > b {
-				return nil, false
-			}
-			out = append(out, strconv.Itoa(a)+":"+strconv.Itoa(b))
-			continue
-		}
-		p, err := strconv.Atoi(token)
-		if err != nil || p < 1 || p > 65535 {
-			return nil, false
-		}
-		out = append(out, strconv.Itoa(p)+":"+strconv.Itoa(p))
-	}
-	return out, len(out) > 0 && len(out) <= 32
 }
 
 func normalizeHopInterval(raw any) (string, bool) {

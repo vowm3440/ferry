@@ -4,22 +4,28 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"ferry/internal/spec"
 	"net"
 	"net/url"
 	"strings"
+
+	"ferry/internal/spec"
 )
 
-func exportURI(node spec.Node) (string, error) {
-	var o map[string]any
-	if json.Unmarshal(node.Outbound, &o) != nil {
-		return "", errors.New("节点无法编码")
+func exportURI(node spec.ParsedNode) (string, error) {
+	if node.Bridge == "omhy" {
+		return exportOMHYURI(node)
 	}
-	kind := scalar(o["type"])
+	kind, o := node.Kind, node.Fields
 	if kind == "http" || o["network"] != nil {
 		return "", errors.New("此节点的参数无法完整表示为 URI，请使用 sing-box JSON")
 	}
-	u := &url.URL{Scheme: kind, Host: net.JoinHostPort(scalar(o["server"]), scalar(o["server_port"])), Fragment: node.Tag}
+	host := scalar(o["server"])
+	if port, ok := o["server_port"]; ok {
+		host = net.JoinHostPort(host, scalar(port))
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	u := &url.URL{Scheme: kind, Host: host, Fragment: node.Tag}
 	q := url.Values{}
 	if err := exportTLS(q, o, kind); err != nil {
 		return "", err
@@ -38,9 +44,10 @@ func exportURI(node spec.Node) (string, error) {
 			q.Set(query, scalar(value))
 		}
 	}
-	if obfs, ok := o["obfs"].(map[string]any); ok {
-		q.Set("obfs", scalar(obfs["type"]))
-		q.Set("obfs-password", scalar(obfs["password"]))
+	if kind == "hysteria2" {
+		if err := exportHysteriaURI(q, o, node.Detour); err != nil {
+			return "", err
+		}
 	}
 	u.RawQuery = q.Encode()
 	return u.String(), nil

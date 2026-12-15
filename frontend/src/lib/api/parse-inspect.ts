@@ -236,7 +236,7 @@ export function parseSceneStatus(value: unknown): SceneStatus {
     manualOverride: readBool(source, 'manualOverride'),
     ...(activeSceneId === '' ? {} : { activeSceneId }),
     ...(activeSceneName === '' ? {} : { activeSceneName }),
-    network: parseNetworkFingerprint(readArray(source, 'network').length === 0 ? source.network : {}),
+    network: parseNetworkFingerprint(source.network),
   };
 }
 

@@ -77,7 +77,13 @@ func TestBuildConfigTranslatesVLESSXHTTPRealityAndEncryption(t *testing.T) {
 		}`),
 	}
 	ep := Endpoint{NodeID: node.ID, Port: 41234, Username: "u-secret", Password: "p-secret"}
-	raw, err := BuildConfig([]spec.Node{node}, []Endpoint{ep})
+	s := spec.Default()
+	s.Nodes = []spec.Node{node}
+	parsed, err := s.ValidateAndParse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := BuildConfig(parsed.Nodes, []Endpoint{ep})
 	if err != nil {
 		t.Fatalf("BuildConfig failed: %v", err)
 	}

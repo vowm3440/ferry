@@ -33,7 +33,7 @@ func TestQueuedStopChecksInstanceAfterLifecycleLock(t *testing.T) {
 
 func TestClaimedStartNeverTakesOverRunningInstance(t *testing.T) {
 	h := New()
-	h.attachRunning(&instance{started: time.Now()}, spec.Default())
+	h.attachRunning(&instance{started: time.Now()}, spec.Default(), spec.Default().StartupDigest())
 	original := h.Status().CoreInstanceID
 	id, err := h.ReserveStart(context.Background())
 	if err != nil || id != "" || h.Status().CoreInstanceID != original {

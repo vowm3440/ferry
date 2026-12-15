@@ -214,7 +214,7 @@ export function terminalProxyEnvCommand(shell: TerminalShellKind, port: number):
   return `$env:HTTP_PROXY="${http}"; $env:HTTPS_PROXY="${http}"; $env:ALL_PROXY="${socks}"`;
 }
 
-function stable(value: unknown): unknown {
+export function stable(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stable);
   if (isRecord(value)) {
     return Object.fromEntries(
@@ -226,12 +226,35 @@ function stable(value: unknown): unknown {
   return value;
 }
 
+export const BUNDLED_OMHY_VERSION = 'v1.4.1';
+
+/** 判断 OMHY 辅核当前是否生效（自定义启用，或内置验证版自动启用）。 */
+export function isOMHYBridgeActive(value: Pick<SettingsValue, 'omhyBridge' | 'omhyBundledReady'> | null | undefined): boolean {
+  if (value == null) return false;
+  const b = value.omhyBridge;
+  if (b?.disabled) return false;
+  if (b?.enabled) return true;
+  return Boolean(value.omhyBundledReady) && !b?.binaryPath && !b?.sha256;
+}
+
+/** 设置页 OMHY 辅核状态芯片文案（与后端自动解析规则一致）。 */
+export function omhyBridgeStatusLabel(value: Pick<SettingsValue, 'omhyBridge' | 'omhyBundledReady'>): string {
+  const b = value.omhyBridge;
+  if (b?.enabled) return t('已启用（自定义 SHA-256）', 'Enabled (Custom SHA-256)');
+  if (b?.disabled) return t('已禁用', 'Disabled');
+  if (!b?.binaryPath && !b?.sha256 && value.omhyBundledReady) {
+    return t(`内置已就绪 (${BUNDLED_OMHY_VERSION})`, `Built-in Ready (${BUNDLED_OMHY_VERSION})`);
+  }
+  if (b?.sha256) return t('已锁定 · 未启用', 'Pinned · Disabled');
+  return t('未启用', 'Not Enabled');
+}
+
 /**
  * 是否有未保存的修改。忽略 theme 与 language：二者均即时持久化生效，
  * 保存设置时会一并写回后端，不该让表单显示成「已被修改」。
  */
 export function sameSettings(a: SettingsValue, b: SettingsValue): boolean {
   const strip = (value: SettingsValue): string =>
-    JSON.stringify(stable({ ...cloneSettings(value), autoStartCore: Boolean(value.autoStartCore), theme: '', language: '' }));
+    JSON.stringify(stable({ ...cloneSettings(value), autoStartCore: Boolean(value.autoStartCore), omhyBundledReady: false, theme: '', language: '' }));
   return strip(a) === strip(b);
 }

@@ -182,7 +182,7 @@
               </td>
               <td><span class={`pill state ${status.tone}`}>{status.label}</span></td>
               <td class="r num">{item.sizeBytes > 0 ? formatBytes(item.sizeBytes) : '—'}</td>
-              <td class="num">{item.updatedAt > 0 ? formatDateTime(item.updatedAt) : '—'}</td>
+              <td class="num">{item.updatedAt > 0 ? formatDateTime(item.updatedAt) : item.status === 'ready' ? tr('内置', 'Bundled') : '—'}</td>
               <td class="ops">
                 {#if item.custom}
                   <button type="button" class="icon-btn" aria-label={tr(`编辑「${item.name}」`, `Edit "${item.name}"`)} title={tr('编辑', 'Edit')} aria-disabled={rules.busy} onclick={() => openEdit(item)}>

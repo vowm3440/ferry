@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"ferry/internal/release"
 	"io"
 	"net"
 	"net/http"
@@ -28,7 +29,7 @@ func TestLifecycleModeSelectionAndProxyEgress(t *testing.T) {
 	if err := h.Start(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
-	if state := h.Status(); state.Status != "running" || state.CoreVersion != "1.14.7" {
+	if state := h.Status(); state.Status != "running" || state.CoreVersion != release.CoreVersionFallback {
 		t.Fatalf("错误运行状态: %+v", state)
 	}
 	if err := h.SetMode(context.Background(), "global"); err != nil {
@@ -36,6 +37,9 @@ func TestLifecycleModeSelectionAndProxyEgress(t *testing.T) {
 	}
 	if h.Status().Mode != "global" {
 		t.Fatal("模式状态未更新")
+	}
+	if err := h.SetLogLevel(t.Context(), "debug"); err != nil || h.Status().LogLevel != "debug" {
+		t.Fatalf("live log level was not published: %v", err)
 	}
 	if err := h.SetMode(context.Background(), "unsupported"); err == nil {
 		t.Fatal("未知模式未拒绝")

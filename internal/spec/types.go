@@ -29,16 +29,18 @@ type RunSpec struct {
 	Rules      []Rule           `json:"rules"`
 	Route      RouteOptions     `json:"route,omitempty"`
 	XrayBridge XrayBridgeConfig `json:"xrayBridge,omitempty"`
+	OMHYBridge XrayBridgeConfig `json:"omhyBridge,omitempty"`
 	DNS        DNS              `json:"dns"`
 	Inbound    Inbound          `json:"inbound"`
 	Mode       string           `json:"mode"`
 	Log        Log              `json:"log"`
 }
 
-// XrayBridgeConfig configures the optional, SHA-256 pinned, sandboxed local
-// xray-core auxiliary bridge for XHTTP/SplitHTTP and VLESS-encryption nodes.
+// XrayBridgeConfig pins a sandboxed local auxiliary executable. Xray and
+// oh-my-hysteria use separate instances so their pins cannot be interchanged.
 type XrayBridgeConfig struct {
 	Enabled    bool   `json:"enabled,omitempty"`
+	Disabled   bool   `json:"disabled,omitempty"`
 	BinaryPath string `json:"binaryPath,omitempty"`
 	SHA256     string `json:"sha256,omitempty"`
 }

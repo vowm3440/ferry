@@ -17,26 +17,28 @@ import (
 const srsValidationVersion = 1
 
 type srsMetaCache struct {
-	digest [sha256.Size]byte
+	digest  [sha256.Size]byte
 	version int
-	valid bool
+	valid   bool
 }
 
 // Manager owns an offline cache. Updates are serialized and cancellable;
 // readers keep using the previous complete file until atomic publication.
 type Manager struct {
-	root         string
-	client       *http.Client
-	customClient *http.Client
-	gate         chan struct{}
-	mu           sync.RWMutex
-	status       map[string]string
-	metaCache    map[string]srsMetaCache
-	custom         []Info
-	customSupplied bool
-	localProxyPort uint16
-	proxyDialer    func(ctx context.Context, network, addr string) (net.Conn, error)
-	mirrorPrefix   string
+	root            string
+	bundledDir      string
+	bundledFallback bool
+	client          *http.Client
+	customClient    *http.Client
+	gate            chan struct{}
+	mu              sync.RWMutex
+	status          map[string]string
+	metaCache       map[string]srsMetaCache
+	custom          []Info
+	customSupplied  bool
+	localProxyPort  uint16
+	proxyDialer     func(ctx context.Context, network, addr string) (net.Conn, error)
+	mirrorPrefix    string
 }
 
 // New accepts a trusted, absolute data directory, such as the user-mode core's
@@ -168,12 +170,15 @@ func (m *Manager) List() []Info {
 func (m *Manager) populateItemStatus(root *os.Root, rootErr error, item *Info) {
 	if rootErr != nil {
 		if errors.Is(rootErr, os.ErrNotExist) {
-			item.Status = "missing"
+			item.Status, item.SizeBytes, item.UpdatedAt = m.inspectBundled(*item)
 		} else {
 			item.Status = "invalid"
 		}
 	} else {
 		item.Status, item.SizeBytes, item.UpdatedAt = m.inspectCachedFile(root, item.ID)
+		if item.Status == "missing" {
+			item.Status, item.SizeBytes, item.UpdatedAt = m.inspectBundled(*item)
+		}
 	}
 	m.mu.RLock()
 	if state := m.status[item.ID]; state != "" {
@@ -184,9 +189,15 @@ func (m *Manager) populateItemStatus(root *os.Root, rootErr error, item *Info) {
 
 func (m *Manager) inspectCachedFile(root *os.Root, id string) (string, int64, int64) {
 	data, info, err := readCacheFile(root, id+".srs")
-	if errors.Is(err, os.ErrNotExist) { return "missing", 0, 0 }
-	if err != nil { return "invalid", 0, 0 }
-	if _, err := m.checkedContents(id,data,false); err != nil { return "invalid", 0, 0 }
+	if errors.Is(err, os.ErrNotExist) {
+		return "missing", 0, 0
+	}
+	if err != nil {
+		return "invalid", 0, 0
+	}
+	if _, err := m.checkedContents(id, data, false); err != nil {
+		return "invalid", 0, 0
+	}
 	return "ready", info.Size(), info.ModTime().UnixMilli()
 }
 
@@ -197,21 +208,29 @@ func (m *Manager) checkedContents(id string, data []byte, decode bool) (option.P
 	cached, ok := m.metaCache[id]
 	m.mu.RUnlock()
 	if ok && cached.digest == digest && cached.version == srsValidationVersion {
-		if !cached.valid { return option.PlainRuleSet{}, errInvalidSRS }
-		if decode { return readVerifiedSRS(data) }
+		if !cached.valid {
+			return option.PlainRuleSet{}, errInvalidSRS
+		}
+		if decode {
+			return readVerifiedSRS(data)
+		}
 		return option.PlainRuleSet{}, nil
 	}
 	rules, err := validateSRS(data)
 	m.mu.Lock()
-	m.metaCache[id] = srsMetaCache{digest:digest, version:srsValidationVersion, valid:err==nil}
+	m.metaCache[id] = srsMetaCache{digest: digest, version: srsValidationVersion, valid: err == nil}
 	m.mu.Unlock()
 	return rules, err
 }
 
 // Resolve verifies a local resource and returns its core-owned path without downloading.
 func (m *Manager) Resolve(id string) (string, error) {
-	if _, _, err := m.load(id); err != nil {
+	_, info, err := m.load(id)
+	if err != nil {
 		return "", err
+	}
+	if info == nil {
+		return "", errors.New("bundled rule-set has no cache path")
 	}
 	return filepath.Join(m.root, id+".srs"), nil
 }
@@ -222,17 +241,50 @@ func (m *Manager) Load(id string) (option.PlainRuleSet, error) {
 	return rules, err
 }
 
+// LoadForSpec checks a candidate definition without changing the live catalogue.
+// The URL matters when a custom ID also names a bundled rule set.
+func (m *Manager) LoadForSpec(id string, sets []spec.RuleSet) (option.PlainRuleSet, error) {
+	if spec.ValidRuleSetID(id) {
+		return m.Load(id)
+	}
+	for _, rs := range sets {
+		if rs.ID != id {
+			continue
+		}
+		if err := spec.ValidateRuleSet(rs); err != nil {
+			return option.PlainRuleSet{}, err
+		}
+		rules, _, err := m.loadItem(Info{ID: id, URL: rs.URL, Custom: true})
+		return rules, err
+	}
+	return option.PlainRuleSet{}, errors.New("unknown rule-set ID")
+}
+
 func (m *Manager) load(id string) (option.PlainRuleSet, os.FileInfo, error) {
-	if _, err := m.definition(id); err != nil {
+	item, err := m.definition(id)
+	if err != nil {
 		return option.PlainRuleSet{}, nil, err
 	}
+	return m.loadItem(item)
+}
+
+func (m *Manager) loadItem(item Info) (option.PlainRuleSet, os.FileInfo, error) {
+	id := item.ID
 	root, err := openCacheRoot(m.root, false)
 	if err != nil {
+		if m.bundledFallback && errors.Is(err, os.ErrNotExist) {
+			plain, bundledErr := m.loadBundled(item)
+			return plain, nil, bundledErr
+		}
 		return option.PlainRuleSet{}, nil, err
 	}
 	defer root.Close()
 	data, info, err := readCacheFile(root, id+".srs")
 	if err != nil {
+		if m.bundledFallback && errors.Is(err, os.ErrNotExist) {
+			plain, bundledErr := m.loadBundled(item)
+			return plain, nil, bundledErr
+		}
 		return option.PlainRuleSet{}, nil, err
 	}
 	rules, err := m.checkedContents(id, data, true)

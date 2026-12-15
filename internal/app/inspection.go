@@ -100,19 +100,10 @@ func (s *Session) inspector() (ipc.Inspector, error) {
 
 func (c *Core) LatencyTest(ctx context.Context, ids []string) (map[string]int, error) {
 	c.session.mu.Lock()
-	if len(ids) == 0 || len(ids) > 1024 {
+	ids, err := httpProbeNodes(c.session.config, ids, c.session.omhyReadyFunc())
+	if err != nil {
 		c.session.mu.Unlock()
-		return nil, errors.New("请选择需要测速的节点")
-	}
-	known := map[string]bool{}
-	for _, node := range c.session.config.Nodes {
-		known[node.ID] = true
-	}
-	for _, id := range ids {
-		if !known[id] {
-			c.session.mu.Unlock()
-			return nil, errors.New("测速节点不存在")
-		}
+		return nil, err
 	}
 	inspector, err := c.session.inspector()
 	c.session.mu.Unlock()

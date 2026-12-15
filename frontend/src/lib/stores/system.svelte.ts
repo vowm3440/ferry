@@ -37,6 +37,8 @@ class SystemStore {
   serviceAction = $state<ServiceAction>('');
   tun = $state.raw<TunStatus | null>(null);
   tunBusy = $state(false);
+  /** 维护服务与切换 TUN 均可能重启内核，所有入口使用同一互斥条件。 */
+  serviceBusy = $derived(this.serviceAction !== '' || this.tunBusy || core.pending !== null || core.transitioning);
   deepLinkRegistered = $state(false);
   deepLinkBusy = $state(false);
   task = $state<SystemTask>('');
@@ -147,7 +149,7 @@ class SystemStore {
   async runServiceAction(action: Exclude<ServiceAction, ''>): Promise<ActionResult> {
     const backend = this.#backend;
     if (backend === null) return failureMessage(notAttached());
-    if (this.serviceAction !== '') return failureMessage(busyMsg());
+    if (this.serviceBusy) return failureMessage(busyMsg());
     this.serviceAction = action;
     let result = SUCCESS;
     try {
@@ -166,7 +168,7 @@ class SystemStore {
   async setTun(on: boolean): Promise<ActionResult> {
     const backend = this.#backend;
     if (backend === null) return failureMessage(notAttached());
-    if (this.tunBusy) return failureMessage(busyMsg());
+    if (this.serviceBusy) return failureMessage(busyMsg());
     this.tunBusy = true;
     let result = SUCCESS;
     try {
@@ -175,6 +177,8 @@ class SystemStore {
       result = failure(error);
     }
     if (this.#backend !== backend) return result;
+    // 已切换配置，撤下上一次操作的提示；持续错误仍由内核状态提供。
+    if (result.ok) core.dismissActionError();
     await Promise.all([this.refresh(), core.refresh()]);
     if (this.#backend === backend) this.tunBusy = false;
     return result;

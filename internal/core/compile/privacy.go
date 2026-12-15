@@ -9,7 +9,16 @@ type PrivacyGuard struct {
 
 // PrivacyGuards exposes the exact matchers used by the running router to the offline rule tester.
 func PrivacyGuards(s spec.RunSpec) []PrivacyGuard {
-	return append(ipv6Guards(s), udpGuards(s)...)
+	guards := append(ipv6Guards(s), udpGuards(s)...)
+	if guard, ok := youtubeQUICGuard(s); ok {
+		guards = append(guards, guard)
+	}
+	return guards
+}
+
+var youtubeMediaDomains = []string{
+	"googlevideo.com", "youtube.com", "ytimg.com", "ggpht.com",
+	"youtu.be", "youtubei.googleapis.com", "youtube-nocookie.com",
 }
 
 func ipv6Guards(s spec.RunSpec) []PrivacyGuard {

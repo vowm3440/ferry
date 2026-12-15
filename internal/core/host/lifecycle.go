@@ -3,11 +3,15 @@ package host
 import (
 	"context"
 	"crypto/rand"
+	"errors"
+	"strings"
+	"time"
+
 	"ferry/internal/core/compile"
+	"ferry/internal/core/omhybridge"
 	"ferry/internal/core/xraybridge"
 	"ferry/internal/memctl"
 	"ferry/internal/spec"
-	"time"
 )
 
 func (h *Host) start(ctx context.Context, s spec.RunSpec) error {
@@ -25,79 +29,108 @@ func (h *Host) start(ctx context.Context, s spec.RunSpec) error {
 		return h.fail(userError("用户态内核不支持 TUN，请安装并启用系统服务"))
 	}
 	effective := h.effectiveSpec(s)
-	options, bridge, err := h.prepareOptions(ctx, effective)
+	options, bridges, err := h.prepareOptions(ctx, effective, bridgeStarters{xray: xraybridge.Start, omhy: omhybridge.Start})
 	if err != nil {
 		return h.fail(err)
-	}
-	if !hasClashAPI {
-		_ = bridge.Close()
-		return h.fail(userError("当前内核构建未启用 Clash API"))
 	}
 	running, err := newInstance(options, effective, h.logs, h.cachePath)
 	if err != nil {
-		_ = bridge.Close()
 		if s.Inbound.Tun.Enabled {
-			return h.fail(userError("TUN 启动失败，请检查网络适配器冲突或系统服务权限，可退回系统代理模式"))
+			err = userError("TUN 启动失败，请检查网络适配器冲突或系统服务权限，可退回系统代理模式")
 		}
-		return h.fail(err)
+		return h.fail(errors.Join(err, bridges.Close()))
 	}
-	running.bridge = bridge
+	running.auxiliaryBridges = bridges
 	if ctx.Err() != nil {
-		if err := running.close(); err != nil {
-			return h.fail(err)
-		}
-		return h.fail(errCanceled)
+		err = errCanceled
+	} else if h.ruleSets != nil {
+		err = h.RuleSetSync(ctx, effective.RuleSets)
 	}
-	h.attachRunning(running, s)
+	if err == nil {
+		err = bridges.checkRunning()
+	}
+	if err != nil {
+		return h.fail(errors.Join(err, running.close()))
+	}
+	h.attachRunning(running, effective, startupDigestFor(s, effective, options.startupDigest))
+	bridges.watch(h.logs)
 	memctl.ReclaimAsync()
 	return nil
 }
 
-func (h *Host) prepareOptions(ctx context.Context, effective spec.RunSpec) (instanceConfig, *xraybridge.Process, error) {
-	bridge, endpoints, err := xraybridge.Start(ctx, effective.XrayBridge, effective.Nodes, h.serviceMode)
+func (h *Host) prepareOptions(ctx context.Context, effective spec.RunSpec, start bridgeStarters) (instanceConfig, *auxiliaryBridges, error) {
+	plan, err := compile.Prepare(effective)
 	if err != nil {
 		return instanceConfig{}, nil, userError(err.Error())
 	}
-	var compileBridges map[string]compile.BridgeEndpoint
-	if len(endpoints) > 0 {
-		compileBridges = make(map[string]compile.BridgeEndpoint, len(endpoints))
-		for id, ep := range endpoints {
-			compileBridges[id] = compile.BridgeEndpoint{Port: ep.Port, Username: ep.Username, Password: ep.Password}
-		}
-	}
-	options, meta, err := compile.CompileWithRuleMeta(effective, compileBridges)
+	options, meta, err := plan.Build(ctx, nil, compile.BridgePaths{})
 	if err != nil {
-		_ = bridge.Close()
 		return instanceConfig{}, nil, userError(err.Error())
 	}
-	if err := h.loadRuleSets(effective, &options); err != nil {
-		_ = bridge.Close()
+	needsBridge := len(plan.Xray)+len(plan.OMHY) > 0
+	if err := h.loadRuleSets(effective, &options, needsBridge); err != nil {
 		return instanceConfig{}, nil, err
 	}
-	return instanceConfig{options: options, ruleMeta: meta}, bridge, nil
+	if ctx.Err() != nil {
+		return instanceConfig{}, nil, errCanceled
+	}
+	if !hasClashAPI {
+		return instanceConfig{}, nil, userError("当前内核构建未启用 Clash API")
+	}
+	config := instanceConfig{options: options, ruleMeta: meta, startupDigest: plan.StartupDigest(), nodes: plan.Nodes}
+	if !needsBridge {
+		return config, nil, nil
+	}
+	bridges, endpoints, err := start.launch(ctx, effective, plan, h.serviceMode)
+	if err == nil {
+		// Generated credentials and executable pins are absent from the node JSON.
+		for _, ep := range endpoints {
+			config.bridgeSecrets = append(config.bridgeSecrets, ep.Username, ep.Password)
+		}
+		for _, pin := range []string{effective.OMHYBridge.SHA256, effective.XrayBridge.SHA256} {
+			config.bridgeSecrets = append(config.bridgeSecrets, pin, strings.ToUpper(pin))
+		}
+		config.options, config.ruleMeta, err = plan.Build(ctx, endpoints, bridges.imagePaths())
+		if err == nil {
+			config.options.Route.RuleSet = options.Route.RuleSet
+		}
+	}
+	if err == nil && ctx.Err() != nil {
+		err = errCanceled
+	}
+	if err != nil {
+		return instanceConfig{}, nil, userError(errors.Join(err, bridges.Close()).Error())
+	}
+	return config, bridges, nil
 }
 
-func (h *Host) attachRunning(running *instance, s spec.RunSpec) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.current, h.sampledAt = running, running.started
+func (h *Host) resetRuntimeLocked() {
+	h.invalidateConnectionsLocked()
 	h.reservedStart, h.runningClaim = "", ""
 	h.rateUpload, h.rateDownload = 0, 0
 	h.totalUpload, h.totalDownload = 0, 0
-	h.traffic = Traffic{}
-	h.connCache = nil
-	h.connCacheAt = time.Time{}
-	h.state.CoreInstanceID = rand.Text()
-	h.startCount++
-	if h.startCount > 1 {
-		h.state.RestartCount = h.startCount - 1
+	h.state.UptimeMs, h.state.MemoryBytes = 0, 0
+	if h.ruleSets != nil {
+		h.ruleSets.SetLocalProxyPort(0)
 	}
+}
+
+func (h *Host) attachRunning(running *instance, s spec.RunSpec, digest string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.resetRuntimeLocked()
+	h.current, h.sampledAt = running, running.started
+	h.traffic = Traffic{}
+	h.state.CoreInstanceID = rand.Text()
+	h.state.StartupDigest = digest
+	h.state.LogLevel = s.Log.Level
+	h.startCount++
+	h.state.RestartCount = h.startCount - 1
 	h.state.Status, h.state.Mode, h.state.Error = "running", s.Mode, ""
 	h.state.TunEnabled = s.Inbound.Tun.Enabled
 	h.state.MixedPort = s.Inbound.MixedPort
 	h.enableSubscriptionsLocked()
 	if h.ruleSets != nil {
-		h.ruleSets.SetLocalProxyPort(0)
 		if s.Mode == "direct" {
 			h.ruleSets.SetProxyDialer(nil)
 		} else {
@@ -111,13 +144,14 @@ func (h *Host) stop() error {
 	h.mu.RLock()
 	running := h.current
 	h.mu.RUnlock()
+	var err error
 	if running != nil {
-		if err := running.close(); err != nil {
-			h.detach()
-			return h.fail(err)
-		}
+		err = running.close()
 	}
 	h.detach()
+	if err != nil {
+		return h.fail(err)
+	}
 	h.mu.Lock()
 	h.state.Status, h.state.Error = "stopped", ""
 	h.mu.Unlock()
@@ -128,20 +162,15 @@ func (h *Host) stop() error {
 func (h *Host) detach() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.resetRuntimeLocked()
 	h.current = nil
-	h.reservedStart, h.runningClaim = "", ""
 	h.state.CoreInstanceID = ""
+	h.state.StartupDigest, h.state.LogLevel = "", ""
 	h.state.TunEnabled = false
 	h.state.MixedPort = 0
 	h.sampledAt = time.Time{}
-	h.rateUpload, h.rateDownload = 0, 0
-	h.totalUpload, h.totalDownload = 0, 0
-	h.state.UptimeMs, h.state.MemoryBytes = 0, 0
 	h.traffic = zeroTraffic()
-	h.connCache = nil
-	h.connCacheAt = time.Time{}
 	if h.ruleSets != nil {
-		h.ruleSets.SetLocalProxyPort(0)
 		h.ruleSets.SetProxyDialer(nil)
 	}
 }

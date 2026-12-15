@@ -1,13 +1,6 @@
 package policy
 
-import (
-	"regexp"
-	"strconv"
-	"strings"
-	"time"
-)
-
-var durationPattern = regexp.MustCompile(`^[0-9]+(ms|s|m|h)$`)
+import "time"
 
 func validDuration(value any, minD, maxD time.Duration) bool {
 	text, ok := value.(string)
@@ -71,54 +64,20 @@ func validUoT(value any) bool {
 	return optionalInteger(o, "version", 1, 2)
 }
 
-func validServerPorts(value any) bool {
-	list, ok := value.([]any)
-	if !ok || len(list) == 0 || len(list) > 32 {
-		return false
-	}
-	for _, item := range list {
-		text, ok := item.(string)
-		if !ok || len(text) > 32 {
-			return false
-		}
-		startText, endText, hasColon := strings.Cut(text, ":")
-		if !hasColon {
-			return false
-		}
-		start, err1 := strconv.Atoi(startText)
-		end, err2 := strconv.Atoi(endText)
-		if err1 != nil || err2 != nil || start < 1 || end > 65535 || start > end {
-			return false
-		}
-	}
-	return true
-}
-
 func validECH(value any) bool {
 	o, ok := value.(map[string]any)
-	if !ok || !allowed(o, "enabled config pq_signature_schemes_enabled dynamic_record_sizing_disabled") {
+	if !ok || !allowed(o, "enabled config") {
 		return false
 	}
-	for _, key := range []string{"enabled", "pq_signature_schemes_enabled", "dynamic_record_sizing_disabled"} {
-		if v, exists := o[key]; exists {
-			if _, ok := v.(bool); !ok {
-				return false
-			}
-		}
+	if _, ok := o["enabled"].(bool); !ok {
+		return false
 	}
 	if cfg, exists := o["config"]; exists {
-		list, ok := cfg.([]any)
-		if !ok || len(list) > 64 {
+		block, ok := InlineECHConfig(cfg)
+		if !ok {
 			return false
 		}
-		for _, item := range list {
-			text, ok := item.(string)
-			if !ok || len(text) > 4096 {
-				return false
-			}
-		}
+		o["config"] = []any{block}
 	}
 	return true
 }
-
-var _ = durationPattern

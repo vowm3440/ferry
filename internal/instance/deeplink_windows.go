@@ -65,9 +65,10 @@ func readDeepLinkConn(conn net.Conn, handle func(string)) {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	line, err := bufio.NewReader(io.LimitReader(conn, 8192)).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && !errors.Is(err, io.EOF) && !strings.HasSuffix(line, "\n") {
 		return
 	}
+	_, _ = conn.Write([]byte{'\n'})
 	trimmed := strings.TrimSpace(line)
 	if trimmed != "" && handle != nil {
 		handle(trimmed)
@@ -109,6 +110,10 @@ func forwardDeepLinkPipe(ctx context.Context, pipe, raw string) error {
 	}
 	defer conn.Close()
 	_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	_, err = io.WriteString(conn, trimmed+"\n")
-	return err
+	if _, err = io.WriteString(conn, trimmed+"\n"); err != nil {
+		return err
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	_, _ = io.Copy(io.Discard, io.LimitReader(conn, 1))
+	return nil
 }

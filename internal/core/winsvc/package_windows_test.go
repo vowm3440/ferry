@@ -3,12 +3,15 @@
 package winsvc
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"ferry/internal/ipc"
+	"ferry/internal/xraypin"
 )
 
 func TestPackagePublishesBothVerifiedImagesOrRestoresBoth(t *testing.T) {
@@ -162,5 +165,80 @@ func TestFreshRecoveryNeverDeletesARegistrationClaimedByAnotherInstaller(t *test
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("fresh file survived reconciliation", err)
+	}
+}
+
+func TestStageBundledOMHYVerifiesHashAndSkipsAbsentOrMismatched(t *testing.T) {
+	root := privateFixtureDir(t)
+	srcDir := filepath.Join(root, "src")
+	dstDir := filepath.Join(root, "svc")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	core := filepath.Join(srcDir, "ferry-core.exe")
+	writeFixture(t, core, "core-bytes")
+	dst := filepath.Join(dstDir, xraypin.BundledOMHYFilename)
+	payload := []byte("bundled-omhy-test-bytes")
+	sum := sha256.Sum256(payload)
+	wantHash := hex.EncodeToString(sum[:])
+
+	// Absent sibling skips gracefully.
+	if ok, err := stageBundledOMHYWith(core, dst, "S-1-5-21-1", wantHash, nil); err != nil || ok {
+		t.Fatalf("absent OMHY expected (false, nil), got (%v, %v)", ok, err)
+	}
+
+	// Mismatched sibling skips gracefully without leaving destination file behind.
+	srcOMHY := filepath.Join(srcDir, xraypin.BundledOMHYFilename)
+	writeFixture(t, srcOMHY, "wrong-bytes")
+	if ok, err := stageBundledOMHYWith(core, dst, "S-1-5-21-1", wantHash, nil); err != nil || ok {
+		t.Fatalf("mismatched OMHY expected (false, nil), got (%v, %v)", ok, err)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("mismatched OMHY left staged artifact: %v", err)
+	}
+
+	// Matching sibling stages atomically and invokes ACL protection.
+	writeFixture(t, srcOMHY, string(payload))
+	protected := false
+	ok, err := stageBundledOMHYWith(core, dst, "S-1-5-21-1", wantHash, func(path, sid string) error {
+		protected = path == dst && sid == "S-1-5-21-1"
+		return nil
+	})
+	if err != nil || !ok || !protected {
+		t.Fatalf("matching OMHY staging failed: ok=%v protected=%v err=%v", ok, protected, err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != string(payload) {
+		t.Fatalf("staged OMHY content mismatch: %q %v", got, err)
+	}
+
+	// Optional package staging behaves identically and journal validates service + package OMHY entries.
+	stageDir := filepath.Join(root, ".ferry-package-test")
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	change, digest, stagedPkg, err := stageOptionalPackageOMHY(core, root, stageDir, wantHash)
+	if err != nil || !stagedPkg || digest != wantHash || filepath.Base(change.live) != xraypin.BundledOMHYFilename {
+		t.Fatalf("package OMHY staging failed: staged=%v digest=%q err=%v", stagedPkg, digest, err)
+	}
+	p := fixturePaths(privateFixtureDir(t))
+	svcStage := filepath.Join(p.ServiceDir, ".maintenance-omhy")
+	j := &journal{maintenanceRecord: maintenanceRecord{
+		Version: 1, Phase: journalApplying, Stage: svcStage, PackageStage: stageDir,
+		PackageID: diskIdentity{Exists: true},
+		Files: []recordedFile{
+			{Live: filepath.Join(root, "Ferry.exe"), Backup: filepath.Join(stageDir, "Ferry.exe.previous")},
+			{Live: filepath.Join(root, "ferry-core.exe"), Backup: filepath.Join(stageDir, "ferry-core.exe.previous")},
+			{Live: change.live, Backup: change.backup},
+			{Live: p.ServiceCorePath, Backup: filepath.Join(svcStage, "old-core")},
+			{Live: p.ServiceMetaPath, Backup: filepath.Join(svcStage, "old-meta")},
+			{Live: p.ClientAuthPath, Backup: filepath.Join(svcStage, "old-auth")},
+			{Live: serviceOMHYPath(p), Backup: filepath.Join(svcStage, "old-omhy")},
+		},
+	}}
+	if !j.valid(p) {
+		t.Fatal("journal rejected valid service + package oh-my-hysteria.exe entries")
 	}
 }

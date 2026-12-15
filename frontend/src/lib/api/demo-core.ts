@@ -2,8 +2,10 @@
 
 import { asRecord, readArray, readNumber, readString } from '../guard';
 import type { CoreApi, NodesApi, SettingsApi } from './backend';
+import { missingBridge } from './demo-links';
 import { delay, makeDemoNode, rejected, DEMO_GROUP_ID, type DemoWorld } from './demo-world';
-import { EVENT_LATENCY, type Group, type Node } from './types';
+import { parseBridge, parseGroup } from './parse';
+import { EVENT_LATENCY, type Group, type Node, type SettingsValue } from './types';
 import { LATENCY_OK, LATENCY_TESTING, LATENCY_TIMEOUT, type LatencyMap, type LatencyUpdate } from './types-inspect';
 
 const MAX_SPEC_BYTES = 1024 * 1024;
@@ -16,29 +18,69 @@ const LATENCY_MIN_MS = 40;
 const LATENCY_SPAN_MS = 380;
 const TIMEOUT_ODDS = 0.125;
 
-function nodesFromSpec(specJson: string): Node[] {
-  let parsed: unknown;
+function bridgeFields(outbound: Record<string, unknown>): Pick<Node, 'needsBridge'> {
+  if (outbound.type === 'oh-my-hysteria') return { needsBridge: 'omhy' };
+  const encryption = readString(outbound, 'encryption').toLowerCase();
+  if (asRecord(outbound.transport).type === 'xhttp' || (outbound.type === 'vless' && encryption && encryption !== 'none')) {
+    return { needsBridge: 'xray' };
+  }
+  return {};
+}
+
+function bridgeView(node: Node, settings: SettingsValue): Node {
+  return missingBridge(node, settings) ? { ...node, bridgeMissing: true } : node;
+}
+
+function displayPort(outbound: Record<string, unknown>): number {
+  const fixed = readNumber(outbound, 'server_port');
+  if (fixed || (outbound.type !== 'hysteria2' && outbound.type !== 'oh-my-hysteria')) return fixed;
+  const range = readArray(outbound, 'server_ports')[0];
+  const first = typeof range === 'string' ? Number(range.split(':')[0]) : 0;
+  return Number.isInteger(first) && first > 0 && first <= 65535 ? first : 0;
+}
+
+function checkBridge(world: DemoWorld, id: string | undefined): void {
+  const node = world.nodes.find(n => n.id === id);
+  const name = node && missingBridge(node, world.settings);
+  if (name) {
+    throw rejected(`请先在「设置 → 代理与入站」中配置并启用 ${name} 辅核桥接，或切换节点。`);
+  }
+}
+
+function checkStart(world: DemoWorld): void {
+  if (world.mode === 'direct') return;
+  const group = world.nodeList().groups[0];
+  if (group?.type === 'select') checkBridge(world, group.selected);
+}
+
+function configure(world: DemoWorld, specJson: string): void {
+  let spec: Record<string, unknown>;
   try {
-    parsed = JSON.parse(specJson);
+    spec = asRecord(JSON.parse(specJson));
   } catch {
     throw rejected(INVALID_SPEC);
   }
-  const nodes = readArray(asRecord(parsed), 'nodes')
+  const nodes = readArray(spec, 'nodes')
     .map((item) => {
       const source = asRecord(item);
       const outbound = asRecord(source.outbound);
       const id = readString(source, 'id');
-      return makeDemoNode(
+      const node = makeDemoNode(
         id,
         readString(source, 'tag', id),
         readString(outbound, 'type'),
         readString(outbound, 'server'),
-        readNumber(outbound, 'server_port'),
+        displayPort(outbound),
       );
+      return { ...node, ...bridgeFields(outbound) };
     })
     .filter((node) => node.id !== '' && node.type !== '');
   if (nodes.length === 0) throw rejected(INVALID_SPEC);
-  return nodes;
+  const groups = readArray(spec, 'groups').map(parseGroup);
+  world.setMode(readString(spec, 'mode', 'rule'));
+  world.replaceConfig(nodes);
+  world.setGroups(groups);
+  world.setSettings({ ...world.settings, omhyBridge: parseBridge(spec.omhyBridge), xrayBridge: parseBridge(spec.xrayBridge) });
 }
 
 function syntheticLatency(): LatencyUpdate {
@@ -77,12 +119,15 @@ async function testLatency(world: DemoWorld, ids: readonly string[]): Promise<Re
 }
 
 export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsApi {
+  const manualOutbounds = new Map<string, string>();
+  world.onReset(() => manualOutbounds.clear());
   return {
     async coreStatus() {
       return world.coreState();
     },
 
     async coreStart() {
+      if (!world.running) checkStart(world);
       await world.start();
     },
 
@@ -91,6 +136,7 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
     },
 
     async coreRestart() {
+      checkStart(world);
       await world.stop();
       await world.start();
     },
@@ -103,11 +149,13 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
       const group = world.groups.find((g) => g.id === groupId);
       if (group !== undefined) {
         if (group.type !== 'select' || !group.members.includes(nodeId)) throw rejected('成员不可选');
+        checkBridge(world, nodeId);
         world.setGroups(world.groups.map((g) => g.id === groupId ? { ...g, selected: nodeId, implicitBlock: false } : g));
         return;
       }
       const known = groupId === DEMO_GROUP_ID && world.nodes.some((node) => node.id === nodeId);
       if (world.groups.length > 0 || !known) throw rejected('节点不存在');
+      checkBridge(world, nodeId);
       world.select(nodeId);
     },
 
@@ -118,7 +166,7 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
     async coreConfigure(specJson) {
       if (new Blob([specJson]).size > MAX_SPEC_BYTES) throw rejected('配置过大');
       if (world.running) throw rejected('请先停止内核，再导入配置');
-      world.replaceConfig(nodesFromSpec(specJson));
+      configure(world, specJson);
     },
 
     coreLatencyTest(ids) {
@@ -136,14 +184,16 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
     },
 
     async nodesList() {
-      return world.nodeList();
+      const { groups, nodes } = world.nodeList();
+      const settings = world.settings;
+      return { groups, nodes: nodes.map(node => bridgeView(node, settings)) };
     },
 
     async nodesGet(id) {
       const node = world.nodes.find((n) => n.id === id);
       if (node === undefined) throw rejected('节点不存在');
       const outbound = { type: node.type, server: node.server, server_port: node.port };
-      return { node, outboundJson: JSON.stringify(outbound, null, 2) };
+      return { node: bridgeView(node, world.settings), outboundJson: manualOutbounds.get(id) ?? JSON.stringify(outbound, null, 2) };
     },
 
     async nodesSaveNode(input) {
@@ -157,19 +207,21 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
       }
       const type = readString(parsed, 'type', 'socks');
       const server = readString(parsed, 'server', '198.51.100.1');
-      const port = readNumber(parsed, 'server_port', 443);
       const id = input.id.trim() !== '' ? input.id.trim() : `demo-m-${Date.now()}`;
       const alias = (input.alias ?? '').trim();
-      const base = makeDemoNode(id, tag, type, server, port);
+      const base = makeDemoNode(id, tag, type, server, displayPort(parsed));
       const saved: Node = {
         ...base,
+        tag,
+        ...bridgeFields(parsed),
         name: alias !== '' ? alias : tag,
         ...(alias === '' ? {} : { alias }),
         ...(input.detour ? { detour: input.detour } : {}),
       };
       const exists = world.nodes.some((n) => n.id === id);
+      manualOutbounds.set(id, input.outboundJson);
       world.setNodes(exists ? world.nodes.map((n) => (n.id === id ? saved : n)) : [...world.nodes, saved]);
-      return saved;
+      return bridgeView(saved, world.settings);
     },
 
     async nodesCloneNode(id, newTag, detour) {
@@ -184,12 +236,15 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
         selected: false,
         ...(detour ? { detour } : {}),
       };
+      const outbound = manualOutbounds.get(id);
+      if (outbound !== undefined) manualOutbounds.set(cloned.id, outbound);
       world.setNodes([...world.nodes, cloned]);
-      return cloned;
+      return bridgeView(cloned, world.settings);
     },
 
     async nodesRemoveNode(id) {
       if (!world.nodes.some((n) => n.id === id)) throw rejected('节点不存在');
+      manualOutbounds.delete(id);
       world.setNodes(world.nodes.filter((n) => n.id !== id));
     },
 
@@ -203,6 +258,7 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
       const dead = world.nodes.filter((n) => n.latencyStatus === LATENCY_TIMEOUT);
       if (dead.length === 0) return { removed: 0, skipped: 0 };
       const deadIds = new Set(dead.map((n) => n.id));
+      for (const id of deadIds) manualOutbounds.delete(id);
       world.setNodes(world.nodes.filter((n) => !deadIds.has(n.id)));
       return { removed: dead.length, skipped: 0 };
     },
@@ -210,6 +266,7 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
     async nodesInspectExit(nodeId) {
       const node = world.nodes.find((n) => n.id === nodeId);
       if (node === undefined) throw rejected('节点不存在');
+      checkBridge(world, nodeId);
       await delay(250);
       return {
         nodeId,
@@ -313,6 +370,9 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
       const automation =
         value.autoStart || value.startMinimized || value.lightweight || value.sysProxyOnStart || value.ruleSetAutoUpdate;
       if (automation) throw rejected('这些自动化功能尚未开放');
+      if (value.omhyBridge?.enabled && value.omhyBridge?.disabled) {
+        throw rejected('oh-my-hysteria 辅核桥接不能同时处于启用与禁用状态');
+      }
       world.setSettings(value);
     },
 

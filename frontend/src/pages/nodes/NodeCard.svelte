@@ -5,6 +5,7 @@
   import { i18n, tr } from '../../lib/i18n/index.svelte';
   import { latencyView, type MemberView } from '../../lib/nodes-view';
   import { caps } from '../../lib/stores/caps.svelte';
+  import { nav } from '../../lib/stores/nav.svelte';
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { shareRequest } from '../../lib/stores/share-request.svelte';
 
@@ -31,7 +32,7 @@
   const busy = $derived(nodes.isSwitching(groupId, member.id));
   /** 任意一次切换进行中时所有「使用」按钮都暂不响应；用 aria-disabled 才不会丢掉键盘焦点。 */
   const waiting = $derived(nodes.switching !== '');
-  const canChoose = $derived(manual && (isNode || member.kind === 'builtin') && (!member.selected || member.implicitBlock === true));
+  const canChoose = $derived(!member.bridgeMissing && manual && (isNode || member.kind === 'builtin') && (!member.selected || member.implicitBlock === true));
   const canClickCard = $derived(canChoose && selectable && !waiting);
   const favoriteLabel = $derived(
     member.favorite ? tr(`取消收藏 ${member.name}`, `Unfavorite ${member.name}`) : tr(`收藏 ${member.name}`, `Favorite ${member.name}`),
@@ -47,7 +48,7 @@
    * 这时候把焦点交还给同一行的收藏按钮，键盘用户不必从页面开头重新找回位置。
    */
   async function use(): Promise<void> {
-    if (waiting || !selectable) return;
+    if (!canClickCard) return;
     await onSelect(member);
     await tick();
     if (document.activeElement === document.body) favoriteButton?.focus();
@@ -75,14 +76,21 @@
     {#if member.region !== ''}
       <span class="cc region">{member.region}</span>
     {/if}
-    <span class="cc proto">{member.badge}</span>
+    {#if member.bridgeMissing}
+      {@const bridge = member.needsBridge === 'omhy' ? 'OMHY' : 'Xray'}
+      <span class="pill warn" title={tr(`请在「设置 → 代理与入站」启用 ${bridge} 辅核桥接。`, `Enable the ${bridge} bridge in Settings → Proxy & Inbounds.`)}>{bridge} · {tr('需启用桥接', 'Enable bridge')}</span>
+    {:else if member.needsBridge === 'omhy'}
+      <span class="pill" title={tr('使用 oh-my-hysteria 辅核桥接。支持 19 种混淆、6 种拥塞控制、PQC、ML-DSA 和 pinSHA256。', 'Uses the oh-my-hysteria bridge. Supports 19 obfuscators, 6 congestion controls, PQC, ML-DSA and pinSHA256.')}>OMHY</span>
+    {:else}
+      <span class="cc proto">{member.badge}</span>
+    {/if}
     <div class="meta">
       <div class="name">
         <span class="selectable clip" title={member.name}>{member.name}</span>
         {#if member.selected}
           <span class="pill proxy"><Icon name="check" size={11} />{tr('当前', 'Active')}</span>
         {/if}
-        {#if member.needsBridge === 'xray'}
+        {#if member.needsBridge === 'xray' && !member.bridgeMissing}
           <span class="pill" title={tr('此节点使用 Xray 专属协议（XHTTP / VLESS-Encryption），需启用 Xray 辅核桥接', 'Uses Xray-only protocol (XHTTP / VLESS-Encryption); requires Xray auxiliary bridge')}>Xray</span>
         {/if}
         {#if member.detour !== ''}
@@ -189,7 +197,9 @@
         <span class="pill" title={tr('分组里引用了不存在的成员 id', 'Group references a missing member ID')}>{tr('未识别', 'Missing')}</span>
       {/if}
 
-      {#if canChoose}
+      {#if member.bridgeMissing}
+        <button type="button" class="btn sm" onclick={() => nav.go('settings')}>{tr('配置辅核', 'Set up bridge')}</button>
+      {:else if canChoose}
         <button
           type="button"
           class="btn sm use"
@@ -290,6 +300,7 @@
   }
 
   .row.compact .tail {
+    flex-wrap: wrap;
     padding-top: 2px;
     border-top: 1px solid var(--border);
   }

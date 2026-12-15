@@ -13,7 +13,7 @@ import (
 // Mutations are transactional and immediately apply. Apply validates the full
 // current ID order and explicitly reapplies it; it never applies a partial set.
 func (r *Rules) Apply(ctx context.Context, ids []string) error {
-	return r.mutate(ctx, func(current []spec.Rule) ([]spec.Rule, error) { return reorderRules(current, ids) })
+	return r.applyMutation(ctx, func(current []spec.Rule) ([]spec.Rule, error) { return reorderRules(current, ids) }, true)
 }
 
 func (r *Rules) CreateFromConnection(ctx context.Context, id string) (spec.Rule, error) {

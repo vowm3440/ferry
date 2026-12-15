@@ -139,7 +139,7 @@ func TestHysteriaRejectsInvalidBandwidthAndObfuscation(t *testing.T) {
 	}
 	for name, obfs := range map[string]any{
 		"scalar": "salamander", "missing_type": map[string]any{"password": "p"},
-		"unsupported_type":    map[string]any{"type": "gecko", "password": "p"},
+		"unsupported_type":    map[string]any{"type": "unknown", "password": "p"},
 		"missing_password":    map[string]any{"type": "salamander"},
 		"empty_password":      map[string]any{"type": "salamander", "password": ""},
 		"control_in_password": map[string]any{"type": "salamander", "password": "p\nsecret"},

@@ -70,6 +70,17 @@ func TestRuleTesterRespectsRuntimePrivacyGuards(t *testing.T) {
 	}
 }
 
+func TestRuleTesterReportsYouTubeQUICFallbackGuard(t *testing.T) {
+	s := spec.Default()
+	s.Inbound.Tun.Enabled = true
+	s.Route.BlockQUIC = false
+	input := telemetry.RuleTestRequest{Config: s, Host: "rr1---sn-abc.googlevideo.com", Port: 443, Network: "udp"}
+	got, err := New().TestRule(context.Background(), input)
+	if err != nil || got.Action != "block" || got.MatchedRuleName != "YouTube QUIC TCP Fallback" {
+		t.Fatalf("YouTube QUIC rule test = %+v, %v", got, err)
+	}
+}
+
 func TestRuleTesterDoesNotWidenNetworkOnlyRejectRule(t *testing.T) {
 	s := spec.Default()
 	s.Rules = []spec.Rule{{ID: "tcp", Name: "TCP only", Enabled: true, Network: "tcp", Action: "block"}}

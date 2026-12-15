@@ -95,9 +95,6 @@ func BuildResolve(s spec.RunSpec, r spec.Rule) (map[string]any, error) {
 	}
 	result := logical("and", conditions)
 	result["action"], result["server"], result["strategy"] = "resolve", "__dns_remote", s.DNS.Strategy
-	if r.Action == "direct" {
-		result["server"] = "__dns_direct"
-	}
 	return result, nil
 }
 

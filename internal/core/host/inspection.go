@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -94,10 +95,9 @@ type rawConnection struct {
 }
 
 func (h *Host) Connections(ctx context.Context) ([]telemetry.Connection, error) {
-	result := []telemetry.Connection{}
 	i := h.active()
 	if i == nil {
-		return result, nil
+		return []telemetry.Connection{}, nil
 	}
 	payload, err := h.fetchRawConnections(ctx, i)
 	if err != nil {
@@ -106,6 +106,7 @@ func (h *Host) Connections(ctx context.Context) ([]telemetry.Connection, error) 
 	if len(payload.Connections) > 10000 {
 		return nil, userError("连接数量超过显示限制")
 	}
+	result := make([]telemetry.Connection, 0, len(payload.Connections))
 	for _, c := range payload.Connections {
 		item, err := mapRawConnection(c, i.ruleLookup)
 		if err != nil {
@@ -128,7 +129,7 @@ func mapRawConnection(c rawConnection, lookup map[string]compile.RuleMeta) (tele
 	item := telemetry.Connection{
 		ID: c.ID, ProcessPath: c.Metadata.ProcessPath, Host: c.Metadata.Host, Port: port,
 		Network: c.Metadata.Network, Inbound: inbound, RuleName: c.Rule, Action: "proxy",
-		Chain: c.Chains, Up: c.Upload, Down: c.Download, StartAt: c.Start.UnixMilli(),
+		Chain: slices.Clone(c.Chains), Up: c.Upload, Down: c.Download, StartAt: c.Start.UnixMilli(),
 	}
 	if attr, ok := lookup[c.Rule]; ok {
 		item.RuleID, item.RuleName, item.RuleDetail = attr.RuleID, attr.RuleName, c.Rule
@@ -169,8 +170,9 @@ func (h *Host) CloseConnection(ctx context.Context, id string) error {
 	err := i.request(ctx, http.MethodDelete, path, nil, nil)
 	if err == nil {
 		h.mu.Lock()
-		h.connCache = nil
-		h.connCacheAt = time.Time{}
+		if h.current == i {
+			h.invalidateConnectionsLocked()
+		}
 		h.mu.Unlock()
 	}
 	return err

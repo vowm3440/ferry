@@ -220,7 +220,7 @@ func (c *sceneChange) restart(ctx context.Context, cfg spec.RunSpec, selected ma
 	}); ok {
 		start = func(ctx context.Context, raw json.RawMessage) error { return router.StartInMode(ctx, raw, service) }
 	}
-	if err := c.s.startConfigWith(ctx, cfg, start); err != nil {
+	if err := sendStartupConfig(ctx, startupConfig(cfg), start); err != nil {
 		return err
 	}
 	if err := c.s.restoreSelections(ctx, cfg, selected); err != nil {

@@ -109,9 +109,13 @@ func (s *System) TunStatus(ctx context.Context) (TunStatus, error) {
 	if excludes == nil {
 		excludes = []string{}
 	}
+	live := tun.Enabled // Older hosts omit the live flag.
+	if state.TunEnabled != nil {
+		live = *state.TunEnabled
+	}
 	return TunStatus{
 		Enabled:     tun.Enabled,
-		Running:     tun.Enabled && state.Status == "running" && state.ServiceMode,
+		Running:     live && state.Status == "running" && state.ServiceMode,
 		Stack:       tun.Stack,
 		StrictRoute: tun.StrictRoute,
 		Excludes:    excludes,
@@ -141,22 +145,37 @@ func (s *System) SetTun(ctx context.Context, on bool) error {
 	if err != nil {
 		return err
 	}
-	if !on {
-		return s.applyTun(ctx, false)
+	if err := ensureTunService(ctrl, on); err != nil {
+		return err
 	}
-	status, err := s.ServiceStatus(ctx)
-	if err != nil || !status.Installed {
-		return errors.New("TUN 模式需要安装系统服务，请先安装服务")
+	return s.applyTun(ctx, on)
+}
+
+func ensureTunService(ctrl ServiceController, enabled bool) error {
+	if !enabled {
+		return nil
 	}
-	if !status.Running || status.NeedsRepair {
+	var status ServiceStatus
+	var err error
+	if ctrl != nil {
+		status, err = ctrl.Status()
+	}
+	if err == nil && status.Installed && !status.Running && !status.NeedsRepair {
 		if wake, ok := ctrl.(ServiceWakeController); ok && wake.EnsureRunning() == nil {
-			status, err = s.ServiceStatus(ctx)
+			status, err = ctrl.Status()
 		}
 	}
-	if err != nil || !status.Running || status.NeedsRepair {
+	switch {
+	case err != nil:
+		return errors.New("无法确认系统服务状态，请重新检测")
+	case !status.Installed:
+		return errors.New("TUN 模式需要安装系统服务，请先安装服务")
+	case status.NeedsRepair:
+		return errors.New("当前 TUN 配置需要系统服务，但已安装的服务与此版本 Ferry 不匹配。请修复系统服务，或关闭 TUN 后使用普通代理模式")
+	case !status.Running:
 		return errors.New("系统服务未运行或需要更新，请先启动或修复系统服务")
 	}
-	return s.applyTun(ctx, true)
+	return nil
 }
 
 func (s *System) requireServiceController() (ServiceController, error) {

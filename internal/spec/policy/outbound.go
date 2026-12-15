@@ -13,36 +13,51 @@ var errOutbound = errors.New("节点出站配置无效或包含当前阶段不�
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 var detourIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
-// DetourSupported reports whether sing-box v1.14.7 supports DialerOptions.detour for kind.
+// DetourSupported reports whether the embedded sing-box supports DialerOptions.detour for kind.
 func DetourSupported(kind string) bool {
 	_, ok := protocolFields[kind]
-	return ok
+	return ok && kind != "oh-my-hysteria"
 }
 
-// SanitizeOutbound validates every accepted field and preserves its value.
+// SanitizeOutbound returns validated, native JSON with inline ECH and safe hopping defaults.
 // Unsupported features are rejected, never silently removed.
 func SanitizeOutbound(data json.RawMessage) (json.RawMessage, error) {
+	_, encoded, err := ParseSanitizedOutbound(data)
+	return encoded, err
+}
+
+// DecodeOutbound validates and normalizes the outbound for native consumers.
+func DecodeOutbound(data json.RawMessage) (map[string]any, error) {
+	object, _, err := ParseSanitizedOutbound(data)
+	return object, err
+}
+
+func ParseSanitizedOutbound(data json.RawMessage) (map[string]any, json.RawMessage, error) {
 	if len(data) > 64<<10 || CheckJSON(data, 12) != nil {
-		return nil, errOutbound
+		return nil, nil, errOutbound
 	}
 	var object map[string]any
-	if json.Unmarshal(data, &object) != nil {
-		return nil, errOutbound
+	if json.Unmarshal(data, &object) != nil || !validOutbound(object) {
+		return nil, nil, errOutbound
 	}
-	if !validOutbound(object) {
-		return nil, errOutbound
+	if object["type"] == "hysteria2" || object["type"] == "oh-my-hysteria" {
+		normalizeHysteriaBounds(object)
 	}
-	result, err := json.Marshal(object)
-	if err != nil {
-		return nil, errOutbound
+	encoded, err := json.Marshal(object)
+	if err != nil || len(encoded) > 64<<10 {
+		return nil, nil, errOutbound
 	}
-	return result, nil
+	return object, encoded, nil
 }
 
 func validOutbound(o map[string]any) bool {
 	kind, _ := o["type"].(string)
 	fields, ok := protocolFields[kind]
-	if !ok || !allowed(o, "type server server_port detour tcp_fast_open tcp_multi_path domain_strategy "+fields) {
+	base := "type server server_port detour "
+	if kind != "oh-my-hysteria" {
+		base += "tcp_fast_open tcp_multi_path domain_strategy "
+	}
+	if !ok || !allowed(o, base+fields) {
 		return false
 	}
 	server, ok := o["server"].(string)
@@ -58,7 +73,7 @@ func validOutbound(o map[string]any) bool {
 	if network, ok := o["network"]; ok && network != "tcp" && network != "udp" {
 		return false
 	}
-	if tls, ok := o["tls"]; ok && !validTLS(tls) {
+	if tls, ok := o["tls"]; ok && kind != "oh-my-hysteria" && !validTLS(tls) {
 		return false
 	}
 	if transport, ok := o["transport"]; ok && !validTransport(transport) {
@@ -74,24 +89,21 @@ func validPortSpec(kind string, o map[string]any) bool {
 	if _, hasPort := o["server_port"]; hasPort {
 		return integer(o["server_port"], 1, 65535)
 	}
-	return kind == "hysteria2" && o["server_ports"] != nil
+	return (kind == "hysteria2" || kind == "oh-my-hysteria") && o["server_ports"] != nil
 }
 
 func validDialerFlags(o map[string]any) bool {
-	for _, key := range []string{"tcp_fast_open", "tcp_multi_path"} {
-		if v, exists := o[key]; exists {
-			if _, ok := v.(bool); !ok {
-				return false
-			}
-		}
-	}
-	return optionalChoice(o, "domain_strategy", "", "prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only")
+	return optionalBools(o, "tcp_fast_open tcp_multi_path") &&
+		optionalChoice(o, "domain_strategy", "", "prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only")
 }
 
 func validDetourField(o map[string]any) bool {
 	raw, exists := o["detour"]
 	if !exists {
 		return true
+	}
+	if OutboundBridge(o) != "" {
+		return false
 	}
 	text, ok := raw.(string)
 	if !ok || !detourIDPattern.MatchString(text) {
@@ -111,12 +123,14 @@ var protocolFields = map[string]string{
 	"trojan":      "password tls transport network multiplex",
 	"vless":       "uuid flow encryption packet_encoding tls transport network multiplex",
 	"vmess":       "uuid security alter_id packet_encoding tls transport network multiplex",
-	"hysteria2":   "password tls obfs up_mbps down_mbps server_ports hop_interval hop_interval_max bbr_profile disable_chrome_parrot network",
-	"tuic":        "uuid password tls congestion_control udp_relay_mode zero_rtt_handshake heartbeat network",
-	"anytls":      "password tls idle_session_check_interval idle_session_timeout min_idle_session client_metadata",
-	"shadowtls":   "version password tls",
-	"snell":       "version psk userkey reuse obfs_mode obfs_host network",
-	"wireguard":   "local_address private_key peer_public_key pre_shared_key reserved mtu persistent_keepalive_interval workers peers network",
+	"hysteria2":   "password tls obfs up_mbps down_mbps server_ports hop_interval hop_interval_max bbr_profile disable_chrome_parrot disable_path_mtu_discovery network",
+	"oh-my-hysteria": "password tls obfs up_mbps down_mbps server_ports hop_interval hop_interval_max congestion bbr_profile slow_start " +
+		"require_pqc pqc_group disable_chrome_parrot disable_path_mtu_discovery disable_loss_compensation fast_open",
+	"tuic":      "uuid password tls congestion_control udp_relay_mode zero_rtt_handshake heartbeat network",
+	"anytls":    "password tls idle_session_check_interval idle_session_timeout min_idle_session client_metadata",
+	"shadowtls": "version password tls",
+	"snell":     "version psk userkey reuse obfs_mode obfs_host network",
+	"wireguard": "local_address private_key peer_public_key pre_shared_key reserved mtu persistent_keepalive_interval workers peers network",
 }
 
 var allowedShadowsocksMethods = []string{
@@ -147,6 +161,8 @@ func validProtocol(kind string, o map[string]any) bool {
 		return validModernProtocol(kind, o)
 	case "wireguard":
 		return validWireGuard(o)
+	case "oh-my-hysteria":
+		return validOMHY(o)
 	default:
 		return true
 	}
@@ -231,4 +247,15 @@ func optionalStrings(o map[string]any, keys string, limit int) bool {
 func requiredString(o map[string]any, key string) bool {
 	value, ok := o[key].(string)
 	return ok && value != ""
+}
+
+func optionalBools(o map[string]any, keys string) bool {
+	for key := range strings.FieldsSeq(keys) {
+		if v, exists := o[key]; exists {
+			if _, ok := v.(bool); !ok {
+				return false
+			}
+		}
+	}
+	return true
 }

@@ -19,6 +19,7 @@ export function cloneSettings(value: SettingsValue): SettingsValue {
       fakeIpFilter: [...(value.dns.fakeIpFilter ?? [])],
     },
     ...(value.xrayBridge ? { xrayBridge: { ...value.xrayBridge } } : {}),
+    ...(value.omhyBridge ? { omhyBridge: { ...value.omhyBridge } } : {}),
     scenes: (value.scenes ?? []).map((sc) => ({
       ...sc,
       ssids: [...(sc.ssids ?? [])],
@@ -62,6 +63,7 @@ export function createDefaultSettings(): SettingsValue {
     blockWebRtc: false,
     defaultInterface: '',
     xrayBridge: { enabled: false, binaryPath: '', sha256: '' },
+    omhyBridge: { enabled: false, binaryPath: '', sha256: '' },
     autoSceneEnabled: false,
     scenes: [],
     ruleSetAutoUpdate: false,

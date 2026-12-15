@@ -22,6 +22,16 @@ func TestOutboundWhitelist(t *testing.T) {
 	}
 }
 
+func TestParsedOutboundEnforcesNormalizedSize(t *testing.T) {
+	raw := []byte(`{"type":"socks","server":"example.org","server_port":443,"username":"` + strings.Repeat("<", 6000) + `","password":"` + strings.Repeat("&", 6000) + `"}`)
+	if _, err := SanitizeOutbound(raw); err == nil {
+		t.Fatal("normalized JSON exceeds 64 KiB")
+	}
+	if fields, err := DecodeOutbound(raw); err == nil || fields != nil {
+		t.Fatal("parsed outbound escaped the canonical size limit")
+	}
+}
+
 func TestDangerousAndUnknownFieldsRejected(t *testing.T) {
 	fields := strings.Fields("path certificate_path key_path client_certificate_path client_key_path data_directory wrapper_path usages_path static_key_path crl_path credential_path config_path cache_file taildrop_directory state_directory secret_path protect_path private_key_path pid_file mesh_psk_file mca_key_path mca_certificate_path executable_path directory dhcp_lease_files certificate_directory_path certificate_authority_path cache_path plugin plugin_opts bind_interface future_field")
 	for _, field := range fields {

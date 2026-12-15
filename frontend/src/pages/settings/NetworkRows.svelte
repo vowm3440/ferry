@@ -15,7 +15,7 @@
   import { tr } from '../../lib/i18n/index.svelte';
   import { lazyComponent } from '../../lib/lazy-component';
   import { nodeDisplayName } from '../../lib/nodes-view';
-  import { terminalProxyEnvCommand, type TerminalShellKind } from '../../lib/settings-view';
+  import { omhyBridgeStatusLabel, terminalProxyEnvCommand, type TerminalShellKind } from '../../lib/settings-view';
   import { caps } from '../../lib/stores/caps.svelte';
   import { connection } from '../../lib/stores/connection.svelte';
   import { nodes } from '../../lib/stores/nodes.svelte';
@@ -25,6 +25,7 @@
   const loadLeakInspector = lazyComponent(() => import('./PrivacyLeakDialog.svelte'));
   const loadUwp = lazyComponent(() => import('./UwpLoopbackDialog.svelte'));
   const loadXray = lazyComponent(() => import('./XrayBridgeDialog.svelte'));
+  const loadOMHY = lazyComponent(() => import('./OMHYBridgeDialog.svelte'));
 
   interface Props {
     value: SettingsValue;
@@ -34,16 +35,18 @@
     disabled: boolean;
     onChange: (next: SettingsValue) => void;
     onPortText: (text: string) => void;
-    onCommit?: (next: SettingsValue) => Promise<boolean>;
+    onCommit: (next: SettingsValue) => Promise<boolean>;
+    commitError: string;
   }
 
-  let { value, portText, portInvalid, disabled, onChange, onPortText, onCommit }: Props = $props();
+  let { value, portText, portInvalid, disabled, onChange, onPortText, onCommit, commitError }: Props = $props();
 
   let probing = $state(false);
   let extraDialogOpen = $state(false);
   let leakDialogOpen = $state(false);
   let uwpDialogOpen = $state(false);
   let xrayDialogOpen = $state(false);
+  let omhyDialogOpen = $state(false);
   let newName = $state('');
   let newPort = $state('7891');
   let newTarget = $state('direct');
@@ -306,6 +309,36 @@
       {/snippet}
     </LazyView>
   {/if}
+  <SettingRow
+    title={tr('oh-my-hysteria 辅核桥接', 'oh-my-hysteria Auxiliary Bridge')}
+    desc={tr('仅供 OMHY 节点使用，内置验证版开箱即用；原生 Hysteria2 无需辅核。', 'Used only by OMHY nodes with verified built-in support; native Hysteria2 runs independently.')}
+  >
+    <div class="port-row wrap-row">
+      <span class="chip">
+        {omhyBridgeStatusLabel(value)}
+      </span>
+      <button type="button" class="btn sm" {disabled} onclick={() => (omhyDialogOpen = true)}>
+        {tr('配置 OMHY…', 'Configure OMHY…')}
+      </button>
+    </div>
+  </SettingRow>
+  {#if omhyDialogOpen}
+    <LazyView load={loadOMHY} title={tr('oh-my-hysteria 辅核桥接', 'oh-my-hysteria Auxiliary Bridge')} onclose={() => (omhyDialogOpen = false)}>
+      {#snippet children(OMHYBridgeDialog)}
+        <OMHYBridgeDialog
+          initial={value.omhyBridge}
+          bundledReady={value.omhyBundledReady === true}
+          {disabled}
+          onCommit={async (omhyBridge) => {
+            if (portInvalid) return tr('请先修正设置中的代理端口。', 'Correct the proxy port in Settings first.');
+            if (await onCommit({ ...value, omhyBridge })) return '';
+            return commitError || tr('请检查设置中的其他输入项。', 'Check the other fields in Settings.');
+          }}
+          onclose={() => (omhyDialogOpen = false)}
+        />
+      {/snippet}
+    </LazyView>
+  {/if}
 {/if}
 
 {#if canExtraInbounds}
@@ -428,7 +461,7 @@
         class="btn primary"
         {disabled}
         onclick={async () => {
-          if (onCommit === undefined || (await onCommit(value))) extraDialogOpen = false;
+          if (await onCommit(value)) extraDialogOpen = false;
         }}
       >
         {disabled ? tr('保存中…', 'Saving…') : tr('保存并应用', 'Save & Apply')}

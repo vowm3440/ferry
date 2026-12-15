@@ -42,7 +42,8 @@ export function parseNode(value: unknown): Node {
   const alias = readString(source, 'alias');
   const region = readString(source, 'region');
   const latencySource = readString(source, 'latencySource');
-  const needsBridge = readString(source, 'needsBridge');
+  const bridge = readString(source, 'needsBridge');
+  const needsBridge = bridge === 'xray' || bridge === 'omhy' ? bridge : undefined;
   return {
     id: readString(source, 'id'),
     tag: readString(source, 'tag'),
@@ -55,7 +56,8 @@ export function parseNode(value: unknown): Node {
     ...(detour === '' ? {} : { detour }),
     ...(detourName === '' ? {} : { detourName }),
     ...(region === '' ? {} : { region }),
-    ...(needsBridge === '' ? {} : { needsBridge }),
+    ...(needsBridge ? { needsBridge } : {}),
+    ...(needsBridge && readBool(source, 'bridgeMissing') ? { bridgeMissing: true } : {}),
     latencyMs: readNumber(source, 'latencyMs', -1),
     latencyStatus: readString(source, 'latencyStatus', 'idle'),
     ...(latencySource === '' ? {} : { latencySource }),
@@ -286,18 +288,19 @@ function parseDns(value: unknown): DnsSettings {
     servers: readArray(source, 'servers').map(parseDnsServer).filter((item) => item.id !== ''),
     rules: readArray(source, 'rules').map(parseDnsRule).filter((item) => item.id !== ''),
     hosts: readArray(source, 'hosts').map(parseHostEntry).filter((item) => item.domain !== ''),
-    ...(fakeIpFilter.length > 0 ? { fakeIpFilter } : { fakeIpFilter: [] }),
+    fakeIpFilter,
     ...(autoDhcpDns ? { autoDhcpDns: true } : {}),
   };
 }
 
-function parseXrayBridge(value: unknown): XrayBridgeConfig | undefined {
+export function parseBridge(value: unknown): XrayBridgeConfig | undefined {
   const source = asRecord(value);
   const enabled = readBool(source, 'enabled');
+  const disabled = readBool(source, 'disabled');
   const binaryPath = readString(source, 'binaryPath');
   const sha256 = readString(source, 'sha256');
-  if (!enabled && binaryPath === '' && sha256 === '') return undefined;
-  return { enabled, binaryPath, sha256 };
+  if (!enabled && !disabled && binaryPath === '' && sha256 === '') return undefined;
+  return { enabled, ...(disabled ? { disabled: true } : {}), binaryPath, sha256 };
 }
 
 function parsePortBinding(value: unknown): PortBinding {
@@ -335,7 +338,8 @@ function parseNetworkScene(value: unknown): NetworkScene {
 export function parseSettings(value: unknown): SettingsValue {
   const source = asRecord(value);
   const ruleSetUpdateHours = readNumber(source, 'ruleSetUpdateHours', 24);
-  const xrayBridge = parseXrayBridge(source.xrayBridge);
+  const xrayBridge = parseBridge(source.xrayBridge);
+  const omhyBridge = parseBridge(source.omhyBridge);
   return {
     autoStart: readBool(source, 'autoStart'),
     ...(readBool(source, 'autoStartCore') ? { autoStartCore: true } : {}),
@@ -349,10 +353,12 @@ export function parseSettings(value: unknown): SettingsValue {
     sysProxyOnStart: readBool(source, 'sysProxyOnStart'),
     tun: parseTun(source.tun),
     dns: parseDns(source.dns),
-    ...(readBool(source, 'blockQuic') ? { blockQuic: true } : { blockQuic: false }),
-    ...(readBool(source, 'blockWebRtc') ? { blockWebRtc: true } : { blockWebRtc: false }),
+    blockQuic: readBool(source, 'blockQuic'),
+    blockWebRtc: readBool(source, 'blockWebRtc'),
     defaultInterface: readString(source, 'defaultInterface'),
     ...(xrayBridge === undefined ? {} : { xrayBridge }),
+    ...(omhyBridge === undefined ? {} : { omhyBridge }),
+    ...(readBool(source, 'omhyBundledReady') ? { omhyBundledReady: true } : {}),
     autoSceneEnabled: readBool(source, 'autoSceneEnabled'),
     scenes: readArray(source, 'scenes').map(parseNetworkScene).filter((item) => item.id !== ''),
     ruleSetAutoUpdate: readBool(source, 'ruleSetAutoUpdate'),

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
@@ -21,11 +22,18 @@ type Process struct {
 	cmd        *exec.Cmd
 	input      io.WriteCloser
 	client     *Client
+	configDir  string
 	done       chan struct{}
 	logs       logSequence
 }
 
-func NewProcess(executable string) *Process { return &Process{executable: executable} }
+func NewProcess(executable string, configDir ...string) *Process {
+	process := &Process{executable: executable}
+	if len(configDir) > 0 {
+		process.configDir = configDir[0]
+	}
+	return process
+}
 
 func (p *Process) connect(ctx context.Context) error {
 	if p.cmd != nil {
@@ -44,6 +52,9 @@ func (p *Process) connect(ctx context.Context) error {
 		return errors.New("无法创建安全内核连接")
 	}
 	cmd := exec.Command(p.executable, "run")
+	if p.configDir != "" {
+		cmd.Env = processEnvironment(os.Environ(), p.configDir)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000, HideWindow: true}
 	input, err := cmd.StdinPipe()
 	if err != nil {

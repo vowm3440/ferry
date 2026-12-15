@@ -369,3 +369,10 @@ interface Settings {
   - 前端 `AboutRows.svelte` 增加「内测版 (Alpha)」选项；`Settings.Set` 与 `System.CheckUpdate` 放行 `alpha` 通道。
 - **GitHub `Releases + Pre-release` 共存流水线**：
   - `main` 分支保留稳定正式版（`Latest Release`），`alpha` 分支承载预览版与 `v*-alpha.*` 标签；`.github/workflows/release.yml` 对正式版设置 `prerelease: false` + `make_latest: true`，对 `alpha`/`beta` 预发布版设置 `prerelease: true` + `make_latest: false` 并同步维护 `manifest-alpha` / `manifest-beta` 滚动预发布清单。
+
+## 14. 2026-12-15 原生 Hysteria2 与 oh-my-hysteria 桥接
+
+- 内核版本为 `sing-box v1.14.9`。`SettingsValue` 和 `RunSpec` 分别保存 `omhyBridge?: { enabled: boolean, binaryPath: string, sha256: string }` 与同结构的 `xrayBridge`。两者独立，默认关闭。`Settings.Set` 仍接收完整设置，旧客户端省略 `omhyBridge` 时后端保留原值。显式清空请传 `{ "enabled": false, "binaryPath": "", "sha256": "" }`。OMHY 弹窗只更新当前草稿的 `omhyBridge`，页面保存时统一提交。
+- `System.InspectXrayBinary(path)` 复用于两种辅核。接口不执行文件，校验本机绝对路径并返回 `{ exists, path, size, sha256 }`。启用前须锁定 64 位十六进制 SHA-256。`path` 是规范化路径，`size` 单位为字节。启动时会再次校验文件摘要。
+- `Nodes.List` 的节点摘要可含 `needsBridge?: 'xray' | 'omhy'`。`type: 'oh-my-hysteria'` 对应 `omhy`，原生 `hysteria2` 无此标记。列表不返回密码或完整出站配置。`Nodes.Get` / `Nodes.SaveNode` 通过 `outboundJson` 读写受控 JSON，保存时由后端白名单校验。
+- 两种向导都以 `server_port` 或 `server_ports: ["20000:30000", "443:443"]` 表示目标端口。OMHY 不支持前置代理。`congestion`、`bbr_profile`、`slow_start`、`require_pqc`、`pqc_group` 位于出站顶层，`extra_ports` 和 `target_entropy` 位于 `obfs`，`pin_sha256`、`require_mldsa` 和 `mldsa_ca` 位于 `tls`。`tls.pin_sha256` 锁定远端证书，`omhyBridge.sha256` 锁定本机程序。

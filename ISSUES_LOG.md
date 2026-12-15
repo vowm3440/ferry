@@ -1,5 +1,44 @@
 # Issues Log
 
+## 2026-12-15 — 辅核未启用时节点静默阻断，Hysteria2 跳端口和路径 MTU 参数处理不一致
+
+- **症状（Symptom）**
+  oh-my-hysteria 和 Xray 节点可选中却无法连接，出口体检仅提示连通性失败。OMHY 配置弹窗关闭后可能仍未生效。部分含跳端口的链接导入失败，原生 Hysteria2 链接还可能被误判为需要辅核。
+- **复现步骤（Reproduction）**
+  1. 关闭桥接，导入混合订阅，选中需要辅核的节点或加载该历史选择，再启动或体检。模拟辅核就绪后首次连接失败、进程退出。
+  2. 导入 `hy2://pw@example.com:57043?mport=50000-60000&alpn=h3`，分别追加 `&require-pqc=1` 和 `&disable-path-mtu-discovery=1&disable-chrome-parrot=1`。
+- **根因（Root Cause）**
+  1. 禁用桥接后，编译器为相关节点保留安全的 `block` 出站，但界面和操作入口未说明限制。OMHY 弹窗只更新设置草稿，辅核延迟连接错误和就绪后退出均缺少诊断。
+  2. OMHY 只允许一种端口表示，导入却同时写入固定端口和跳端口。路径 MTU 开关误触发 OMHY 分流，原生校验又缺少该字段。原 64 MiB 进程上限可能限制并发余量，尚无证据确定现场故障由内存或路径 MTU 引起。
+- **解决方案（Solution）**
+  1. 内置 `oh-my-hysteria v1.4.1`（锁定官方 SHA-256 `00a61698…e7d6bf`）随 `bin/`、安装器及系统服务目录同步分发，未配置自定义路径且未显式禁用（`disabled: true`）时由 GUI 与 `ferry-core.exe` 自动发现、常时校验并默认启用（仍完整保留 256 MiB Job 沙箱、低完整性受限令牌与私有 ACL）；当内置文件缺失或显式禁用时，导入、节点与概览明确提示并拦截缺桥选择/启动/体检。OMHY 弹窗支持「保存并应用」即时提交。
+  2. 限长、限频采集辅核错误并仅记录脱敏分类、监视意外退出；修复 `verifySandboxToken` 在 Windows amd64 下栈缓冲区 1 字节对齐导致 `GetTokenInformation(TokenIntegrityLevel)` 偶发 `ERROR_NOACCESS` 的缺陷（改为 `uintptr` 指针字对齐）；Job 单进程上限调至 256 MiB、`GOMEMLIMIT=64MiB`；出口体检记录并分类具体失败原因。
+  3. 统一原生 Hysteria2 与 OMHY 跳端口及 `obfs=none`/`plain`、`fastopen`、Clash `mport` 解析；在前端节点向导补齐跳跃端口间隔（`hop_interval` / `hop_interval_max`）、`tls.insecure`、ALPN、Gecko/Blink、`fast_open`、`disable_loss_compensation` 与 `disable_chrome_parrot`/`disable_path_mtu_discovery` 无损往返。
+- **预防（Prevention）**
+  新增隔离环境实机端到端协议测试套件（`hysteria2_e2e_test.go`、`omhy_e2e_windows_test.go`、`scripts/verify-protocols.ps1`）：在纯回环环境实测真实 `sing-box` Hysteria2 服务端 + 本地多端口 UDP 跳端口转发（验证真实 TCP/UDP 与跨端口活体切换），以及真实 `oh-my-hysteria.exe v1.4.1`（`presto + pinSHA256 + insecure`、`salamander + 跳端口`、用户态与低完整性受限服务沙箱、实测峰值内存 ~52–53 MiB 远低于 256 MiB、真实 `ferry-core.exe` 零配置内置 IPC 自动启用与零进程残留）。全程不触碰现场服务、不弹 UAC、不连外网节点。
+
+## 2026-12-15 — 更换 GUI 后服务仍绑定旧版本，TUN 无法启动、关闭或修复
+
+- **症状（Symptom）**
+  概览同时显示「内核连接已断开」和 TUN「已开启」，实际没有运行中的 TUN。启动、关闭 TUN 和修复服务均可能失败。维护期间还存在计划停机后服务自动重启、旧进程继续占用文件的风险。
+- **复现步骤（Reproduction）**
+  1. 在隔离测试中让模拟 SCM 返回运行中的 FerryCore，服务路径正确，合法凭据仍绑定旧 GUI。当前配置保留可用节点并启用 TUN。
+  2. 查询状态和日志，尝试启动，再分别测试关闭 TUN、从已停止状态修复、从本地启动失败留下的 `error` 状态修复。
+  3. 模拟候选服务通信失败后助手回滚到另一 PID 的旧绑定，以及计划停机时 IPC 清理超时。
+- **根因（Root Cause）**
+  1. Router 将运行中但明确绑定其他 GUI 的服务也标为身份未知，阻断本地状态读取和维护。首次指纹读取失败会被永久缓存，唤醒后又没有完整复验凭据。
+  2. 启动逻辑依赖界面展示状态，通信错误后仍可能启动第二个内核。TUN 回退到用户态会留下错误状态，维护又拒绝该状态。概览用配置开关推断运行状态，遮住了恢复入口。
+  3. 维护恢复可能重放失效选择或沿用候选服务的旧探测结果。计划停机若上报非零清理错误，SCM 的失败恢复策略可能重新拉起服务。历史事件 7031 的具体成因未确认。
+- **解决方案（Solution）**
+  1. 区分服务不存在、已停止、已匹配、旧 GUI 绑定、其他程序及无法确认六类结果。仅缓存成功指纹，唤醒后复验，维护期间丢弃过期连接。旧绑定允许读取和使用本地普通代理，禁止认领旧服务。
+  2. 启动前直接查询内核状态，TUN 校验系统服务并在 Router 阻止用户态启动。概览区分已配置和运行中，提供修复、安装或关闭 TUN 入口。状态未知时提供重新检测，只展示安全错误信息。
+  3. 维护仅清理可信的本地错误并复查状态，结果未知时保持隔离并暂停自有代理。恢复时过滤失效选择，助手确认回滚后再根据进程身份解除候选所有权，恢复用户态前重新探测。
+  4. 计划停机记录清理错误并向 SCM 返回成功，异常退出保留错误位。IPC 和内核停止各有 3 秒预算。取得旧进程句柄时，在 SCM 报停后再等待进程退出，最多 5 秒。
+- **失败尝试（Failed Attempts）**
+  只解除候选所有权仍会保留失败探测的标记，导致回滚后的普通代理无法恢复。候选连接在取得启动凭据前就失败时，还会跳过退役确认。两条路径都需要在显式恢复用户态时重新只读探测。
+- **预防措施（Prevention）**
+  用临时凭据、目录别名、模拟 SCM、独立命名管道和子进程覆盖身份判断、维护竞态、回滚与停机。用模拟 Wails 的浏览器冒烟测试验证失配提示、操作互斥和未知状态。测试不操作现场服务或触发 UAC。
+
 ## 2026-11-27 — v2rayN 复制的 VLESS Reality 链接导入失败（`含暂不支持的参数 spx`）
 
 - **症状（Symptom）**：
@@ -344,3 +383,25 @@
   无（查看 GitHub Actions 实时日志后一次定位并修复）。
 - **预防措施（Prevention）**：
   CI 与 Release 流水线不再依赖 runner 镜像隐式预装 NSIS，而是在构建前显式断言 `makensis` 版本并注入 `GITHUB_PATH`。
+
+## 2026-12-14 — 纯 TUN 模式（不开系统代理）无法播放 YouTube 视频、首次安装需先下载规则集才能启动内核及环境过度防御优化
+
+- **症状（Symptom）**：
+  1. 开启「系统代理」时 YouTube 视频正常播放，但**只开启 TUN 模式（关闭系统代理）**时打开 YouTube 网页后视频一直转圈或报播放错误。
+  2. 全新安装或离线/国内未翻墙环境下配置分流规则或应用「一键分流预设」后点击开启内核，提示 `离线规则集缺失或无效，请在规则集页面下载后重试`，形成“不开内核无法连 GitHub 下载规则、不下载规则又开不了内核”的死锁。
+  3. 便携版移动目录、Scoop（`current` 目录 Junction）安装、无代理离线后台每分钟重试规则集、IPC 突发并发瞬时 `429 内核忙`、导入常规 `generate_204` 订阅测速地址误报替换警告以及命名管道深链转发单向立即关句柄在高并发负载下偶发丢信号。
+- **根因（Root Cause）**：
+  1. **FakeIP `HTTPS`/`SVCB` 记录穿透 + `ResolveBefore` 国内 DNS 污染 + 纯 TUN 浏览器 QUIC 黑洞**：
+     - 不开系统代理时，浏览器对 `www.youtube.com` 与 `rr*---sn-*.googlevideo.com` 并发查询 `A`/`AAAA` 与 `HTTPS`（DNS Type 65）。原 `compileDNS` 仅将 `A`/`AAAA` 路由至 `__dns_fakeip`，`HTTPS` 查询穿透至 `__dns_remote` 返回真实 `ipv6hint`/`ipv4hint`、`ech` 与 `alpn="h3"`，导致浏览器直连裸 IPv6/IPv4 UDP 443，绕过 FakeIP 域名映射且撞上无 IPv6 出口或 TCP-only/UDP 限速节点的 QUIC 黑洞。
+     - `internal/routing/resolve.go` 在 `Action == "direct"`（如 `GEOIP,cn,DIRECT` 预解析）时使用国内 `__dns_direct`（`223.5.5.5`）解析未命中前置域名规则的海外域名，导致 YouTube 域名向国内 DNS 泄露并写入 GFW 污染 IP。
+     - `compile/routing.go` 的 `hijack-dns` 仅匹配嗅探 `protocol: dns`（未兜底 `__tun` 53 端口），且 `sniff` 超时仅 `100ms`。
+  2. **缺乏安装包内置规则集与自定义规则集空集启动降级**：安装包与 `ferry-core.exe` 未预置 `.srs` 规则集，且 `host.loadRuleSets` 对任何 `os.ErrNotExist` 一刀切阻断启动。
+  3. **环境防御与并发门禁过严**：`userpaths` 不支持相对路径与 `.portable`/`data` 便携目录；`gui_path_windows` 未在调用 `wintrust.Open` 前解析用户态父目录 Junction；`ipc/server.go` 仅 8 个零等待槽位；`subs_update.go` 失败回滚时间戳引发每 60s 无限重试；`deeplink_windows.go` 客户端写完即 `Close` 未等待服务端确认读取。
+- **解决方案（Solution）**：
+  1. **纯 TUN YouTube 秒播修复**：`compile/dns.go` 在 FakeIP（及 TUN `ipv4_only`）下对 `HTTPS`/`SVCB` 返回 `predefined NOERROR` 空应答（置于直连/内网/FakeIPFilter 绕过规则之后）；`routing/resolve.go` 预解析统一走无污染 `__dns_remote`；`compile/routing.go` 将 `sniff` 超时提升至 `300ms`、为 `__tun` 增加 TCP/UDP 53 端口劫持兜底，并在 TUN 开启且未开全局 `BlockQUIC` 时对 YouTube 媒体/API 域名（`googlevideo.com`、`youtube.com` 等）的 `UDP 443` 快速 `reject`，让浏览器 `<1ms` 无感回退至 TCP HTTP/2。
+  2. **内置 14 份官方 `.srs` 规则集免下载开核**：通过 `scripts/sync-bundled-rulesets.ps1` 与 `internal/core/rulesets/bundled/manifest.json` 预置 4 个核心目录集 + 10 个社区分流预设集（共 278.5 KB），同时打包进 NSIS `setup.exe`（`$INSTDIR\rulesets\*.srs`）、便携版 `.zip` 与 `ferry-core.exe` `go:embed` 回退层（优先读取用户最新缓存且不掩盖损坏文件，自定义集严格绑定官方 URL）；未下载的全新第三方自定义规则集启动时注入 `.invalid` 空占位集并记录 `Warn` 日志放行。
+  3. **性能优化与环境减防**：`Settings.applySettingsLocked` 改为结构化快速相等比较；IPC 升级为 16 槽位 + `1.5s` 有界排队准入（客户端每主机 8 连接）；前端 `ConnectionStream` 共享不可变零速率对象；后台规则集离线同步加入 `2m→30m` 指数退避；新增 `internal/userpaths` 支持便携模式、相对 `FERRY_CONFIG_DIR` 与 `KnownFolder` 回退；`gui_path_windows.go` 支持父目录 Junction 解析（保留末级 `.exe` 重解析点拦截与 `ProgramData` 严格边界）；标准 `generate_204` 测速 URL 免误报警告、`<1m` 测速间隔平滑钳制为 `1m`；`deeplink_windows.go` 增加 1 字节服务端确认握手。
+- **失败尝试（Failed Attempts）**：
+  初版未知自定义规则集占位使用零规则 `option.PlainRuleSet{}` 被 `sing-box 1.14.7` `box.New` 拒绝（要求 inline 规则集非空），随即改为单条 RFC 6761 保留域 `unfetched-ruleset.invalid` 占位规则后一次通过。
+- **预防措施（Prevention）**：
+  新增 `phase3_dns_test.go`、`phase3_routing_test.go`、`resolve_phase3_test.go`、`bundled_test.go`、`bundled_rulesets_test.go`、`installer_windows_test.go`、`settings_compare_test.go`、`path_policy_windows_test.go`、`probe_policy_test.go` 及 `userpaths` 全套回归单测，并通过 `scripts/package.ps1` 全标签与 NSIS 打包门禁。

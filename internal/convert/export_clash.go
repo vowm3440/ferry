@@ -13,13 +13,18 @@ func exportClash(o map[string]any) (map[string]any, error) {
 		}
 		kind = "socks5"
 	}
-	r := map[string]any{"type": kind, "server": o["server"], "port": o["server_port"]}
+	r := map[string]any{"type": kind, "server": o["server"]}
+	if port, ok := o["server_port"]; ok {
+		r["port"] = port
+	}
 	for _, key := range []string{"uuid", "username", "password", "psk", "userkey", "reuse"} {
 		if value, ok := o[key]; ok {
 			r[key] = value
 		}
 	}
-	exportClashProtocolExtras(kind, r, o)
+	if err := exportClashProtocolExtras(kind, r, o); err != nil {
+		return nil, err
+	}
 	for key, field := range map[string]string{"flow": "flow", "method": "cipher", "security": "cipher", "alter_id": "alterId", "up_mbps": "up", "down_mbps": "down", "congestion_control": "congestion-controller", "udp_relay_mode": "udp-relay-mode"} {
 		if value, ok := o[key]; ok {
 			r[field] = value
@@ -40,18 +45,18 @@ func exportClash(o map[string]any) (map[string]any, error) {
 	if err := exportClashTransport(r, o); err != nil {
 		return nil, err
 	}
-	if obfs, ok := o["obfs"].(map[string]any); ok {
-		r["obfs"], r["obfs-password"] = obfs["type"], obfs["password"]
-	}
-	if kind == "wireguard" {
-		if err := exportWireGuardClash(r, o); err != nil {
-			return nil, err
-		}
-	}
 	return r, nil
 }
 
-func exportClashProtocolExtras(kind string, r, o map[string]any) {
+func exportClashProtocolExtras(kind string, r, o map[string]any) error {
+	switch kind {
+	case "oh-my-hysteria":
+		return errors.New("Clash 不支持 oh-my-hysteria，请使用 JSON 导出")
+	case "hysteria2":
+		return exportHysteriaClash(r, o)
+	case "wireguard":
+		return exportWireGuardClash(r, o)
+	}
 	if (kind == "shadowtls" || kind == "snell") && o["version"] != nil {
 		r["version"] = o["version"]
 	}
@@ -65,6 +70,7 @@ func exportClashProtocolExtras(kind string, r, o map[string]any) {
 		}
 		r["obfs-opts"] = obfs
 	}
+	return nil
 }
 
 func exportClashTLS(r, o map[string]any) error {
@@ -75,7 +81,7 @@ func exportClashTLS(r, o map[string]any) error {
 				r[field] = value
 			}
 		}
-		if tls["alpn"] != nil || tls["disable_sni"] != nil {
+		if o["type"] != "hysteria2" && (tls["alpn"] != nil || tls["disable_sni"] != nil) {
 			return errors.New("此 TLS 参数尚不支持 Clash 导出，请使用 sing-box JSON")
 		}
 		if utls, ok := tls["utls"].(map[string]any); ok {

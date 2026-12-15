@@ -27,8 +27,11 @@ type Host struct {
 	cachePath     string
 	serviceMode   bool
 	hasIPv6       func() bool
+	resolveOMHY   func(spec.XrayBridgeConfig) (spec.XrayBridgeConfig, bool)
 	connCacheAt   time.Time
 	connCache     *rawConnectionsPayload
+	connCacheGen  uint64
+	connFlight    *connectionFlight
 	startCount    int
 	reservedStart string
 	runningClaim  string
@@ -45,7 +48,7 @@ var errStopped = userError("内核尚未运行")
 func New() *Host {
 	return &Host{
 		operation: make(chan struct{}, 1),
-		state:     State{Status: "stopped", Mode: "rule", Version: release.Version, CoreVersion: "1.14.7"},
+		state:     State{Status: "stopped", Mode: "rule", Version: release.Version, CoreVersion: release.CoreVersion()},
 		logs:      newLogBuffer(),
 	}
 }

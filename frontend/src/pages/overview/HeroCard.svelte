@@ -15,7 +15,9 @@
   import { core } from '../../lib/stores/core.svelte';
   import { nav } from '../../lib/stores/nav.svelte';
   import { nodes } from '../../lib/stores/nodes.svelte';
+  import { system } from '../../lib/stores/system.svelte';
   import ProxyTiles from './ProxyTiles.svelte';
+  import TunControls from './TunControls.svelte';
 
   const modeOptions = $derived((void i18n.locale, PROXY_MODES.map((mode) => ({ value: mode, label: modeLabel(mode) }))));
 
@@ -57,8 +59,9 @@
    * 「处理中」只让按钮暂不响应（aria-disabled），不用 disabled：
    * 被禁用的按钮会丢掉键盘焦点，操作结束后键盘用户得重新找回位置。
    */
-  const busy = $derived(core.pending !== null || core.transitioning);
-  const modeDisabled = $derived(core.state === null || (core.pending !== null && core.pending !== 'mode'));
+  const busy = $derived(system.serviceBusy);
+  const modeDisabled = $derived(core.state === null || (busy && core.pending !== 'mode'));
+  const tunNeedsRepair = $derived(system.tun?.enabled && system.service?.installed && system.service.needsRepair);
 
   function togglePower(): void {
     if (busy) return;
@@ -66,7 +69,7 @@
   }
 
   function restart(): void {
-    if (core.pending !== null) return;
+    if (busy) return;
     void core.restart();
   }
 
@@ -106,7 +109,7 @@
         type="button"
         class="icon-btn"
         disabled={!core.running && core.pending !== 'restart'}
-        aria-disabled={core.pending !== null}
+        aria-disabled={busy}
         aria-label={tr('重启内核', 'Restart Core')}
         title={tr('重启内核', 'Restart Core')}
         onclick={restart}
@@ -124,6 +127,22 @@
     </div>
   </div>
 
+  {#if tunNeedsRepair}
+    <div class="inline-error tun-recovery" role="alert">
+      <Icon name="alert" />
+      <span class="grow">{tr('系统服务与当前 Ferry 版本不匹配，TUN 暂时无法启动', 'The service does not match this Ferry version. TUN cannot start.')}</span>
+      <TunControls action="repair" />
+    </div>
+  {/if}
+  {#if selection?.bridgeMissing && core.mode !== 'direct'}
+    {@const bridge = selection.needsBridge === 'omhy' ? 'oh-my-hysteria' : 'Xray'}
+    <div class="inline-error recovery" role="alert">
+      <Icon name="alert" />
+      <span class="grow">{tr(`当前节点需要的 ${bridge} 辅核桥接尚未启用。请先启用桥接或切换节点。`, `The current node requires the ${bridge} bridge. Enable it or switch nodes.`)}</span>
+      <button type="button" class="btn sm" onclick={() => nav.go('settings')}>{tr('前往设置', 'Open Settings')}</button>
+      <button type="button" class="btn sm" onclick={() => nav.go('nodes')}>{tr('切换节点', 'Switch node')}</button>
+    </div>
+  {/if}
   {#if stateError !== ''}
     <div class="inline-error" role="alert">
       <Icon name="alert" />
@@ -185,6 +204,17 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 14px;
+  }
+
+  .tun-recovery, .recovery {
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  .tun-recovery .grow, .recovery .grow {
+    flex-basis: 220px;
+    color: var(--text);
+    text-wrap: balance;
   }
 
   .power {

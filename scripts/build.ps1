@@ -1,4 +1,4 @@
-param([string]$Version = '1.1.0-alpha.1', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$DevTools)
+param([string]$Version = '1.1.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$DevTools)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw "Invalid build version: $Version" }
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -64,5 +64,28 @@ try {
     }
     # GPL-3.0: binaries must always travel with the licence text and third-party notices.
     Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE'),(Join-Path $projectRoot 'NOTICE') -Destination $resolvedBin -Force
+    $bundledOmhySha256 = '00a61698ce8227aea6f6c0174ce3afbe9ab0ac4adead14968e32e170ede7d6bf'
+    $omhySource = Join-Path $projectRoot 'bin\oh-my-hysteria.exe'
+    $omhyTarget = Join-Path $resolvedBin 'oh-my-hysteria.exe'
+    if (Test-Path -LiteralPath $omhySource -PathType Leaf) {
+        $omhyHash = (Get-FileHash -LiteralPath $omhySource -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($omhyHash -eq $bundledOmhySha256) {
+            $sameOmhy = [string]::Equals([System.IO.Path]::GetFullPath($omhySource), [System.IO.Path]::GetFullPath($omhyTarget), [System.StringComparison]::OrdinalIgnoreCase)
+            if (-not $sameOmhy) {
+                Step-AsideIfLocked $omhyTarget
+                Copy-Item -LiteralPath $omhySource -Destination $omhyTarget -Force
+            }
+        } else {
+            Write-Warning "Skipping bin\oh-my-hysteria.exe: SHA-256 mismatch ($omhyHash)."
+        }
+    }
+    $bundledRuleSets = Join-Path $projectRoot 'internal\core\rulesets\bundled'
+    $ruleSetFiles = @(Get-ChildItem -LiteralPath $bundledRuleSets -Filter '*.srs' -File)
+    if ($ruleSetFiles.Count -ne 14) { throw "Expected 14 bundled rule sets, found $($ruleSetFiles.Count)." }
+    $ruleSetTarget = Join-Path $resolvedBin 'rulesets'
+    New-Item -ItemType Directory -Path $ruleSetTarget -Force | Out-Null
+    foreach ($ruleSetFile in $ruleSetFiles) {
+        Copy-Item -LiteralPath $ruleSetFile.FullName -Destination $ruleSetTarget -Force
+    }
     Get-Item -LiteralPath $guiOut,$coreOut | Select-Object Name,Length
 } finally { Pop-Location }

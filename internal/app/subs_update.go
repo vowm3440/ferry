@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"ferry/internal/convert"
-	"ferry/internal/ipc"
 	"ferry/internal/spec"
+	"ferry/internal/telemetry"
 )
 
 func (s *Subs) Update(ctx context.Context, id string) (err error) {
@@ -33,12 +33,13 @@ func (s *Subs) Update(ctx context.Context, id string) (err error) {
 		return err
 	}
 	s.progress(id, "parse", "")
-	parsed, err := convert.ParseText(string(body))
+	rawBody := string(body)
+	parsed, err := convert.ParseText(rawBody)
 	if err != nil {
 		return err
 	}
 	s.progress(id, "apply", "")
-	if err = s.applyUpdate(ctx, id, revision, string(body), parsed, headers); err != nil {
+	if err = s.applyUpdate(ctx, id, revision, rawBody, parsed, headers); err != nil {
 		return err
 	}
 	s.progress(id, "done", "")
@@ -121,6 +122,11 @@ func (s *Subs) UpdateAll(ctx context.Context) error {
 
 const initialRuleSetSyncDelay = 45 * time.Second
 
+type ruleSetRetry struct {
+	at    time.Time
+	delay time.Duration
+}
+
 func (s *Session) RunBackground(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
@@ -142,82 +148,103 @@ func (s *Session) RunBackground(ctx context.Context) {
 }
 
 func (s *Session) syncRuleSetsIfDue(ctx context.Context, now time.Time) {
-	s.seedRuleSetSyncFromDisk(ctx)
-	dueIDs, prevBuiltin, prevCustom := s.collectDueRuleSets(now)
-	if len(dueIDs) == 0 {
+	s.mu.Lock()
+	retrying, seeded := s.ruleSetRetry.at.After(now), s.ruleSetSyncSeeded
+	s.mu.Unlock()
+	if retrying {
 		return
 	}
-	if err := s.RuleSets().Update(ctx, dueIDs); err != nil {
-		s.mu.Lock()
-		s.lastRuleSetSync = prevBuiltin
-		s.customSetSync = prevCustom
-		s.mu.Unlock()
+	if !seeded {
+		if _, err := s.RuleSets().List(ctx, false); err != nil {
+			return
+		}
 	}
+	s.mu.Lock()
+	ids, gen := s.dueRuleSetsLocked(now), s.ruleSetSyncGen
+	s.mu.Unlock()
+	if len(ids) == 0 {
+		return
+	}
+	err := s.RuleSets().update(ctx, ids)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if gen != s.ruleSetSyncGen {
+		return
+	}
+	if err != nil {
+		s.advanceRuleSetRetry(now)
+		return
+	}
+	s.ruleSetRetry = ruleSetRetry{}
+	for _, id := range ids {
+		if spec.ValidRuleSetID(id) {
+			s.lastRuleSetSync = now.UnixMilli()
+		} else {
+			s.customSetSync[id] = now.UnixMilli()
+		}
+	}
+	s.ruleSetSyncGen++
 }
 
-func (s *Session) seedRuleSetSyncFromDisk(ctx context.Context) {
-	s.mu.Lock()
-	needsSeed := s.lastRuleSetSync == 0 || len(s.customSetSync) == 0
-	manager, ok := s.remote.(ipc.RuleSetManager)
-	s.mu.Unlock()
-	if !needsSeed || !ok {
-		return
+func (s *Session) advanceRuleSetRetry(now time.Time) {
+	if s.ruleSetRetry.delay == 0 {
+		s.ruleSetRetry.delay = 2 * time.Minute
+	} else {
+		s.ruleSetRetry.delay = min(2*s.ruleSetRetry.delay, 30*time.Minute)
 	}
-	items, err := manager.RuleSetList(ctx)
-	if err != nil {
-		return
-	}
-	var oldestBuiltin int64
-	builtinReady := 0
-	builtinTotal := len(spec.RuleSetCatalogIDs())
-	customUpdated := map[string]int64{}
+	s.ruleSetRetry.at = now.Add(s.ruleSetRetry.delay)
+}
+
+func (s *Session) invalidateRuleSetSyncLocked() {
+	s.ruleSetSyncGen++
+	s.ruleSetSyncSeeded = false
+	s.ruleSetRetry = ruleSetRetry{}
+	s.lastRuleSetSync, s.customSetSync = 0, nil
+}
+
+// A successful scan is authoritative even for an empty or bundled-only catalogue.
+func (s *Session) seedRuleSetSync(gen uint64, items []telemetry.RuleSetInfo, refresh bool) {
+	var oldest int64
+	ready := 0
+	custom := make(map[string]int64)
 	for _, it := range items {
 		if it.Status != "ready" || it.UpdatedAt <= 0 {
 			continue
 		}
 		if it.Custom {
-			customUpdated[it.ID] = it.UpdatedAt
+			custom[it.ID] = it.UpdatedAt
 			continue
 		}
-		builtinReady++
-		if oldestBuiltin == 0 || it.UpdatedAt < oldestBuiltin {
-			oldestBuiltin = it.UpdatedAt
+		ready++
+		if oldest == 0 || it.UpdatedAt < oldest {
+			oldest = it.UpdatedAt
 		}
 	}
-	s.mu.Lock()
-	if s.lastRuleSetSync == 0 && builtinReady == builtinTotal && oldestBuiltin > 0 {
-		s.lastRuleSetSync = oldestBuiltin
+	if ready != len(spec.RuleSetCatalogIDs()) {
+		oldest = 0
 	}
-	if s.customSetSync == nil {
-		s.customSetSync = map[string]int64{}
-	}
-	for id, ts := range customUpdated {
-		if s.customSetSync[id] == 0 {
-			s.customSetSync[id] = ts
-		}
-	}
-	s.mu.Unlock()
-}
-
-func (s *Session) collectDueRuleSets(now time.Time) ([]string, int64, map[string]int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.remote.(ipc.RuleSetManager); !ok {
-		return nil, 0, nil
+	if gen != s.ruleSetSyncGen || (s.ruleSetSyncSeeded && !refresh) {
+		return
 	}
-	prevBuiltin := s.lastRuleSetSync
-	prevCustom := cloneSyncMap(s.customSetSync)
+	s.lastRuleSetSync, s.customSetSync = oldest, custom
+	s.ruleSetSyncSeeded = true
+	// A refresh may observe a batch in progress. Its completion still owns the
+	// final timestamps until definitions change or another update succeeds.
+}
+
+func (s *Session) dueRuleSetsLocked(now time.Time) []string {
+	if !s.ruleSetSyncSeeded {
+		return nil
+	}
 	globalHours := s.settings.RuleSetUpdateHours
 	if globalHours <= 0 {
 		globalHours = 24
 	}
 	var due []string
 	if s.settings.RuleSetAutoUpdate && isDue(s.lastRuleSetSync, globalHours, now) {
-		s.lastRuleSetSync = now.UnixMilli()
 		due = append(due, spec.RuleSetCatalogIDs()...)
-	}
-	if s.customSetSync == nil {
-		s.customSetSync = map[string]int64{}
 	}
 	for _, rs := range s.config.RuleSets {
 		if !rs.AutoUpdate {
@@ -228,26 +255,14 @@ func (s *Session) collectDueRuleSets(now time.Time) ([]string, int64, map[string
 			hours = globalHours
 		}
 		if isDue(s.customSetSync[rs.ID], hours, now) {
-			s.customSetSync[rs.ID] = now.UnixMilli()
 			due = append(due, rs.ID)
 		}
 	}
-	return due, prevBuiltin, prevCustom
+	return due
 }
 
 func isDue(lastMs int64, hours int, now time.Time) bool {
 	return lastMs == 0 || now.Sub(time.UnixMilli(lastMs)) >= time.Duration(hours)*time.Hour
-}
-
-func cloneSyncMap(src map[string]int64) map[string]int64 {
-	if len(src) == 0 {
-		return nil
-	}
-	out := make(map[string]int64, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
-	return out
 }
 
 func (s *Subs) updateDue(ctx context.Context, now time.Time) {

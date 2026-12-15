@@ -1,4 +1,4 @@
-param([string]$Version = '1.1.0-alpha.1', [string]$BinDir = 'bin', [switch]$SkipBuild, [switch]$SkipSmoke, [switch]$Force)
+param([string]$Version = '1.1.0', [string]$BinDir = 'bin', [switch]$SkipBuild, [switch]$SkipSmoke, [switch]$Force)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid package version.' }
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -10,6 +10,20 @@ try {
     }
     $guiExe = Join-Path $resolvedBin 'Ferry.exe'
     $coreExe = Join-Path $resolvedBin 'ferry-core.exe'
+    $ruleSetTarget = Join-Path $resolvedBin 'rulesets'
+    $packagedRuleSets = @(Get-ChildItem -LiteralPath $ruleSetTarget -Filter '*.srs' -File -ErrorAction SilentlyContinue)
+    if ($packagedRuleSets.Count -ne 14) {
+        $bundledRuleSets = Join-Path $projectRoot 'internal\core\rulesets\bundled'
+        $sourceRuleSets = @(Get-ChildItem -LiteralPath $bundledRuleSets -Filter '*.srs' -File -ErrorAction SilentlyContinue)
+        if ($sourceRuleSets.Count -eq 14) {
+            New-Item -ItemType Directory -Path $ruleSetTarget -Force | Out-Null
+            foreach ($ruleSetFile in $sourceRuleSets) {
+                Copy-Item -LiteralPath $ruleSetFile.FullName -Destination $ruleSetTarget -Force
+            }
+            $packagedRuleSets = @(Get-ChildItem -LiteralPath $ruleSetTarget -Filter '*.srs' -File -ErrorAction SilentlyContinue)
+        }
+    }
+    if ($packagedRuleSets.Count -ne 14) { throw "Expected 14 packaged rule sets in $resolvedBin\rulesets." }
     foreach ($required in @($guiExe,$coreExe,'LICENSE','NOTICE','README.md')) {
         if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Missing package input: $required" }
     }
@@ -43,6 +57,13 @@ try {
         @{ Path = (Join-Path $projectRoot 'NOTICE'); Name = 'NOTICE' },
         @{ Path = (Join-Path $projectRoot 'README.md'); Name = 'README.md' }
     )
+    $omhyExe = Join-Path $resolvedBin 'oh-my-hysteria.exe'
+    if (Test-Path -LiteralPath $omhyExe -PathType Leaf) {
+        $binaryEntries += @{ Path = $omhyExe; Name = 'oh-my-hysteria.exe' }
+    }
+    foreach ($ruleSetFile in $packagedRuleSets) {
+        $binaryEntries += @{ Path = $ruleSetFile.FullName; Name = 'rulesets/' + $ruleSetFile.Name }
+    }
     Write-Archive $binaryPath $binaryEntries
     $sourceEntries = [System.Collections.Generic.List[object]]::new()
     $sourceFiles = @('go.mod','go.sum','LICENSE','NOTICE','README.md','.gitignore','docs\ENGINEERING_RULES.md')

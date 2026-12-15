@@ -8,7 +8,7 @@
 
 import type { ShareApi, SubsApi } from './backend';
 import { MAX_IMPORT_BYTES } from './defaults';
-import { parseDemoLinks } from './demo-links';
+import { missingBridge, parseDemoLinks } from './demo-links';
 import { delay, makeDemoNode, rejected, unsupported, type DemoWorld } from './demo-world';
 import { EVENT_SUBS_PROGRESS, type Node, type SkippedLine, type Subscription } from './types';
 import { EXPORT_FORMATS, type ExportFormat } from './types-inspect';
@@ -92,6 +92,14 @@ export function createDemoSubs(world: DemoWorld): SubsApi & ShareApi {
     return `${prefix}-${seq}`;
   }
 
+  function withBridgeWarnings(view: Subscription, nodes: readonly Node[]): Subscription {
+    const settings = world.settings;
+    const names = new Set(nodes.map(node => missingBridge(node, settings)).filter(Boolean));
+    const warnings = [...view.warnings];
+    for (const name of names) warnings.push(`使用导入的 ${name} 节点前，请在「设置 → 代理与入站」配置并启用对应辅核桥接`);
+    return { ...view, warnings };
+  }
+
   function addFromText(name: string, text: string): Subscription {
     if (new Blob([text]).size > MAX_IMPORT_BYTES) throw rejected('内容过大：不能超过 10 MiB');
     const parsed = parseDemoLinks(text);
@@ -107,7 +115,8 @@ export function createDemoSubs(world: DemoWorld): SubsApi & ShareApi {
         continue;
       }
       known.add(linkKey(link));
-      added.push(makeDemoNode(nextId('demo-import'), link.name, link.type, link.server, link.port));
+      const node = makeDemoNode(nextId('demo-import'), link.name, link.type, link.server, link.port);
+      added.push(link.needsBridge ? { ...node, needsBridge: link.needsBridge } : node);
     }
     if (added.length === 0) throw rejected(`没有可导入的节点：${skipped[0]?.reason ?? ''}`);
 
@@ -131,7 +140,7 @@ export function createDemoSubs(world: DemoWorld): SubsApi & ShareApi {
     };
     world.setNodes([...kept, ...added]);
     subs = [...subs, { view, nodeIds: added.map((node) => node.id) }];
-    return { ...view, skipped };
+    return withBridgeWarnings({ ...view, skipped }, added);
   }
 
   function find(id: string): DemoSub {
@@ -197,7 +206,11 @@ export function createDemoSubs(world: DemoWorld): SubsApi & ShareApi {
 
   return {
     async subsList() {
-      return subs.map((sub) => ({ ...sub.view }));
+      const byId = new Map(world.nodes.map(node => [node.id, node]));
+      return subs.map(sub => {
+        const nodes = sub.nodeIds.map(id => byId.get(id)).filter(node => node !== undefined);
+        return withBridgeWarnings(sub.view, nodes);
+      });
     },
 
     async subsAddFromText(name, text) {

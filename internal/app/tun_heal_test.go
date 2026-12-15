@@ -29,6 +29,7 @@ func TestTunSelfHealDebounceCooldownAndBackoff(t *testing.T) {
 	ctx := context.Background()
 	remote := &failingStartRemote{}
 	session := NewSession(remote)
+	session.SetServiceController(&fakeServiceController{installed: true, running: true})
 	if _, err := session.Subs().AddFromText(ctx, "s", "socks5://198.51.100.1:1080#N1"); err != nil {
 		t.Fatal(err)
 	}
@@ -91,6 +92,7 @@ func TestNetworkEventsAvoidStartupSelfKillAndDoubleRestart(t *testing.T) {
 	ctx := context.Background()
 	remote := &failingStartRemote{}
 	session := NewSession(remote)
+	session.SetServiceController(&fakeServiceController{installed: true, running: true})
 	if _, err := session.Subs().AddFromText(ctx, "s", "socks5://198.51.100.1:1080#N1"); err != nil {
 		t.Fatal(err)
 	}

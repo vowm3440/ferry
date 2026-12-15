@@ -7,7 +7,7 @@ import (
 
 func TestSEC5ControllerPortRetryRetriesOnlyOnControllerBindCollision(t *testing.T) {
 	attempts := 0
-	inst, err := startWithControllerRetry(3, func() (*instance, string, error) {
+	inst, err := startWithControllerRetry(func() (*instance, string, error) {
 		attempts++
 		if attempts == 1 {
 			return nil, "127.0.0.1:45678", errors.New("listen tcp 127.0.0.1:45678: bind: Only one usage of each socket address")
@@ -20,7 +20,7 @@ func TestSEC5ControllerPortRetryRetriesOnlyOnControllerBindCollision(t *testing.
 
 	// User inbound port conflict must NOT be retried.
 	attempts = 0
-	_, err = startWithControllerRetry(3, func() (*instance, string, error) {
+	_, err = startWithControllerRetry(func() (*instance, string, error) {
 		attempts++
 		return nil, "127.0.0.1:45680", errors.New("listen tcp 127.0.0.1:7890: bind: address already in use")
 	})

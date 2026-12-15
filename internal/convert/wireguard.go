@@ -10,7 +10,7 @@ import (
 )
 
 func parseWireGuard(line string) (draft, string) {
-	u, q, reason := parseURL(line)
+	u, q, reason := parseURL(line, "")
 	if reason != "" {
 		return draft{}, reason
 	}

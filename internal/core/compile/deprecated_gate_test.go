@@ -12,6 +12,7 @@ import (
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/experimental/deprecated"
 	"github.com/sagernet/sing-box/option"
+	corejson "github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service"
 )
 
@@ -26,9 +27,70 @@ func (m *recordingDeprecatedManager) ReportDeprecated(feature deprecated.Note) {
 	m.mu.Unlock()
 }
 
+func (m *recordingDeprecatedManager) assertEmpty(t *testing.T, phase string) {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.notes) != 0 {
+		t.Fatalf("%s triggered deprecated warnings: %+v", phase, m.notes)
+	}
+}
+
+func TestCompileContextKeepsCallerRegistryIsolated(t *testing.T) {
+	mgr := &recordingDeprecatedManager{}
+	ctx := service.ContextWith[deprecated.Manager](t.Context(), mgr)
+	if _, _, err := CompileContext(ctx, fixture(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if service.FromContext[option.OutboundOptionsRegistry](ctx) != nil {
+		t.Fatal("compilation installed its protocol registry in the caller's context")
+	}
+}
+
+// A clean fixture alone would also pass if compilation lost the reporter.
+// Observe it inside the actual protocol decoder without generating a warning.
+type checkingRegistry struct{ option.OutboundOptionsRegistry }
+
+func (r checkingRegistry) CreateOptions(kind string) (any, bool) {
+	if kind == "socks" {
+		return &checkingSOCKSOptions{}, true
+	}
+	return r.OutboundOptionsRegistry.CreateOptions(kind)
+}
+
+type checkingSOCKSOptions struct {
+	option.SOCKSOutboundOptions
+	manager deprecated.Manager
+}
+
+func (o *checkingSOCKSOptions) UnmarshalJSONContext(ctx context.Context, raw []byte) error {
+	o.manager = service.FromContext[deprecated.Manager](ctx)
+	return corejson.UnmarshalContext(ctx, raw, &o.SOCKSOutboundOptions)
+}
+
+func TestCompileContextPassesReporterToProtocolDecoder(t *testing.T) {
+	mgr := &recordingDeprecatedManager{}
+	ctx := service.ContextWith[deprecated.Manager](include.Context(t.Context()), mgr)
+	registry := checkingRegistry{service.FromContext[option.OutboundOptionsRegistry](ctx)}
+	ctx = service.ContextWith[option.OutboundOptionsRegistry](ctx, registry)
+	opts, _, err := CompileContext(ctx, fixture(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ob, ok := opts.Outbounds[0].Options.(*checkingSOCKSOptions); !ok || ob.manager != mgr {
+		t.Fatal("caller deprecation manager did not reach the protocol decoder")
+	}
+	mgr.assertEmpty(t, "SOCKS decoder")
+}
+
 func TestSingBox114ZeroDeprecationWarningsOnCompileAndNew(t *testing.T) {
 	s := spec.Default()
 	s.Nodes = []spec.Node{
+		omhyNode(),
+		{
+			ID: "n-bridge", Tag: "XHTTP",
+			Outbound: json.RawMessage(`{"type":"vless","server":"cdn.example.com","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111","transport":{"type":"xhttp","path":"/xh","mode":"auto"}}`),
+		},
 		{
 			ID:       "n1",
 			Tag:      "TestNode",
@@ -47,6 +109,7 @@ func TestSingBox114ZeroDeprecationWarningsOnCompileAndNew(t *testing.T) {
 	}
 	s.DNS.Mode = "fakeip"
 	s.DNS.Strategy = "ipv4_only"
+	s.Inbound.Tun = spec.Tun{Enabled: true, Stack: "mixed", StrictRoute: true, MTU: 1500}
 	s.DNS.Remote = "https://dns.google/dns-query"
 	s.DNS.Hosts = []spec.HostEntry{{Domain: "github.com", IPs: []string{"140.82.114.4"}}}
 	defaults := spec.DefaultRules()
@@ -55,7 +118,28 @@ func TestSingBox114ZeroDeprecationWarningsOnCompileAndNew(t *testing.T) {
 		{ID: "r-frag", Name: "Frag", Enabled: true, Network: "any", Action: "direct_fragment", Hosts: []string{"github.com"}},
 		defaults[1],
 	}
-	opts, err := Compile(s)
+	opts := checkNoDeprecations(t, s, map[string]BridgeEndpoint{
+		"omhy":     {Port: 42346, Username: "om-user", Password: "om-pass"},
+		"n-bridge": {Port: 42345, Username: "user", Password: "pass"},
+	})
+	if om := opts.Outbounds[0]; om.Type != "socks" || om.Tag != "omhy" {
+		t.Fatal("missing OMHY bridge in deprecation gate")
+	}
+	ob := opts.Outbounds[1]
+	bridge, ok := ob.Options.(*option.SOCKSOutboundOptions)
+	if !ok || ob.Tag != "n-bridge" || ob.Type != "socks" || bridge.Version != "5" || bridge.Server != "127.0.0.1" ||
+		bridge.ServerPort != 42345 || bridge.Username != "user" || bridge.Password != "pass" {
+		t.Fatal("expected an authenticated loopback SOCKS5 bridge")
+	}
+}
+
+func checkNoDeprecations(t *testing.T, s spec.RunSpec, bridges map[string]BridgeEndpoint) option.Options {
+	t.Helper()
+	mgr := &recordingDeprecatedManager{}
+	ctx := service.ExtendContext(include.Context(context.Background()))
+	ctx = service.ContextWith[deprecated.Manager](ctx, mgr)
+	opts, _, err := CompileContext(ctx, s, bridges)
+	mgr.assertEmpty(t, "CompileContext")
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -70,15 +154,11 @@ func TestSingBox114ZeroDeprecationWarningsOnCompileAndNew(t *testing.T) {
 			StoreDNS:    true,
 		},
 	}
-	mgr := &recordingDeprecatedManager{}
-	ctx := service.ExtendContext(include.Context(context.Background()))
-	ctx = service.ContextWith[deprecated.Manager](ctx, mgr)
 	instance, err := box.New(box.Options{Context: ctx, Options: opts})
 	if err != nil {
 		t.Fatalf("box.New: %v", err)
 	}
-	defer instance.Close()
-	if len(mgr.notes) > 0 {
-		t.Fatalf("compiled sing-box config triggered deprecated warnings: %+v", mgr.notes)
-	}
+	_ = instance.Close()
+	mgr.assertEmpty(t, "box.New/Close")
+	return opts
 }

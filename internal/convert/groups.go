@@ -250,6 +250,9 @@ func groupInterval(value any, format string) (string, error) {
 		if !ok {
 			return "", errors.New("分组测速间隔无效")
 		}
+		if duration, err := time.ParseDuration(text); err == nil && duration > 0 && duration < time.Minute {
+			return "1m", nil
+		}
 		return text, nil
 	}
 	seconds, err := strconv.Atoi(fmt.Sprint(value))
@@ -260,7 +263,7 @@ func groupInterval(value any, format string) (string, error) {
 		return "", nil
 	}
 	if seconds < 60 {
-		seconds = 60
+		return "1m", nil
 	}
 	return (time.Duration(seconds) * time.Second).String(), nil
 }

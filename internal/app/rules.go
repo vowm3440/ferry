@@ -139,12 +139,21 @@ func reorderRules(current []spec.Rule, ids []string) ([]spec.Rule, error) {
 }
 
 func (r *Rules) mutate(ctx context.Context, change func([]spec.Rule) ([]spec.Rule, error)) error {
+	return r.applyMutation(ctx, change, false)
+}
+
+func (r *Rules) applyMutation(ctx context.Context, change func([]spec.Rule) ([]spec.Rule, error), reapply bool) error {
 	r.session.mu.Lock()
 	next := r.session.declaredSnapshot()
 	rules, err := change(normalizeRules(next.Config.Rules))
 	if err == nil {
 		next.Config.Rules = rules
-		err = r.session.reconfigureDeclared(ctx, next)
+		err = projectReferences(&next)
+	}
+	if err == nil {
+		// Downloaded SRS contents are inlined at startup and absent from RunSpec.
+		reloadSets := reapply && len(next.Config.ReferencedRuleSets()) > 0
+		err = r.session.applyConfig(ctx, next, reloadSets)
 	}
 	version := r.session.revision
 	r.session.mu.Unlock()

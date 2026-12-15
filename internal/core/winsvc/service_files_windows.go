@@ -4,6 +4,7 @@ package winsvc
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	"ferry/internal/ipc"
 	"ferry/internal/wintrust"
+	"ferry/internal/xraypin"
 	"golang.org/x/sys/windows"
 )
 
@@ -54,36 +56,69 @@ func prepareFiles(paths ipc.InstallPaths, remove, remediate bool, sid, core, gui
 	return f, nil
 }
 
+func serviceOMHYPath(paths ipc.InstallPaths) string {
+	return filepath.Join(paths.ServiceDir, xraypin.BundledOMHYFilename)
+}
+
 func (f *serviceFiles) planFiles(remove, remediate bool, sid, core, gui, installedGUI string) error {
 	staged := ipc.InstallPaths{DataDir: f.dir, ServiceDir: filepath.Join(f.dir, "new"), ClientAuthDir: filepath.Join(f.dir, "client")}
 	staged.ServiceCorePath = filepath.Join(staged.ServiceDir, "ferry-core.exe")
 	staged.ServiceMetaPath = filepath.Join(staged.ServiceDir, "service-meta.json")
 	staged.ClientAuthPath = filepath.Join(staged.ClientAuthDir, "auth.json")
+	hasOMHY := false
 	if !remove {
-		if err := stageCandidate(staged, sid, core, gui, installedGUI); err != nil {
-			return err
-		}
-		sd, err := windows.GetNamedSecurityInfo(f.paths.ClientAuthDir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		var err error
+		hasOMHY, err = f.prepareInstallStage(staged, sid, core, gui, installedGUI)
 		if err != nil {
 			return err
 		}
-		f.originalAccess = sd.String()
-		if f.originalAccess == "" {
-			return errors.New("无法备份服务凭据目录权限")
-		}
-		f.applyAccess = func() error {
-			return setDirectoryDACL(f.paths.ClientAuthDir, "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GR;;;"+sid+")")
-		}
-		f.restoreAccess = func() error { return setDirectoryDACL(f.paths.ClientAuthDir, f.originalAccess) }
 	}
-	f.changes = []fileChange{
+	f.changes = f.plannedChanges(staged, remove, hasOMHY)
+	return f.verifyLiveChanges(remove, remediate, sid)
+}
+
+func (f *serviceFiles) prepareInstallStage(staged ipc.InstallPaths, sid, core, gui, installedGUI string) (bool, error) {
+	hasOMHY, err := stageCandidate(staged, sid, core, gui, installedGUI)
+	if err != nil {
+		return false, err
+	}
+	sd, err := windows.GetNamedSecurityInfo(f.paths.ClientAuthDir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return false, err
+	}
+	f.originalAccess = sd.String()
+	if f.originalAccess == "" {
+		return false, errors.New("无法备份服务凭据目录权限")
+	}
+	f.applyAccess = func() error {
+		return setDirectoryDACL(f.paths.ClientAuthDir, "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GR;;;"+sid+")")
+	}
+	f.restoreAccess = func() error { return setDirectoryDACL(f.paths.ClientAuthDir, f.originalAccess) }
+	return hasOMHY, nil
+}
+
+func (f *serviceFiles) plannedChanges(staged ipc.InstallPaths, remove, hasOMHY bool) []fileChange {
+	changes := []fileChange{
 		{live: f.paths.ServiceCorePath, candidate: staged.ServiceCorePath, backup: filepath.Join(f.dir, "old-core")},
 		{live: f.paths.ServiceMetaPath, candidate: staged.ServiceMetaPath, backup: filepath.Join(f.dir, "old-meta")},
 		{live: f.paths.ClientAuthPath, candidate: staged.ClientAuthPath, backup: filepath.Join(f.dir, "old-auth")},
 	}
 	if remove {
-		f.changes = append(f.changes, fileChange{live: filepath.Join(f.paths.DataDir, "cache.db"), backup: filepath.Join(f.dir, "old-cache")})
+		changes = append(changes,
+			fileChange{live: serviceOMHYPath(f.paths), backup: filepath.Join(f.dir, "old-omhy")},
+			fileChange{live: filepath.Join(f.paths.DataDir, "cache.db"), backup: filepath.Join(f.dir, "old-cache")},
+		)
+	} else if hasOMHY {
+		changes = append(changes, fileChange{
+			live:      serviceOMHYPath(f.paths),
+			candidate: serviceOMHYPath(staged),
+			backup:    filepath.Join(f.dir, "old-omhy"),
+		})
 	}
+	return changes
+}
+
+func (f *serviceFiles) verifyLiveChanges(remove, remediate bool, sid string) error {
 	for i := range f.changes {
 		change := &f.changes[i]
 		if remove {
@@ -110,7 +145,7 @@ func verifyOrRepairLiveFile(path string, paths ipc.InstallPaths, sid string, rem
 	if err := ipc.ProtectAdminFile(path); err != nil {
 		return err
 	}
-	if sid != "" && (path == paths.ServiceCorePath || path == paths.ClientAuthPath) {
+	if sid != "" && (path == paths.ServiceCorePath || path == paths.ClientAuthPath || path == serviceOMHYPath(paths)) {
 		if err := ipc.ProtectClientReadFile(path, sid); err != nil {
 			return err
 		}
@@ -118,10 +153,17 @@ func verifyOrRepairLiveFile(path string, paths ipc.InstallPaths, sid string, rem
 	return ipc.VerifyInstallTree(path)
 }
 
-func stageCandidate(p ipc.InstallPaths, sid, core, gui, installedGUI string) error {
+func protectServiceBinary(path, sid string) error {
+	if err := ipc.ProtectAdminFile(path); err != nil {
+		return err
+	}
+	return ipc.ProtectClientReadFile(path, sid)
+}
+
+func stageCandidate(p ipc.InstallPaths, sid, core, gui, installedGUI string) (bool, error) {
 	guiHash, guiPath, release, err := ipc.HashFileLocked(gui)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer release()
 	if installedGUI != "" {
@@ -129,17 +171,25 @@ func stageCandidate(p ipc.InstallPaths, sid, core, gui, installedGUI string) err
 		guiPath = installedGUI
 	}
 	if err := ipc.ProtectDataDir(p.ServiceDir); err != nil {
-		return err
+		return false, err
 	}
 	if err := copyFileAtomic(core, p.ServiceCorePath); err != nil {
-		return err
+		return false, err
 	}
-	if err := ipc.ProtectAdminFile(p.ServiceCorePath); err != nil {
-		return err
+	if err := protectServiceBinary(p.ServiceCorePath, sid); err != nil {
+		return false, err
 	}
-	if err := ipc.ProtectClientReadFile(p.ServiceCorePath, sid); err != nil {
-		return err
+	hasOMHY, err := stageBundledOMHYWith(core, serviceOMHYPath(p), sid, xraypin.BundledOMHYSHA256, protectServiceBinary)
+	if err != nil {
+		return false, err
 	}
+	if err := stageServiceCredentials(p, sid, guiPath, guiHash); err != nil {
+		return false, err
+	}
+	return hasOMHY, nil
+}
+
+func stageServiceCredentials(p ipc.InstallPaths, sid, guiPath, guiHash string) error {
 	digest, _, closeCore, err := ipc.HashFileLocked(p.ServiceCorePath)
 	if err != nil {
 		return err
@@ -162,6 +212,32 @@ func stageCandidate(p ipc.InstallPaths, sid, core, gui, installedGUI string) err
 		return errors.New("暂存客户端凭据校验失败")
 	}
 	return nil
+}
+
+func stageBundledOMHYWith(srcCore, dstPath, sid, expectedSHA256 string, protect func(path, sid string) error) (bool, error) {
+	src := filepath.Join(filepath.Dir(srcCore), xraypin.BundledOMHYFilename)
+	info, err := os.Lstat(src)
+	if os.IsNotExist(err) || (err == nil && !info.Mode().IsRegular()) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	digest, err := copyFileDigest(src, dstPath)
+	if err != nil {
+		return false, err
+	}
+	if subtle.ConstantTimeCompare([]byte(digest), []byte(expectedSHA256)) != 1 {
+		_ = os.Remove(dstPath)
+		return false, nil
+	}
+	if protect != nil {
+		if err := protect(dstPath, sid); err != nil {
+			_ = os.Remove(dstPath)
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func copyFileAtomic(src, dst string) error {

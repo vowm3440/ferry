@@ -3,6 +3,7 @@ package spec
 import (
 	"errors"
 	"ferry/internal/spec/policy"
+	"ferry/internal/xraypin"
 	"net/netip"
 	"strings"
 	"unicode"
@@ -53,17 +54,19 @@ func (s RunSpec) validateDHCPIntranet() error {
 	return nil
 }
 
-func validateXrayBridge(cfg XrayBridgeConfig) error {
-	if len(cfg.BinaryPath) > 1024 || strings.ContainsFunc(cfg.BinaryPath, unicode.IsControl) {
-		return errors.New("Xray 辅核路径无效")
+func ValidateBridge(name string, cfg XrayBridgeConfig) error {
+	if cfg.Enabled && cfg.Disabled {
+		return errors.New(name + " 辅核桥接不能同时处于启用与禁用状态")
 	}
-	sha := strings.ToLower(strings.TrimSpace(cfg.SHA256))
-	if sha != "" && !validHex64(sha) {
-		return errors.New("Xray 辅核 SHA-256 必须为 64 位十六进制哈希")
+	if len(cfg.BinaryPath) > 1024 || strings.ContainsFunc(cfg.BinaryPath, unicode.IsControl) {
+		return errors.New(name + " 辅核路径无效")
+	}
+	if cfg.SHA256 != "" && !validHex64(cfg.SHA256) {
+		return errors.New(name + " 辅核 SHA-256 必须为 64 位小写十六进制哈希")
 	}
 	if cfg.Enabled {
-		if strings.TrimSpace(cfg.BinaryPath) == "" || sha == "" {
-			return errors.New("启用 Xray 辅核桥接前必须选择本地 xray.exe 并锁定 SHA-256")
+		if _, err := xraypin.ValidatePath(cfg.BinaryPath); err != nil || cfg.SHA256 == "" {
+			return errors.New("启用 " + name + " 辅核桥接前必须选择本地可执行文件的绝对路径并锁定 SHA-256")
 		}
 	}
 	return nil

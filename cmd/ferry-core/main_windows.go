@@ -20,12 +20,14 @@ import (
 	"ferry/internal/ipc"
 	"ferry/internal/memctl"
 	"ferry/internal/release"
+	"ferry/internal/userpaths"
+	"golang.org/x/sys/windows"
 )
 
 func main() {
 	memctl.ConfigureCore()
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
-		fmt.Println("Ferry core " + release.Version + " / sing-box 1.14.7")
+		fmt.Println("Ferry core " + release.Version + " / sing-box " + release.CoreVersion())
 		return
 	}
 	if len(os.Args) >= 2 && (os.Args[1] == "service" || os.Args[1] == "maintain-service" || os.Args[1] == "install-service" || os.Args[1] == "uninstall-service" || os.Args[1] == "repair-service" || os.Args[1] == "refresh-installed-service") {
@@ -93,17 +95,21 @@ func run() error {
 
 func userCacheRoot() (string, error) {
 	root := os.Getenv("FERRY_CONFIG_DIR")
-	if root == "" {
-		base, err := os.UserCacheDir()
+	if root != "" {
+		absolute, err := filepath.Abs(root)
 		if err != nil {
-			return "", errors.New("无法确定规则集缓存目录")
+			return "", errors.New("规则集缓存目录无效")
 		}
-		root = filepath.Join(base, "Ferry")
+		return filepath.Join(absolute, "rulesets"), nil
 	}
-	if !filepath.IsAbs(root) {
-		return "", errors.New("规则集缓存目录无效")
+	knownFolder, _ := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
+	cacheDir, _ := os.UserCacheDir()
+	homeDir, _ := os.UserHomeDir()
+	base := userpaths.SelectLocalAppData("", knownFolder, cacheDir, homeDir)
+	if base == "" {
+		return "", errors.New("无法确定规则集缓存目录")
 	}
-	return filepath.Join(root, "rulesets"), nil
+	return filepath.Join(base, "Ferry", "rulesets"), nil
 }
 
 func bootstrap(reader *bufio.Reader) (ipc.Credentials, error) {
