@@ -129,26 +129,33 @@ export async function launchBrowser() {
     );
 
     let port = 0;
-    for (let attempt = 0; attempt < 300 && port === 0 && child.exitCode === null; attempt += 1) {
-      await sleep(100);
-      try {
-        const text = await readFile(join(profile, 'DevToolsActivePort'), 'utf8');
-        port = Number.parseInt(text.split('\n')[0], 10) || 0;
-      } catch {
-        // 浏览器还没写出端口文件，继续等。
+    let ready = false;
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline && child.exitCode === null) {
+      if (port === 0) {
+        try {
+          const text = await readFile(join(profile, 'DevToolsActivePort'), 'utf8');
+          port = Number.parseInt(text.split('\n')[0], 10) || 0;
+        } catch {
+          // 浏览器还没写出端口文件，继续等。
+        }
       }
-    }
-    if (port !== 0 && child.exitCode === null) {
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
-          signal: AbortSignal.timeout(1000),
-        });
-        if (!response.ok) port = 0;
-      } catch {
-        port = 0;
+      if (port !== 0) {
+        try {
+          const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
+            signal: AbortSignal.timeout(2000),
+          });
+          if (response.ok) {
+            ready = true;
+            break;
+          }
+        } catch {
+          // DevTools HTTP 监听尚未就绪，继续轮询直至超时。
+        }
       }
+      await sleep(150);
     }
-    if (port !== 0 && child.exitCode === null) {
+    if (ready && port !== 0 && child.exitCode === null) {
       return {
         port,
         async close() {
