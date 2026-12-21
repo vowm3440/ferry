@@ -22,6 +22,7 @@ const ua = `document.querySelector('.input.ua input')?.value`;
 const text = (selector) => `(document.querySelector(${JSON.stringify(selector)})?.textContent ?? '')`;
 
 async function fill(page, selector, value) {
+  assert.ok(await page.waitFor(`document.querySelector(${JSON.stringify(selector)}) !== null`), `missing input ${selector}`);
   await page.eval(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 }
 
@@ -194,6 +195,7 @@ test('Dialog chunks load only on open, retry in place, and ignore completion aft
     return false;
   });
   await nav(page, 4);
+  assert.ok(await page.waitFor("[...document.querySelectorAll('.page-head button')].some((button) => button.innerText.trim() === '导入')"), 'rules page import button ready');
   assert.ok(!server.requests.some((item) => item.includes('/ImportDialog-')));
   await page.eval("[...document.querySelectorAll('.page-head button')].find((button) => button.innerText.trim() === '导入').focus()");
   await page.clickText('导入', '.page-head button');
