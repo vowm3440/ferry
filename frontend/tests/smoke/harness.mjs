@@ -280,18 +280,32 @@ async function connectPage(debuggerUrl) {
       }
       return false;
     },
-    async click(selector) {
-      const found = await page.eval(
-        `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true; })()`,
-      );
+    async click(selector, timeoutMs = 4000) {
+      const expr = `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true; })()`;
+      const deadline = Date.now() + timeoutMs;
+      let found = false;
+      while (Date.now() < deadline) {
+        if (await page.eval(expr)) {
+          found = true;
+          break;
+        }
+        await sleep(80);
+      }
       if (!found) throw new Error(`找不到元素：${selector}`);
       await sleep(200);
     },
-    /** 按文字点击按钮（精确匹配去空白后的文本）。 */
-    async clickText(label, scope = 'button') {
-      const found = await page.eval(
-        `(() => { const el = [...document.querySelectorAll(${JSON.stringify(scope)})].find((item) => item.innerText.replace(/\\s+/g, '') === ${JSON.stringify(label.replace(/\s+/g, ''))}); if (!el) return false; el.click(); return true; })()`,
-      );
+    /** 按文字点击按钮（精确匹配去空白后的文本，等待懒加载弹窗就绪）。 */
+    async clickText(label, scope = 'button', timeoutMs = 4000) {
+      const expr = `(() => { const el = [...document.querySelectorAll(${JSON.stringify(scope)})].find((item) => item.innerText.replace(/\\s+/g, '') === ${JSON.stringify(label.replace(/\s+/g, ''))}); if (!el) return false; el.click(); return true; })()`;
+      const deadline = Date.now() + timeoutMs;
+      let found = false;
+      while (Date.now() < deadline) {
+        if (await page.eval(expr)) {
+          found = true;
+          break;
+        }
+        await sleep(80);
+      }
       if (!found) throw new Error(`找不到按钮：${label}`);
       await sleep(250);
     },
