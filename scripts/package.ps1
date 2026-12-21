@@ -1,8 +1,23 @@
-param([string]$Version = '1.1.0', [string]$BinDir = 'bin', [switch]$SkipBuild, [switch]$SkipSmoke, [switch]$Force)
+param([string]$Version = '1.2.0', [string]$BinDir = 'bin', [string]$OutDir = 'dist', [switch]$SkipBuild, [switch]$SkipSmoke, [switch]$Force)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid package version.' }
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $resolvedBin = if ([System.IO.Path]::IsPathRooted($BinDir)) { $BinDir } else { Join-Path $projectRoot $BinDir }
+$resolvedOut = if ([System.IO.Path]::IsPathRooted($OutDir)) { [System.IO.Path]::GetFullPath($OutDir) } else { [System.IO.Path]::GetFullPath((Join-Path $projectRoot $OutDir)) }
+$portableMarker = $null
+function Assert-NoReparseAncestor([string]$Path) {
+    $cursor = [IO.Path]::GetFullPath($Path)
+    while (-not [string]::IsNullOrWhiteSpace($cursor)) {
+        if (Test-Path -LiteralPath $cursor) {
+            $item = Get-Item -LiteralPath $cursor -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Package output crosses a reparse point: $cursor" }
+        }
+        $parent = [IO.Path]::GetDirectoryName($cursor)
+        if ([string]::IsNullOrEmpty($parent) -or $parent -ieq $cursor) { break }
+        $cursor = $parent
+    }
+}
+Assert-NoReparseAncestor $resolvedOut
 Push-Location -LiteralPath $projectRoot
 try {
     if (-not $SkipBuild) {
@@ -29,7 +44,7 @@ try {
     }
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $outputDirectory = Join-Path $projectRoot 'dist'
+    $outputDirectory = $resolvedOut
     New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
     $binaryPath = Join-Path $outputDirectory "Ferry-$Version-windows-amd64.zip"
     $sourcePath = Join-Path $outputDirectory "Ferry-$Version-source.zip"
@@ -57,6 +72,9 @@ try {
         @{ Path = (Join-Path $projectRoot 'NOTICE'); Name = 'NOTICE' },
         @{ Path = (Join-Path $projectRoot 'README.md'); Name = 'README.md' }
     )
+    $portableMarker = Join-Path ([System.IO.Path]::GetTempPath()) ('ferry-portable-marker-' + [guid]::NewGuid().ToString('N'))
+    [System.IO.File]::WriteAllText($portableMarker, '', [System.Text.Encoding]::ASCII)
+    $binaryEntries += @{ Path = $portableMarker; Name = '.portable' }
     $omhyExe = Join-Path $resolvedBin 'oh-my-hysteria.exe'
     if (Test-Path -LiteralPath $omhyExe -PathType Leaf) {
         $binaryEntries += @{ Path = $omhyExe; Name = 'oh-my-hysteria.exe' }
@@ -67,7 +85,7 @@ try {
     Write-Archive $binaryPath $binaryEntries
     $sourceEntries = [System.Collections.Generic.List[object]]::new()
     $sourceFiles = @('go.mod','go.sum','LICENSE','NOTICE','README.md','.gitignore','docs\ENGINEERING_RULES.md')
-    $sourceRoots = @('build','cmd','internal','scripts','testdata','docs\plan','docs\presets','docs\research','frontend\src','frontend\tests','frontend\public')
+    $sourceRoots = @('build','cmd','internal','scripts','testdata','docs\plan','docs\presets','docs\research','docs\testing','frontend\src','frontend\tests','frontend\public')
     if (Test-Path -LiteralPath '.github') { $sourceRoots += '.github' }
     $sourceFiles += Get-ChildItem -LiteralPath frontend -File -Force | Select-Object -ExpandProperty FullName
     foreach ($sourceRoot in $sourceRoots) {
@@ -114,4 +132,7 @@ try {
     }
     $hashLines | Set-Content -LiteralPath $sumsPath -Encoding ASCII
     Get-Item -LiteralPath $hashTargets | Select-Object Name,Length
-} finally { Pop-Location }
+} finally {
+    if ($portableMarker) { Remove-Item -LiteralPath $portableMarker -Force -ErrorAction SilentlyContinue }
+    Pop-Location
+}

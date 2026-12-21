@@ -1,8 +1,9 @@
 package convert
 
 import (
-	"ferry/internal/spec"
 	"testing"
+
+	"ferry/internal/spec"
 )
 
 func TestClashDocumentPreservesGroupsAndTLS(t *testing.T) {
@@ -79,20 +80,20 @@ func TestClashRealWorldAirportProxyGroupsToleranceAndGracefulSkip(t *testing.T) 
 proxy-groups:
   - name: Proxy
     type: select
-    icon: https://example.com/proxy.png
+    icon: https://cp.example.com/proxy.png
     hidden: false
     disable-udp: false
     proxies: [Auto, Fallback, LoadBalance, HK-01, Legacy-SSR, DIRECT, PASS]
   - name: Auto
     type: url-test
-    url: https://www.gstatic.com/generate_204
+    url: https://cp.example.com/generate_204
     interval: 300
     tolerance: 50
     lazy: true
     proxies: [HK-01, JP-01, Legacy-SSR]
   - name: Fallback
     type: fallback
-    url: https://www.gstatic.com/generate_204
+    url: https://cp.example.com/generate_204
     interval: 300
     proxies: [HK-01, JP-01]
   - name: AdBlock

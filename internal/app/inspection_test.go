@@ -85,3 +85,17 @@ func TestInspectionServicesExposeMeasurementsAndRetainLogs(t *testing.T) {
 		t.Fatal("log polling duplicated entries")
 	}
 }
+
+func TestCommitPrunesLatenciesForRemovedNodes(t *testing.T) {
+	session, _ := configured(t)
+	session.inspection.latencies = map[string]latencyValue{
+		"test":    {Milliseconds: 42, Status: "ok"},
+		"removed": {Milliseconds: 19, Status: "timeout"},
+	}
+	if err := session.commit(session.snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	if len(session.inspection.latencies) != 1 || session.inspection.latencies["test"].Milliseconds != 42 {
+		t.Fatalf("commit retained stale latency values: %+v", session.inspection.latencies)
+	}
+}

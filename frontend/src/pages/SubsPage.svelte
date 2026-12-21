@@ -53,8 +53,22 @@
 
   // 「几分钟前」与到期提醒要跟着时间走。
   $effect(() => {
-    const timer = setInterval(() => (now = Date.now()), NOW_TICK_MS);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const syncVisibility = (): void => {
+      if (timer !== null) clearInterval(timer);
+      timer = null;
+      if (document.visibilityState !== 'visible') return;
+      now = Date.now();
+      timer = setInterval(() => {
+        if (document.visibilityState === 'visible') now = Date.now();
+      }, NOW_TICK_MS);
+    };
+    document.addEventListener('visibilitychange', syncVisibility);
+    syncVisibility();
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      if (timer !== null) clearInterval(timer);
+    };
   });
 
   function report(result: ImportOutcome): void {
@@ -248,6 +262,7 @@
 {#if editTarget !== null}
   <SubEditDialog target={editTarget} onclose={() => (editId = '')} />
 {/if}
+{#if screenQrConfirm}
 <ConfirmDialog
   open={screenQrConfirm}
   title={tr('屏幕二维码识别', 'Scan Screen QR Code')}
@@ -261,6 +276,8 @@
   onconfirm={() => void confirmScreenQr()}
   oncancel={() => (screenQrConfirm = false)}
 />
+{/if}
+{#if pending !== null}
 <ConfirmDialog
   open={pending !== null}
   title={tr('删除订阅', 'Remove Subscription')}
@@ -277,6 +294,7 @@
   onconfirm={() => void remove()}
   oncancel={() => (pending = null)}
 />
+{/if}
 
 <style>
   .ico {

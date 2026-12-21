@@ -15,14 +15,14 @@
   let { items, text = (item: string) => item }: Props = $props();
 
   const summary = $derived(summarizeItems(items));
-  const rest = $derived(items.slice(summary.shown.length).map(text).join(tr('、', ', ')));
+  const rest = $derived.by(() => summary.more === 0 ? '' : items.slice(summary.shown.length).map(text).join(tr('、', ', ')));
 </script>
 
 {#if items.length === 0}
   <span class="muted">{tr('任意', 'Any')}</span>
 {:else}
   <span class="chips">
-    {#each summary.shown as chip (chip.text)}
+    {#each summary.shown as chip, index (`${index}:${chip.text}`)}
       <span class="chip" class:set={chip.set} title={chip.text}>{text(chip.text)}</span>
     {/each}
     {#if summary.more > 0}

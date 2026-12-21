@@ -22,6 +22,7 @@
   import AppGroupsTab from './rules/AppGroupsTab.svelte';
   import LazyPresetDialog from './rules/LazyPresetDialog.svelte';
   import RuleEditor from './rules/RuleEditor.svelte';
+  import ApplicationPickerDialog from './rules/ApplicationPickerDialog.svelte';
   import RuleSetsTab from './rules/RuleSetsTab.svelte';
   import RuleTester from './rules/RuleTester.svelte';
   import RulesTable from './rules/RulesTable.svelte';
@@ -35,6 +36,7 @@
   /** 编辑器里的表单；null 表示没有打开。 */
   let editing = $state.raw<RuleForm | null>(null);
   let importing = $state(false);
+  let applicationPickerOpen = $state(false);
   let presetOpen = $state(false);
   let packOpen = $state(false);
   let highlightedId = $state('');
@@ -150,6 +152,7 @@
         <button type="button" class="btn ghost" data-lazy-preset aria-disabled={rules.busy} onclick={() => { if (!rules.busy) { tab = 'rules'; presetOpen = true; } }}><Icon name="zap" />{tr('分流预设方案', 'Routing Presets')}</button>
         <button type="button" class="btn ghost" aria-disabled={rules.busy} onclick={() => { if (!rules.busy) { tab = 'rules'; packOpen = true; } }}><Icon name="box" />{tr('配置包', 'Packs')}</button>
         <button type="button" class="btn ghost" aria-disabled={rules.busy} onclick={openImport}><Icon name="import" />{tr('导入', 'Import')}</button>
+        <button type="button" class="btn ghost" aria-label={tr('按应用添加规则', 'Quick App Rule')} data-quick-app-rule aria-disabled={rules.busy} onclick={() => (applicationPickerOpen = true)}><Icon name="search" />{tr('按应用添加', 'Quick App Rule')}</button>
         <button type="button" class="btn primary" data-rule-create aria-disabled={rules.busy} onclick={create}><Icon name="plus" />{tr('新建规则', 'New Rule')}</button>
       </div>
     {/if}
@@ -216,6 +219,9 @@
     {#if editing !== null}
       <RuleEditor initial={editing} onclose={() => (editing = null)} />
     {/if}
+    {#if applicationPickerOpen}
+      <ApplicationPickerDialog mode="bind" onclose={() => (applicationPickerOpen = false)} />
+    {/if}
     {#if importing}
       <LazyView load={loadImport} title={tr('导入规则', 'Import Rules')} onclose={() => (importing = false)}>
         {#snippet children(ImportDialog)}<ImportDialog onclose={() => (importing = false)} />{/snippet}
@@ -229,6 +235,7 @@
         {#snippet children(PackDialog)}<PackDialog onclose={() => (packOpen = false)} />{/snippet}
       </LazyView>
     {/if}
+    {#if removing !== null}
     <ConfirmDialog
       open={removing !== null}
       title={tr('删除规则', 'Remove Rule')}
@@ -244,6 +251,7 @@
         <div class="inline-error" role="alert"><Icon name="alert" /><span class="selectable">{removeError}</span></div>
       {/if}
     </ConfirmDialog>
+    {/if}
   </CapGate>
 </section>
 

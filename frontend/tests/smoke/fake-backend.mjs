@@ -4,6 +4,20 @@ const PREFIX = 'ferry/internal/app.';
 const MAX_BYTES = 10 << 20;
 const SPEC_KEYS = ['nodes', 'groups', 'rules', 'dns', 'inbound', 'mode', 'log'];
 const VALID_DNS = /^(local|(https|h3|quic|tls):\/\/[a-zA-Z0-9.\-:\[\]]+|(tcp|udp):\/\/\d{1,3}(\.\d{1,3}){3})/;
+const RUNNING_APPS = [
+  { name: 'chrome.exe', path: 'C:\\Apps\\Chrome\\chrome.exe', title: 'Ferry smoke workspace', productName: 'Google Chrome', pidCount: 7, hasWindow: true },
+  { name: 'cursor.exe', path: 'C:\\Apps\\Cursor\\Cursor.exe', title: 'Ferry project', productName: 'Cursor', pidCount: 3, hasWindow: true },
+  { name: 'code.exe', path: 'C:\\Dev\\Code\\code.exe', title: 'SingBox GUI', productName: 'Visual Studio Code', pidCount: 4, hasWindow: true },
+  { name: 'code.exe', path: 'D:\\Tools\\Code\\code.exe', title: 'Other workspace', productName: 'Visual Studio Code', pidCount: 2, hasWindow: false },
+  ...Array.from({ length: 66 }, (_, index) => ({
+    name: `app-${String(index + 1).padStart(2, '0')}.exe`,
+    path: `C:\\Synthetic\\app-${String(index + 1).padStart(2, '0')}\\app-${String(index + 1).padStart(2, '0')}.exe`,
+    title: `Synthetic process ${index + 1}`,
+    productName: `Demo App ${index + 1}`,
+    pidCount: 1 + (index % 4),
+    hasWindow: index % 3 === 0,
+  })),
+];
 
 /** Go 方法返回 error：应答 422 RuntimeError，message 原样给界面。 */
 export class Rejected extends Error {}
@@ -116,6 +130,7 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
       downHistory: history.map((value) => value * 40),
       topApps: [
         { name: 'chrome.exe', totalBytes: 1_048_576 * s.ticks, conns: 2 },
+        { name: 'code.exe', totalBytes: 786_432 * s.ticks, conns: 2 },
         { name: 'cursor.exe', totalBytes: 524_288 * s.ticks, conns: 1 },
       ],
     };
@@ -273,6 +288,13 @@ export function createFakeBackend({ capabilities = ['subs.text'], extra = [] } =
       if (s.nodes.length === 0 && s.status === 'running') s.status = 'stopped';
     },
     'System.Capabilities': () => [...s.capabilities],
+    'System.ListRunningApps': (query) => {
+      const needle = query.trim().toLowerCase();
+      return RUNNING_APPS
+        .filter((app) => needle === '' || [app.name, app.path, app.title, app.productName].some((value) => value.toLowerCase().includes(needle)))
+        .slice()
+        .sort((left, right) => Number(right.hasWindow) - Number(left.hasWindow) || left.name.localeCompare(right.name));
+    },
     'Settings.Get': () => s.settings,
     'Settings.Set': (value) => {
       validateSettings(value);

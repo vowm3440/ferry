@@ -32,6 +32,7 @@
   }
 </script>
 
+{#if item !== null}
 <ConfirmDialog
   open={item !== null}
   title={tr('确认导入外部深链', 'Confirm External Deep Link')}
@@ -63,6 +64,7 @@
     {/if}
   {/if}
 </ConfirmDialog>
+{/if}
 
 <style>
   .lead {

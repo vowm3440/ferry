@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import {
   colorWithAlpha,
   computeMonotoneBeziers,
@@ -7,6 +8,8 @@ import {
   observeSparkDisplay,
   sparklinePixels,
 } from '../src/lib/sparkline.ts';
+
+const sparklineComponent = readFileSync(new URL('../src/lib/components/Sparkline.svelte', import.meta.url), 'utf8');
 
 test('sparklineFingerprint：相同数据/尺寸/主题产出稳定指纹，任一变化即更新', () => {
   const a = sparklineFingerprint([0, 0, 0], [0, 0, 0], 420, 96, 1.5, 'dark');
@@ -62,6 +65,14 @@ test('colorWithAlpha：正确转换 hex 与 rgb 为 rgba', () => {
   assert.equal(colorWithAlpha('#5b8cff', 0.22), 'rgba(91, 140, 255, 0.22)');
   assert.equal(colorWithAlpha('#fff', 0.5), 'rgba(255, 255, 255, 0.5)');
   assert.equal(colorWithAlpha('rgb(10, 20, 30)', 0.18), 'rgba(10, 20, 30, 0.18)');
+});
+
+test('canvas series avoid Path2D allocations and cache theme color gradients', () => {
+  assert.doesNotMatch(sparklineComponent, /new Path2D/);
+  assert.match(sparklineComponent, /ctx\.beginPath\(\)/);
+  assert.match(sparklineComponent, /colorCacheKey !== colorKey/);
+  assert.match(sparklineComponent, /gradientCacheKey !== colorKey/);
+  assert.doesNotMatch(sparklineComponent, /willReadFrequently/);
 });
 
 test('cubic stays monotone within each steep/shallow segment', () => {

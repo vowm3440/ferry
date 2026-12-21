@@ -21,6 +21,7 @@ import {
   type LeakReport,
   type LogEntry,
   type NetworkFingerprint,
+  type RunningApp,
   type SceneStatus,
   type SubsProgress,
   type SysProxyStatus,
@@ -292,6 +293,20 @@ export function parseUWPApps(value: unknown): UWPApp[] {
       ...(readBool(item, 'common') ? { common: true } : {}),
     }))
     .filter((item) => item.sid !== '');
+}
+
+export function parseRunningApps(value: unknown): RunningApp[] {
+  return (Array.isArray(value) ? value : [])
+    .filter(isRecord)
+    .map((item) => ({
+      name: readString(item, 'name'),
+      path: readString(item, 'path'),
+      title: readString(item, 'title'),
+      productName: readString(item, 'productName'),
+      pidCount: readNumber(item, 'pidCount'),
+      hasWindow: readBool(item, 'hasWindow'),
+    }))
+    .filter((item) => item.name !== '');
 }
 
 export function parseLanInterfaces(value: unknown): LanInterface[] {

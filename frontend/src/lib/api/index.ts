@@ -26,16 +26,21 @@ export {
   parseConnectionsEvent,
   parseLatencyMap,
   parseLogEntries,
+  parseRunningApps,
   parseSceneStatus,
   parseSubsProgress,
 } from './parse-inspect';
 export { MAX_IMPORT_BYTES } from './defaults';
+export { parseImportPreview, parsePPXCommitResult } from './parse-rules';
 export { loadWindowControls, type WindowControls } from './window';
 export {
   copyText,
   hasFileDialogs,
+  normalizeDirectoryGlob,
+  pickDirectory,
   pickOpenFile,
   pickSaveFile,
+  type DirectoryRequest,
   type FileKind,
   type OpenFileRequest,
   type SaveFileRequest,

@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +18,20 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
 )
+
+type testModeController struct {
+	mode string
+	set  func(string)
+}
+
+func (m *testModeController) Mode() string { return m.mode }
+func (m *testModeController) SetMode(mode string) {
+	if m.set != nil {
+		m.set(mode)
+		return
+	}
+	m.mode = mode
+}
 
 type stalledLeaf struct {
 	outbound.Adapter
@@ -46,7 +57,7 @@ func (f *stalledLeaf) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn
 	return nil, errors.New("no packets in fixture")
 }
 
-func newStalledSubscription(t *testing.T, handler http.Handler) (*Host, *stalledLeaf) {
+func newStalledSubscription(t *testing.T) (*Host, *stalledLeaf) {
 	t.Helper()
 	leaf := &stalledLeaf{outbound.NewAdapter("socks", "node", []string{"tcp"}, nil), make(chan string, 1), make(chan struct{}), make(chan struct{}), make(chan time.Time, 1)}
 	t.Cleanup(func() { close(leaf.release) })
@@ -61,13 +72,8 @@ func newStalledSubscription(t *testing.T, handler http.Handler) (*Host, *stalled
 		cancel()
 		t.Fatal(err)
 	}
-	if handler == nil {
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
-	}
-	controller := httptest.NewServer(handler)
-	t.Cleanup(controller.Close)
 	h := New()
-	i := &instance{box: core, cancel: cancel, client: controller.Client(), address: strings.TrimPrefix(controller.URL, "http://"),
+	i := &instance{box: core, cancel: cancel, mode: &testModeController{mode: "rule"},
 		nodes: map[string]bool{"node": true}, defaultProxyTag: "node", resolvers: boxinclude.ProbeResolvers{Remote: "https://9.9.9.9/dns-query"}}
 	h.attachRunning(i, spec.Default(), spec.Default().StartupDigest())
 	t.Cleanup(func() {
@@ -81,7 +87,7 @@ func newStalledSubscription(t *testing.T, handler http.Handler) (*Host, *stalled
 func TestCoreTransitionCancelsBlockedSubscription(t *testing.T) {
 	for _, change := range []string{"direct", "stop"} {
 		t.Run(change, func(t *testing.T) {
-			h, leaf := newStalledSubscription(t, nil)
+			h, leaf := newStalledSubscription(t)
 			done := make(chan error, 1)
 			go func() {
 				b, _, err := h.FetchPublicSubscription(context.Background(), "https://fixture.invalid/feed", "fixture")

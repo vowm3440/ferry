@@ -288,6 +288,7 @@
   </div>
 </Dialog>
 
+{#if restorePath !== null}
 <ConfirmDialog
   open={restorePath !== null}
   title={restoreFormat === 'portable' ? tr('从跨机加密备份恢复', 'Restore Portable Encrypted Backup') : tr('从备份恢复', 'Restore from Backup')}
@@ -331,7 +332,9 @@
   </p>
   <p class="path mono selectable">{restorePath ?? ''}</p>
 </ConfirmDialog>
+{/if}
 
+{#if diagnosticsOpen}
 <ConfirmDialog
   open={diagnosticsOpen}
   title={tr('导出诊断包', 'Export Diagnostics')}
@@ -347,6 +350,7 @@
   </ul>
   <p class="lead">{diagExcludes}</p>
 </ConfirmDialog>
+{/if}
 
 <style>
   .lead {

@@ -12,7 +12,7 @@
       "type": "urltest",
       "tag": "auto",
       "outbounds": ["DE-Hiddify-VLESS", "NL-Hiddify-Hy2"],
-      "url": "https://www.gstatic.com/generate_204",
+      "url": "https://cp.example.com/generate_204",
       "interval": "5m",
       "tolerance": 100
     },
@@ -35,7 +35,7 @@
       "tag": "NL-Hiddify-Hy2",
       "server": "nl.hiddify.example.com",
       "server_port": 443,
-      "password": "hiddify-hy2-password",
+      "password": "FIXTURE-HIDDIFY-HY2-PASSWORD",
       "tls": {
         "enabled": true,
         "server_name": "nl.hiddify.example.com",

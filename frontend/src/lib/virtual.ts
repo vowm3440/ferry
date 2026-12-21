@@ -19,7 +19,7 @@ export function virtualRange(
   viewportHeight: number,
   rowHeight: number,
   overscan = 10,
-  threshold = 60,
+  threshold = 50,
 ): VirtualRange {
   if (total <= 0) return { start: 0, end: 0, topPx: 0, bottomPx: 0 };
   if (total <= threshold || rowHeight <= 0 || viewportHeight <= 0) {
@@ -46,17 +46,15 @@ export function variableVirtualRange(
   scrollTop: number,
   viewportHeight: number,
   overscan = 16,
-  threshold = 120,
+  threshold = 50,
+  cachedOffsets?: Float64Array,
 ): VirtualRange {
   const total = heights.length;
   if (total <= 0) return { start: 0, end: 0, topPx: 0, bottomPx: 0 };
   if (total <= threshold || viewportHeight <= 0) {
     return { start: 0, end: total, topPx: 0, bottomPx: 0 };
   }
-  const offsets = new Float64Array(total + 1);
-  for (let i = 0; i < total; i += 1) {
-    offsets[i + 1] = offsets[i] + Math.max(1, heights[i] ?? 1);
-  }
+  const offsets = cachedOffsets?.length === total + 1 ? cachedOffsets : buildVariableOffsets(heights);
   const totalPx = offsets[total];
   const safeTop = Math.max(0, scrollTop);
   const bottomEdge = safeTop + viewportHeight;
@@ -89,12 +87,26 @@ export function variableVirtualRange(
   };
 }
 
+/** Build the prefix sums used by variable-height virtual lists. */
+export function buildVariableOffsets(heights: readonly number[]): Float64Array {
+  const offsets = new Float64Array(heights.length + 1);
+  for (let i = 0; i < heights.length; i += 1) {
+    offsets[i + 1] = offsets[i] + Math.max(1, heights[i] ?? 1);
+  }
+  return offsets;
+}
+
 /** 根据消息内容与当前列宽估算等宽多行日志条目的渲染高度。 */
 export function estimateLogRowHeight(message: string, charsPerLine: number, lineHeight = 22): number {
   const width = Math.max(24, Math.floor(charsPerLine));
   let lines = 0;
-  for (const part of message.split('\n')) {
-    lines += Math.max(1, Math.ceil(part.length / width));
+  let start = 0;
+  while (start <= message.length) {
+    let end = message.indexOf('\n', start);
+    if (end < 0) end = message.length;
+    lines += Math.max(1, Math.ceil((end - start) / width));
+    if (end === message.length) break;
+    start = end + 1;
   }
   return Math.max(1, lines) * lineHeight;
 }

@@ -25,14 +25,15 @@ var (
 )
 
 type logBuffer struct {
-	mu           sync.Mutex
-	source       string
-	entries      []telemetry.LogEntry
-	start        int
-	seq          int64
-	secrets      []string
-	shortSecrets map[string]bool
-	level        log.Level
+	secretReplacer *strings.Replacer
+	mu             sync.Mutex
+	source         string
+	entries        []telemetry.LogEntry
+	start          int
+	seq            int64
+	secrets        []string
+	shortSecrets   map[string]bool
+	level          log.Level
 }
 
 func newLogBuffer() *logBuffer { return &logBuffer{level: log.LevelInfo, source: rand.Text()} }
@@ -53,6 +54,15 @@ func (b *logBuffer) configure(levelName string, nodes []spec.ParsedNode, bridgeS
 		b.collectSecretsValue(node.Fields, seen)
 	}
 	sort.Slice(b.secrets, func(i, j int) bool { return len(b.secrets[i]) > len(b.secrets[j]) })
+	replacements := make([]string, 0, len(b.secrets)*2)
+	for _, secret := range b.secrets {
+		replacements = append(replacements, secret, "[凭据已隐藏]")
+	}
+	if len(b.secrets) == 0 {
+		b.secretReplacer = nil
+	} else {
+		b.secretReplacer = strings.NewReplacer(replacements...)
+	}
 }
 
 func (b *logBuffer) collectSecretsValue(v any, seen map[string]bool) {
@@ -101,9 +111,11 @@ func (b *logBuffer) recordSecret(secret string, seen map[string]bool) {
 }
 
 func (b *logBuffer) redactMessage(message string) string {
-	message = logURL.ReplaceAllString(message, "[地址已隐藏]")
-	for _, secret := range b.secrets {
-		message = strings.ReplaceAll(message, secret, "[凭据已隐藏]")
+	if strings.Contains(message, "://") {
+		message = logURL.ReplaceAllString(message, "[地址已隐藏]")
+	}
+	if b.secretReplacer != nil {
+		message = b.secretReplacer.Replace(message)
 	}
 	// A certificate or executable fingerprint may be printed in another
 	// case or with separators after validation normalized its stored value.

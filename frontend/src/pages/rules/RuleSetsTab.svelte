@@ -205,6 +205,7 @@
   <RuleSetDialog initial={editing} onclose={() => (dialogOpen = false)} />
 {/if}
 
+{#if removing !== null}
 <ConfirmDialog
   open={removing !== null}
   title={tr('删除自定义规则集', 'Remove Custom Rule Set')}
@@ -220,6 +221,7 @@
     <div class="inline-error" role="alert"><Icon name="alert" /><span class="selectable">{removeError}</span></div>
   {/if}
 </ConfirmDialog>
+{/if}
 
 <style>
   .bar-row {

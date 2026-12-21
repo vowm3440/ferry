@@ -407,6 +407,7 @@
   {/snippet}
 </Dialog>
 
+{#if confirmDelete && target !== null}
 <ConfirmDialog
   open={confirmDelete && target !== null}
   title={tr('删除代理分组', 'Delete Proxy Group')}
@@ -418,6 +419,7 @@
   onconfirm={() => void remove()}
   oncancel={() => (confirmDelete = false)}
 />
+{/if}
 
 <style>
   .form {

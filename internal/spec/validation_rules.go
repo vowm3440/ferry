@@ -25,11 +25,18 @@ func DefaultRules() []Rule {
 	}
 }
 
-func (s RunSpec) validateRules() error {
+func (s RunSpec) validateRules(result *ValidatedSpec) error {
 	if len(s.Rules) > MaxRules {
 		return errors.New("规则数量超过限制")
 	}
-	seen := make(map[string]bool)
+	indexes := newRuleValidationIndexes(s)
+	defaults := DefaultRules()
+	totalApps := 0
+	var expandedRules map[string][]string
+	if result != nil {
+		expandedRules = make(map[string][]string, len(s.Rules))
+	}
+	seen := make(map[string]bool, len(s.Rules))
 	for i, r := range s.Rules {
 		if seen[r.ID] {
 			return errors.New("规则标识重复")
@@ -38,35 +45,58 @@ func (s RunSpec) validateRules() error {
 		if r.ID == BuiltinLANRuleID && i != 0 || r.ID == BuiltinDefaultRuleID && i != len(s.Rules)-1 {
 			return errors.New("固定规则必须位于首条和末条")
 		}
-		if err := s.ValidateRule(r); err != nil {
+		var apps []string
+		if err := s.validateRule(r, indexes, defaults, true, &apps); err != nil {
 			return err
 		}
+		if expandedRules != nil {
+			expandedRules[r.ID] = apps
+		}
+		totalApps += len(apps)
+		if totalApps > MaxTotalRuleApps {
+			return errors.New("所有规则展开后的应用条件总数超过限制")
+		}
 	}
-	return s.validateAppExpansion()
+	if result != nil {
+		result.expandedApps = expandedRules
+	}
+	return nil
 }
 
 // ValidateRule validates one draft with an assigned ID, independently of its position.
 func (s RunSpec) ValidateRule(r Rule) error {
+	return s.validateRule(r, newRuleValidationIndexes(s), DefaultRules(), false, nil)
+}
+
+func (s RunSpec) validateRule(r Rule, indexes ruleValidationIndexes, defaults []Rule, groupsValidated bool, expanded *[]string) error {
 	if !validID(r.ID) || !validLabel(r.Name) {
 		return errors.New("规则标识或名称无效")
 	}
 	if !oneOf(r.Network, "any", "tcp", "udp") || !oneOf(r.Action, "direct", "direct_fragment", "block", "proxy") {
 		return errors.New("规则协议或动作无效")
 	}
-	if err := validatePinnedRule(r); err != nil {
+	if err := validatePinnedRuleWithDefaults(r, defaults); err != nil {
 		return err
 	}
-	if !s.validRuleTarget(r) {
+	if !validRuleTarget(r, indexes.nodes, indexes.groups) {
 		return errors.New("规则目标不存在或不适用于此动作")
 	}
 	if len(r.Apps) > MaxRuleItems || len(r.Hosts) > MaxRuleItems || len(r.Ports) > MaxRuleItems {
 		return errors.New("规则条件数量超过限制")
 	}
-	if _, err := s.ExpandApps(r.Apps); err != nil {
+	if len(s.AppGroups) > MaxAppGroups {
+		_, err := s.ExpandApps(r.Apps)
 		return err
 	}
+	apps, err := expandApps(r.Apps, indexes.appGroups, groupsValidated)
+	if err != nil {
+		return err
+	}
+	if expanded != nil {
+		*expanded = apps
+	}
 	for _, host := range r.Hosts {
-		if _, ok := s.RuleSetID(host); ok {
+		if _, ok := ruleSetID(host, indexes.ruleSets); ok {
 			continue
 		}
 		lower := strings.ToLower(host)
@@ -85,8 +115,8 @@ func (s RunSpec) ValidateRule(r Rule) error {
 	return nil
 }
 
-func validatePinnedRule(r Rule) error {
-	for _, builtin := range DefaultRules() {
+func validatePinnedRuleWithDefaults(r Rule, defaults []Rule) error {
+	for _, builtin := range defaults {
 		if r.ID != builtin.ID {
 			continue
 		}
@@ -103,24 +133,44 @@ func validatePinnedRule(r Rule) error {
 	return nil
 }
 
-func (s RunSpec) validRuleTarget(r Rule) bool {
+func validRuleTarget(r Rule, nodes, groups map[string]bool) bool {
 	if r.Action != "proxy" {
 		return r.TargetID == ""
 	}
 	if r.TargetID == "" || r.TargetID == "proxy" {
 		return true
 	}
+	return nodes[r.TargetID] || groups[r.TargetID]
+}
+
+type ruleValidationIndexes struct {
+	nodes, groups, ruleSets map[string]bool
+	appGroups               map[string][]AppGroup
+}
+
+func newRuleValidationIndexes(s RunSpec) ruleValidationIndexes {
+	i := ruleValidationIndexes{nodes: make(map[string]bool, len(s.Nodes)), groups: make(map[string]bool, len(s.Groups)), ruleSets: make(map[string]bool, len(s.RuleSets)), appGroups: make(map[string][]AppGroup, len(s.AppGroups))}
 	for _, node := range s.Nodes {
-		if node.ID == r.TargetID {
-			return true
-		}
+		i.nodes[node.ID] = true
 	}
 	for _, group := range s.Groups {
-		if group.ID == r.TargetID {
-			return true
-		}
+		i.groups[group.ID] = true
 	}
-	return false
+	for _, set := range s.RuleSets {
+		i.ruleSets[set.ID] = true
+	}
+	for _, group := range s.AppGroups {
+		i.appGroups[group.ID] = append(i.appGroups[group.ID], group)
+	}
+	return i
+}
+
+func ruleSetID(reference string, custom map[string]bool) (string, bool) {
+	if id, ok := RuleSetID(reference); ok {
+		return id, true
+	}
+	id, ok := strings.CutPrefix(reference, CustomRuleSetPrefix)
+	return id, ok && validID(id) && custom[id]
 }
 
 func validRuleText(value string, limit int) bool {

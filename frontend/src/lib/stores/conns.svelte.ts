@@ -250,15 +250,20 @@ class ConnsStore {
   #syncClock = (): void => {
     if (!this.#live || this.paused || this.list.length === 0 || document.visibilityState !== 'visible') {
       this.#stopClock();
-    } else if (this.#clock === null) {
+    } else {
+      this.#stopClock();
       this.now = Date.now();
-      this.#clock = window.setInterval(() => { this.now = Date.now(); }, 1000);
+      this.#clock = window.setTimeout(() => {
+        this.#clock = null;
+        this.now = Date.now();
+        this.#syncClock();
+      }, 1000);
     }
   };
 
   #stopClock(): void {
     if (this.#clock !== null) {
-      window.clearInterval(this.#clock);
+      window.clearTimeout(this.#clock);
       this.#clock = null;
     }
   }

@@ -1,6 +1,7 @@
 package rulesets
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -129,4 +130,97 @@ func findInfo(items []Info, id string) Info {
 		}
 	}
 	return Info{}
+}
+
+func TestListBundledExactDigestSeedsValidationCache(t *testing.T) {
+	m := NewWithBundledDir(filepath.Join(t.TempDir(), "cache"), "")
+	item := Catalog()[0]
+	entry, ok := bundledEntryFor(item.ID)
+	if !ok {
+		t.Fatal("bundled entry missing")
+	}
+	data, err := bundledFiles.ReadFile("bundled/" + item.ID + ".srs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, size := m.inspectBundledData(item.ID, data, entry); status != "ready" || size != int64(len(data)) {
+		t.Fatalf("exact manifest data = %s, %d", status, size)
+	}
+	if _, err := m.checkedContents(item.ID, data, false); err != nil {
+		t.Fatalf("manifest digest did not seed verified cache: %v", err)
+	}
+	if got := m.metaCache[item.ID]; !got.valid || got.version != srsValidationVersion || got.digest != sha256.Sum256(data) {
+		t.Fatal("exact digest cache identity not stored")
+	}
+}
+
+func TestListBundledDigestMismatchDoesNotFastPath(t *testing.T) {
+	item := Catalog()[0]
+	data, err := bundledFiles.ReadFile("bundled/" + item.ID + ".srs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := bundledEntryFor(item.ID)
+	entry.SHA256 = "00" + entry.SHA256[2:]
+	m := New(t.TempDir())
+	if status, _ := m.inspectBundledData(item.ID, data, entry); status != "ready" {
+		t.Fatalf("valid nonmatching bytes status = %q", status)
+	}
+	if got := m.metaCache[item.ID]; got.digest != sha256.Sum256(data) || !got.valid {
+		t.Fatal("digest mismatch was not fully validated and cached")
+	}
+	bad := bytes.Clone(data)
+	bad[len(bad)-1] ^= 0xff
+	if status, _ := m.inspectBundledData(item.ID, bad, entry); status != "invalid" {
+		t.Fatalf("invalid nonmatching bytes status = %q", status)
+	}
+}
+
+func BenchmarkListBundledColdHot(b *testing.B) {
+	root := filepath.Join(b.TempDir(), "cache")
+	for _, mode := range []string{"cold", "hot"} {
+		b.Run(mode, func(b *testing.B) {
+			m := NewWithBundledDir(root, "")
+			if mode == "hot" {
+				m.List()
+			}
+			b.ResetTimer()
+			for range b.N {
+				if mode == "cold" {
+					m.mu.Lock()
+					m.metaCache = make(map[string]srsMetaCache)
+					m.mu.Unlock()
+				}
+				m.List()
+			}
+		})
+	}
+}
+
+func BenchmarkListCachedSRSColdHot(b *testing.B) {
+	root := b.TempDir()
+	data, err := bundledFiles.ReadFile("bundled/geosite-cn.srs")
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "geosite-cn.srs"), data, 0600); err != nil {
+		b.Fatal(err)
+	}
+	for _, mode := range []string{"cold", "hot"} {
+		b.Run(mode, func(b *testing.B) {
+			m := New(root)
+			if mode == "hot" {
+				m.List()
+			}
+			b.ResetTimer()
+			for range b.N {
+				if mode == "cold" {
+					m.mu.Lock()
+					m.metaCache = make(map[string]srsMetaCache)
+					m.mu.Unlock()
+				}
+				m.List()
+			}
+		})
+	}
 }

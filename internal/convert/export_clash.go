@@ -75,6 +75,9 @@ func exportClashProtocolExtras(kind string, r, o map[string]any) error {
 
 func exportClashTLS(r, o map[string]any) error {
 	if tls, ok := o["tls"].(map[string]any); ok {
+		if !onlyKeys(tls, "enabled server_name insecure alpn disable_sni fragment utls reality ech") {
+			return errors.New("TLS options cannot be represented completely as Clash YAML")
+		}
 		r["tls"] = tls["enabled"]
 		for key, field := range map[string]string{"server_name": "servername", "insecure": "skip-cert-verify"} {
 			if value, ok := tls[key]; ok {
@@ -84,10 +87,19 @@ func exportClashTLS(r, o map[string]any) error {
 		if o["type"] != "hysteria2" && (tls["alpn"] != nil || tls["disable_sni"] != nil) {
 			return errors.New("此 TLS 参数尚不支持 Clash 导出，请使用 sing-box JSON")
 		}
+		if o["type"] != "hysteria2" && (tls["fragment"] != nil || tls["ech"] != nil) {
+			return errors.New("TLS fragment or ECH cannot be represented completely as Clash YAML")
+		}
 		if utls, ok := tls["utls"].(map[string]any); ok {
+			if !onlyKeys(utls, "enabled fingerprint") || utls["enabled"] != true {
+				return errors.New("uTLS options cannot be represented completely as Clash YAML")
+			}
 			r["client-fingerprint"] = utls["fingerprint"]
 		}
 		if reality, ok := tls["reality"].(map[string]any); ok {
+			if !onlyKeys(reality, "enabled public_key short_id") || reality["enabled"] != true {
+				return errors.New("Reality options cannot be represented completely as Clash YAML")
+			}
 			value := map[string]any{"public-key": reality["public_key"]}
 			if short, ok := reality["short_id"]; ok {
 				value["short-id"] = short

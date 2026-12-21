@@ -3,8 +3,6 @@ package host
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
 	"testing"
 	"time"
 
@@ -14,33 +12,35 @@ import (
 func TestFailedModeChangeReconcilesBeforeResumingDownloads(t *testing.T) {
 	for _, actual := range []string{"rule", "global", "direct", "unreadable"} {
 		t.Run(actual, func(t *testing.T) {
-			h, _ := newStalledSubscription(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/configs" || r.Method != "GET" || actual == "unreadable" {
-					w.WriteHeader(503)
-					return
-				}
-				fmt.Fprintf(w, `{"mode":%q}`, actual)
-			}))
-			if err := h.SetMode(t.Context(), "direct"); err == nil {
-				t.Fatal("expected PATCH failure")
+			h, _ := newStalledSubscription(t)
+			mode := &testModeController{mode: "rule"}
+			mode.set = func(string) { mode.mode = actual }
+			h.active().mode = mode
+			err := h.SetMode(t.Context(), "direct")
+			if (actual == "direct") != (err == nil) {
+				t.Fatalf("mode change error for reconciled mode %s: %v", actual, err)
 			}
 			_, lease, err := h.acquireSubscription()
-			want := actual == "rule" || actual == "global"
+			wantAdmission := actual != "direct"
 			if lease != nil {
 				h.releaseSubscription(lease)
 			}
-			if (err == nil) != want {
-				t.Fatalf("admission did not match verified mode %s: %v", actual, err)
+			if (err == nil) != wantAdmission {
+				t.Fatalf("subscription admission for mode %s: %v", actual, err)
 			}
-			if actual != "unreadable" && h.Status().Mode != actual {
-				t.Fatal("verified mode was not restored")
+			wantMode := actual
+			if actual == "unreadable" {
+				wantMode = "rule"
+			}
+			if h.Status().Mode != wantMode {
+				t.Fatalf("runtime mode %q, want %q", h.Status().Mode, wantMode)
 			}
 		})
 	}
 }
 
 func TestOriginDeadlinePrecedesGUIDownloadDeadline(t *testing.T) {
-	h, leaf := newStalledSubscription(t, nil)
+	h, leaf := newStalledSubscription(t)
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

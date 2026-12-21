@@ -225,6 +225,15 @@ export interface UWPApp {
   common?: boolean;
 }
 
+export interface RunningApp {
+  name: string;
+  path: string;
+  title: string;
+  productName: string;
+  pidCount: number;
+  hasWindow: boolean;
+}
+
 export interface XrayBinaryInfo {
   exists: boolean;
   path: string;

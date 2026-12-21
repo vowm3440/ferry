@@ -3,8 +3,6 @@ package host
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -12,8 +10,13 @@ import (
 	"sync"
 	"time"
 
+	include "ferry/internal/core/boxinclude"
 	"ferry/internal/core/compile"
 	"ferry/internal/telemetry"
+	"github.com/gofrs/uuid/v5"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/protocol/group"
+	N "github.com/sagernet/sing/common/network"
 )
 
 // A cold probe pays for two handshakes (to the node, then through it to the
@@ -22,6 +25,7 @@ import (
 const (
 	latencyProbeMs      = 5000
 	latencyProbeWorkers = 16 // 32 nodes per IPC batch => at most 2 rounds, well inside the 20 s IPC limit
+	latencyProbeURL     = "https://www.gstatic.com/generate_204"
 )
 
 var connectionID = regexp.MustCompile(`^[a-fA-F0-9-]{36}$`)
@@ -30,6 +34,9 @@ func (h *Host) LatencyTest(ctx context.Context, ids []string) (map[string]int, e
 	i := h.active()
 	if i == nil {
 		return nil, errStopped
+	}
+	if ctx.Err() != nil {
+		return nil, errCanceled
 	}
 	if len(ids) == 0 || len(ids) > 128 {
 		return nil, userError("每批测速须选择 1 到 128 个节点")
@@ -43,7 +50,6 @@ func (h *Host) LatencyTest(ctx context.Context, ids []string) (map[string]int, e
 	var mu sync.Mutex
 	var workers sync.WaitGroup
 	slots := make(chan struct{}, latencyProbeWorkers)
-	prober := &http.Client{Timeout: (latencyProbeMs + 2000) * time.Millisecond, Transport: i.client.Transport}
 	for _, id := range ids {
 		select {
 		case slots <- struct{}{}:
@@ -55,14 +61,7 @@ func (h *Host) LatencyTest(ctx context.Context, ids []string) (map[string]int, e
 		go func(id string) {
 			defer workers.Done()
 			defer func() { <-slots }()
-			var value struct {
-				Delay int `json:"delay"`
-			}
-			path := "/proxies/" + url.PathEscape(id) + "/delay?timeout=" + strconv.Itoa(latencyProbeMs) + "&url=" + url.QueryEscape("https://www.gstatic.com/generate_204")
-			delay := -1
-			if err := i.requestWith(prober, ctx, http.MethodGet, path, nil, &value); err == nil && value.Delay >= 0 {
-				delay = value.Delay
-			}
+			delay := i.probeNodeLatency(ctx, id)
 			mu.Lock()
 			result[id] = delay
 			mu.Unlock()
@@ -73,6 +72,90 @@ func (h *Host) LatencyTest(ctx context.Context, ids []string) (map[string]int, e
 		return result, errCanceled
 	}
 	return result, nil
+}
+
+func (i *instance) probeNodeLatency(ctx context.Context, id string) int {
+	probeCtx, cancel := context.WithTimeout(ctx, latencyProbeMs*time.Millisecond)
+	defer cancel()
+	delay, err := i.measureNodeLatency(probeCtx, id)
+	if err != nil || delay == 0 {
+		return -1
+	}
+	return int(delay)
+}
+
+func (i *instance) measureNodeLatency(ctx context.Context, id string) (uint16, error) {
+	var out adapter.Outbound
+	delay, err := i.measureOutbound(ctx, id, &out)
+	tag := id
+	if out != nil {
+		tag = group.RealTag(out, N.NetworkTCP)
+	}
+	i.updateLatencyHistory(tag, delay, err)
+	i.updateURLTestGroups(tag)
+	return delay, err
+}
+
+func (i *instance) measureOutbound(ctx context.Context, id string, out *adapter.Outbound) (uint16, error) {
+	if i.probeLatency != nil {
+		return i.probeLatency(ctx, id)
+	}
+	if i.box == nil || i.box.Outbound() == nil {
+		return 0, errors.New("outbound manager unavailable")
+	}
+	var loaded bool
+	*out, loaded = i.box.Outbound().Outbound(id)
+	if !loaded {
+		return 0, errors.New("outbound not found")
+	}
+	return include.ProbeURLTest(ctx, i.resolvers, *out, latencyProbeURL)
+}
+
+func (i *instance) updateLatencyHistory(tag string, delay uint16, err error) {
+	if i.history == nil || tag == "" {
+		return
+	}
+	if err != nil || delay == 0 {
+		i.history.DeleteURLTestHistory(tag)
+		return
+	}
+	i.history.StoreURLTestHistory(tag, &adapter.URLTestHistory{Time: time.Now(), Delay: delay})
+}
+
+func (i *instance) updateURLTestGroups(realTag string) {
+	if i.box == nil || i.box.Outbound() == nil || realTag == "" {
+		return
+	}
+	manager := i.box.Outbound()
+	for _, out := range manager.Outbounds() {
+		urlGroup, ok := out.(adapter.URLTestGroup)
+		if ok && outboundGroupContains(manager, urlGroup, realTag, map[string]bool{out.Tag(): true}) {
+			urlGroup.PerformUpdateCheck()
+		}
+	}
+}
+
+func outboundGroupContains(manager adapter.OutboundManager, current adapter.OutboundGroup, tag string, visited map[string]bool) bool {
+	for _, memberTag := range current.All() {
+		if memberTag == tag {
+			return true
+		}
+		member, ok := manager.Outbound(memberTag)
+		if !ok {
+			continue
+		}
+		if group.RealTag(member, N.NetworkTCP) == tag {
+			return true
+		}
+		memberGroup, ok := member.(adapter.OutboundGroup)
+		if ok && !visited[memberTag] {
+			visited[memberTag] = true
+			if outboundGroupContains(manager, memberGroup, tag, visited) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type rawConnection struct {
@@ -156,18 +239,34 @@ func mapRawConnection(c rawConnection, lookup map[string]compile.RuleMeta) (tele
 }
 
 func (h *Host) CloseConnection(ctx context.Context, id string) error {
+	if ctx.Err() != nil {
+		return errCanceled
+	}
 	i := h.active()
 	if i == nil {
 		return errStopped
 	}
-	path := "/connections"
+	if i.traffic == nil {
+		return errors.New("traffic manager unavailable")
+	}
+	var err error
 	if id != "" {
 		if !connectionID.MatchString(id) {
 			return userError("连接标识无效")
 		}
-		path += "/" + id
+		parsed, parseErr := uuid.FromString(id)
+		if parseErr != nil {
+			return userError("杩炴帴鏍囪瘑鏃犳晥")
+		}
+		if connection := i.traffic.Connection(parsed); connection != nil {
+			err = connection.Close()
+		}
+	} else {
+		i.traffic.CloseAllConnections()
+		if i.network != nil {
+			i.network.ResetNetwork(ctx)
+		}
 	}
-	err := i.request(ctx, http.MethodDelete, path, nil, nil)
 	if err == nil {
 		h.mu.Lock()
 		if h.current == i {

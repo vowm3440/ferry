@@ -57,6 +57,19 @@
 
 ---
 
+## 铁律六：固定 Windows 七维验收矩阵与三大发版红线
+
+- **背景教训**：单测全绿不能证明安装升级、便携目录、服务切换、TUN 路由退出、休眠唤醒和真实网络切换均可用。尤其不能把非提权核心测试或模拟事件写成宿主机/虚拟机验收通过。
+- **强制规范**：
+  1. **矩阵版本化**：所有候选版本必须遵循 [WINDOWS_ACCEPTANCE.md](testing/WINDOWS_ACCEPTANCE.md) 的 `schemaVersion: 1` 七维验收矩阵；报告同时输出 JSON 和 Markdown，记录版本、提交、Windows build、产物 SHA-256、证据、隔离模式与 `PASS` / `FAIL` / `SKIP` / `NOT_RUN` 状态。
+  2. **三大发版门槛**：Gate 1 `TestReleaseGateZeroConfigLoss` 验证原子持久化、部分视图往返、迁移快照和便携配置隔离；Gate 2 `TestReleaseGateProxyFaultRecovery` 与 `TestReleaseGateSysProxyJournalRecovery` 验证真实本地代理故障恢复及 fake-registry 系统代理恢复；Gate 3 `TestReleaseGateTunExitClean`、`TestTunZeroSpuriousRestartOnRouteChatter` 和 TUN 快照 fixture 验证核心退出状态与零误重启。任何自动化失败均阻断 CI 打包与发布。
+  3. **隔离边界**：构建、解压、配置、报告和测试核心必须使用系统临时目录或调用方指定的仓库外目录；`package.ps1 -OutDir` 必须让所有最终产物写入该目录。默认 `test.ps1 -Isolated` 和 `acceptance.ps1` 严禁覆盖仓库 `bin/`、`dist/`。
+  4. **宿主机只读**：可选宿主机验收只读检查服务、网卡、路由与 DNS；不得启停 FerryCore、修改 FerryTun/路由、写入 HKCU WinINet，亦不得按进程名终止 Ferry 或其辅助核心。
+  5. **VM / 实机证据独立**：安装器实装、跨版本升级、服务装卸、TUN 退出零残留、S0ix/S3 合盖唤醒和物理网络切换必须记录为 `vm` 或 `manual-hardware`。未执行一律 `NOT_RUN`，单测、离线快照 fixture 和只读宿主检查不得代替真实证据；TUN 退出检查只比较快照，绝不自动删除路由或网卡状态。
+  6. **Windows PowerShell 兼容**：验收脚本必须兼容 Windows PowerShell 5.1 与 PowerShell 7+，禁止使用 `??`、`&&`、`||` 等 PS 7-only 语法。
+
+---
+
 ## 基础仓库不变量（CI 强制门禁）
 
 - **进程与依赖隔离**：`cmd/ferry`、`internal/app`、`internal/spec`、`internal/ipc` 严禁引入任何 `github.com/sagernet/sing-box` 依赖；纯 Go 构建 `CGO_ENABLED=0`。

@@ -397,6 +397,7 @@
   {/if}
 {/if}
 
+{#if confirmUninstall}
 <ConfirmDialog
   open={confirmUninstall}
   title={tr('卸载系统服务', 'Uninstall System Service')}
@@ -408,7 +409,9 @@
   onconfirm={() => void confirmRunUninstall()}
   oncancel={() => (confirmUninstall = false)}
 />
+{/if}
 
+{#if confirmClearCidrs}
 <ConfirmDialog
   open={confirmClearCidrs}
   title={tr('清空排除网段', 'Clear Excluded CIDRs')}
@@ -418,6 +421,7 @@
   onconfirm={clearExcludes}
   oncancel={() => (confirmClearCidrs = false)}
 />
+{/if}
 
 <style>
   .sec-note {

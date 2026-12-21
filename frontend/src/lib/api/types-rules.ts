@@ -54,6 +54,53 @@ export interface AppGroup {
 export interface ImportPreview {
   rules: Rule[];
   warnings: string[];
+  profile?: PPXImportPreview;
+}
+
+export interface PPXSectionSummary {
+  id: string;
+  status: string;
+  total: number;
+  preserved: number;
+  adapted: number;
+  skipped: number;
+  reasonCodes: string[];
+}
+
+export interface PPXPreviewItem {
+  id: string;
+  section: string;
+  name: string;
+  status: string;
+  selected: boolean;
+  reasonCode?: string;
+  summary: string;
+  hasAuth?: boolean;
+  dependsOn?: string[];
+}
+
+export interface PPXImportSummary {
+  total: number;
+  preserved: number;
+  adapted: number;
+  skipped: number;
+  importableNodes: number;
+  importableChains: number;
+  importableRules: number;
+}
+
+export interface PPXImportPreview {
+  token?: string;
+  version?: string;
+  sections: PPXSectionSummary[];
+  items: PPXPreviewItem[];
+  summary: PPXImportSummary;
+}
+
+export interface PPXCommitResult {
+  addedNodes: number;
+  addedChains: number;
+  addedRules: number;
 }
 
 /** Rules.Import() 支持的来源。 */

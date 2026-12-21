@@ -3,7 +3,9 @@
   import { CAP_AUTOMATION, CAP_PERSIST, cloneSettings, type SettingsValue } from '../lib/api';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import LazyView from '../lib/components/LazyView.svelte';
   import { i18n, tr } from '../lib/i18n/index.svelte';
+  import { lazyComponent } from '../lib/lazy-component';
   import { watchSections } from '../lib/scrollspy';
   import { isOMHYBridgeActive, isValidMtu, parsePort, sameSettings, userAgentError, withAutomationOff } from '../lib/settings-view';
   import { caps } from '../lib/stores/caps.svelte';
@@ -18,14 +20,15 @@
   import BackupRows from './settings/BackupRows.svelte';
   import CoreRows from './settings/CoreRows.svelte';
   import DevImport from './settings/DevImport.svelte';
-  import DnsRows from './settings/DnsRows.svelte';
   import GeneralRows from './settings/GeneralRows.svelte';
-  import NetworkRows from './settings/NetworkRows.svelte';
   import SaveBar from './settings/SaveBar.svelte';
-  import ScenesRows from './settings/ScenesRows.svelte';
   import SettingSection from './settings/SettingSection.svelte';
   import SubsRows from './settings/SubsRows.svelte';
-  import TunRows from './settings/TunRows.svelte';
+
+  const loadDnsRows = lazyComponent(() => import('./settings/DnsRows.svelte'));
+  const loadNetworkRows = lazyComponent(() => import('./settings/NetworkRows.svelte'));
+  const loadScenesRows = lazyComponent(() => import('./settings/ScenesRows.svelte'));
+  const loadTunRows = lazyComponent(() => import('./settings/TunRows.svelte'));
 
   interface SectionLink {
     readonly id: string;
@@ -234,25 +237,35 @@
           <CoreRows {value} disabled={settings.saving} onChange={setDraft} />
         </SettingSection>
         <SettingSection id="set-network" title={tr('代理与入站', 'Proxy & Inbounds')}>
-          <NetworkRows
-            {value}
-            {portText}
-            {portInvalid}
-            disabled={settings.saving}
-            onChange={setDraft}
-            onPortText={setPortText}
-            onCommit={commitDraft}
-            commitError={saveError}
-          />
+          <LazyView load={loadNetworkRows} title={tr('网络与代理设置', 'Network and Proxy Settings')} variant="inline">
+            {#snippet children(NetworkRows)}
+              <NetworkRows
+                {value}
+                {portText}
+                {portInvalid}
+                disabled={settings.saving}
+                onChange={setDraft}
+                onPortText={setPortText}
+                onCommit={commitDraft}
+                commitError={saveError}
+              />
+            {/snippet}
+          </LazyView>
         </SettingSection>
         <SettingSection id="set-dns" title={tr('DNS 与分流', 'DNS & Split Resolution')}>
-          <DnsRows {value} disabled={settings.saving} onChange={setDraft} onCommit={commitDraft} />
+          <LazyView load={loadDnsRows} title={tr('DNS 设置', 'DNS Settings')} variant="inline">
+            {#snippet children(DnsRows)}<DnsRows {value} disabled={settings.saving} onChange={setDraft} onCommit={commitDraft} />{/snippet}
+          </LazyView>
         </SettingSection>
         <SettingSection id="set-tun" title={tr('TUN 与系统服务', 'TUN & System Service')}>
-          <TunRows {value} disabled={settings.saving} onChange={setDraft} onCommit={commitDraft} />
+          <LazyView load={loadTunRows} title={tr('TUN 与系统服务', 'TUN and System Service')} variant="inline">
+            {#snippet children(TunRows)}<TunRows {value} disabled={settings.saving} onChange={setDraft} onCommit={commitDraft} />{/snippet}
+          </LazyView>
         </SettingSection>
         <SettingSection id="set-subs" title={tr('网络场景与订阅', 'Network Scenes & Subscriptions')}>
-          <ScenesRows {value} disabled={settings.saving} onChange={setDraft} onCommit={commitDraft} />
+          <LazyView load={loadScenesRows} title={tr('网络场景', 'Network Scenes')} variant="inline">
+            {#snippet children(ScenesRows)}<ScenesRows {value} disabled={settings.saving} onChange={setDraft} onCommit={commitDraft} />{/snippet}
+          </LazyView>
           <SubsRows {value} {uaError} disabled={settings.saving} onChange={setDraft} />
         </SettingSection>
         <SettingSection id="set-backup" title={tr('备份、诊断与关于', 'Backup, Diagnostics & About')}>

@@ -28,6 +28,10 @@ export interface SaveFileRequest {
   readonly kinds?: readonly FileKind[];
 }
 
+export interface DirectoryRequest {
+  readonly title: string;
+}
+
 interface DialogFilter {
   DisplayName: string;
   Pattern: string;
@@ -63,6 +67,37 @@ export async function pickOpenFile(request: OpenFileRequest): Promise<string | n
       CanChooseDirectories: false,
       AllowsMultipleSelection: false,
       Filters: toFilters(request.kinds),
+    });
+    return firstPath(result);
+  } catch (error: unknown) {
+    throw toBackendError(error);
+  }
+}
+
+/** 将目录路径转成供后端按目录枚举时使用的 Windows glob。 */
+export function normalizeDirectoryGlob(directory: string): string {
+  const normalized = directory.replace(/\//g, '\\');
+  if (normalized === '') return '';
+  const driveRoot = normalized.match(/^([a-z]:)\\+$/i);
+  if (driveRoot !== null) return `${driveRoot[1]}\\*`;
+  const extendedDriveRoot = normalized.match(/^(\\\\\?\\[a-z]:)\\+$/i);
+  if (extendedDriveRoot !== null) return `${extendedDriveRoot[1]}\\*`;
+
+  const path = normalized.replace(/\\+$/, '');
+  if (path === '') return '\\*';
+  return `${path}\\*`;
+}
+
+/** 选择一个目录。用户取消时返回 null。 */
+export async function pickDirectory(request: DirectoryRequest): Promise<string | null> {
+  requireDialogs();
+  try {
+    const runtime = await loadRuntime();
+    const result: unknown = await runtime.Dialogs.OpenFile({
+      Title: request.title,
+      CanChooseFiles: false,
+      CanChooseDirectories: true,
+      AllowsMultipleSelection: false,
     });
     return firstPath(result);
   } catch (error: unknown) {

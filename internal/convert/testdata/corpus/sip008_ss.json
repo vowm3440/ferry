@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "servers": [
+    {
+      "remarks": "SS2022 fixture",
+      "server": "ss2022.example.com",
+      "server_port": 8388,
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "AAAAAAAAAAAAAAAAAAAAAA=="
+    },
+    {
+      "remarks": "Legacy AEAD fixture",
+      "server": "legacy.example.net",
+      "server_port": 443,
+      "method": "aes-128-gcm",
+      "password": "FIXTURE-AEAD-PASSWORD"
+    },
+    {
+      "remarks": "Unsupported plugin fixture",
+      "server": "plugin.example.org",
+      "server_port": 443,
+      "method": "aes-128-gcm",
+      "password": "FIXTURE-PLUGIN-PASSWORD",
+      "plugin": "kcptun"
+    }
+  ]
+}

@@ -138,7 +138,17 @@ export async function launchBrowser() {
         // 浏览器还没写出端口文件，继续等。
       }
     }
-    if (port !== 0) {
+    if (port !== 0 && child.exitCode === null) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
+          signal: AbortSignal.timeout(1000),
+        });
+        if (!response.ok) port = 0;
+      } catch {
+        port = 0;
+      }
+    }
+    if (port !== 0 && child.exitCode === null) {
       return {
         port,
         async close() {

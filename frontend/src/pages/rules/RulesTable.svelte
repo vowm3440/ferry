@@ -4,12 +4,12 @@
   规则数量超过 80 条时启用虚拟滚动。
 -->
 <script lang="ts">
-  import { tick } from 'svelte';
-  import { DEFAULT_TARGET_ID, type Rule } from '../../lib/api';
+  import { onDestroy, tick } from 'svelte';
+  import { APP_GROUP_PREFIX, DEFAULT_TARGET_ID, type Rule } from '../../lib/api';
   import Icon from '../../lib/components/Icon.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import { i18n, tr } from '../../lib/i18n/index.svelte';
-  import { actionLabel, appText, canMove, networkLabel } from '../../lib/rules-view';
+  import { actionLabel, networkLabel } from '../../lib/rules-view';
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { rules } from '../../lib/stores/rules.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
@@ -29,6 +29,8 @@
   let host = $state<HTMLElement | null>(null);
   let wrapEl = $state<HTMLDivElement | null>(null);
   let query = $state('');
+  let searchQuery = $state('');
+  let queryTimer: ReturnType<typeof setTimeout> | null = null;
   let dragId = $state('');
   let dropId = $state('');
   let scrollTop = $state(0);
@@ -43,23 +45,49 @@
   );
 
   const filtering = $derived(query.trim() !== '');
+  const groupNames = $derived(new Map(rules.groups.map((group) => [group.id, group.name] as const)));
+  const searchIndex = $derived.by(() => rules.list.map((rule, index) => ({
+    rule,
+    index,
+    searchable: [rule.name, rule.action, ...rule.apps, ...rule.hosts, ...rule.ports].join('\n').toLowerCase(),
+  })));
   const indexedRules = $derived.by(() => {
-    const all = rules.list.map((rule, index) => ({ rule, index }));
-    const needle = query.trim().toLowerCase();
-    if (needle === '') return all;
-    return all.filter(({ rule }) => {
-      const hay = [rule.name, rule.action, ...rule.apps, ...rule.hosts, ...rule.ports].join('\n').toLowerCase();
-      return hay.includes(needle);
-    });
+    const needle = searchQuery.trim().toLowerCase();
+    return needle === '' ? searchIndex : searchIndex.filter(({ searchable }) => searchable.includes(needle));
   });
 
-  const range = $derived(virtualRange(indexedRules.length, scrollTop, viewHeight, ROW_PX, 12, 80));
+  const range = $derived(virtualRange(indexedRules.length, scrollTop, viewHeight, ROW_PX, 12, 50));
   const visibleRows = $derived(indexedRules.slice(range.start, range.end));
   // 虚拟滚动开启且正在拖拽时，如果被拖拽行滚出视窗，保留一个隐藏锚点避免浏览器中断 HTML5 拖拽会话。
   const offscreenDragged = $derived.by(() => {
     if (dragId === '') return null;
     if (visibleRows.some(({ rule }) => rule.id === dragId)) return null;
     return indexedRules.find(({ rule }) => rule.id === dragId) ?? null;
+  });
+
+  function setQuery(value: string): void {
+    query = value;
+    if (queryTimer !== null) clearTimeout(queryTimer);
+    if (value.trim() === '') {
+      queryTimer = null;
+      searchQuery = '';
+      return;
+    }
+    queryTimer = setTimeout(() => {
+      searchQuery = query;
+      queryTimer = null;
+    }, 100);
+  }
+
+  function clearQuery(): void {
+    if (queryTimer !== null) clearTimeout(queryTimer);
+    queryTimer = null;
+    query = '';
+    searchQuery = '';
+  }
+
+  onDestroy(() => {
+    if (queryTimer !== null) clearTimeout(queryTimer);
   });
 
   function updateScroll(): void {
@@ -84,7 +112,7 @@
     if (id === '' || el === null) return;
     const pos = indexedRules.findIndex(({ rule }) => rule.id === id);
     if (pos < 0) return;
-    if (indexedRules.length > 80) {
+    if (indexedRules.length > 50) {
       const targetTop = Math.max(0, pos * ROW_PX - Math.floor(viewHeight / 2));
       el.scrollTop = targetTop;
       scrollTop = targetTop;
@@ -102,12 +130,28 @@
     return targetNames.get(id) ?? (nodes.loaded ? tr(`${id}（暂不可用，已拦截）`, `${id} (unavailable, blocked)`) : id);
   }
 
+  function appLabel(app: string): string {
+    void i18n.locale;
+    if (app.startsWith(APP_GROUP_PREFIX)) {
+      const id = app.slice(APP_GROUP_PREFIX.length);
+      const name = groupNames.get(id);
+      return name === undefined ? tr(`分组：${id}（不存在）`, `Group: ${id} (missing)`) : tr(`分组：${name}`, `Group: ${name}`);
+    }
+    const cut = Math.max(app.lastIndexOf('\\'), app.lastIndexOf('/'));
+    return cut >= 0 && cut < app.length - 1 ? app.slice(cut + 1) : app;
+  }
+
   function pillTone(action: string): string {
     return action === 'proxy' || action === 'direct' || action === 'block' ? action : '';
   }
 
-  async function move(rule: Rule, delta: -1 | 1): Promise<void> {
-    if (rules.busy || !canMove(rules.list, rule.id, delta)) return;
+  function canMoveIndex(index: number, delta: -1 | 1): boolean {
+    const next = index + delta;
+    return index > 0 && index < rules.list.length - 1 && next > 0 && next < rules.list.length - 1;
+  }
+
+  async function move(rule: Rule, index: number, delta: -1 | 1): Promise<void> {
+    if (rules.busy || !canMoveIndex(index, delta)) return;
     const promise = rules.move(rule.id, delta);
     // 乐观更新后立刻保持键盘焦点在同方向的移动按钮上，方便连续按回车调整。
     await tick();
@@ -175,17 +219,18 @@
           type="search"
           aria-label={tr('搜索路由规则', 'Filter routing rules')}
           placeholder={tr('搜索规则名称、应用、域名、IP 或端口…', 'Filter by name, app, host, IP, or port…')}
-          bind:value={query}
+          value={query}
+          oninput={(event) => setQuery(event.currentTarget.value)}
         />
       </label>
       {#if filtering}
         <span class="muted num">{tr(`匹配 ${indexedRules.length} / ${rules.list.length} 条`, `${indexedRules.length} / ${rules.list.length} matched`)}</span>
-        <button type="button" class="btn sm ghost" onclick={() => (query = '')}>{tr('清除', 'Clear')}</button>
+        <button type="button" class="btn sm ghost" onclick={clearQuery}>{tr('清除', 'Clear')}</button>
       {/if}
     </div>
   {/if}
 
-  <div class="tbl-wrap" class:virtualized={indexedRules.length > 80} bind:this={wrapEl} onscroll={updateScroll}>
+  <div class="tbl-wrap" class:virtualized={indexedRules.length > 50} bind:this={wrapEl} onscroll={updateScroll}>
     <table class="tbl" aria-label={tr('路由规则', 'Routing rules')} aria-busy={rules.busy}>
       <thead>
         <tr>
@@ -215,6 +260,8 @@
         {/if}
         {#each visibleRows as { rule, index } (rule.id)}
           {@const pinned = rule.pinned === true}
+          {@const canMoveUp = index > 1}
+          {@const canMoveDown = index < rules.list.length - 2}
           <tr
             class:pinned
             class:off={!rule.enabled}
@@ -242,8 +289,8 @@
                     aria-label={tr(`上移「${rule.name}」`, `Move up "${rule.name}"`)}
                     title={tr('上移', 'Move up')}
                     data-move="-1"
-                    aria-disabled={rules.busy || !canMove(rules.list, rule.id, -1)}
-                    onclick={() => void move(rule, -1)}
+                    aria-disabled={rules.busy || !canMoveUp}
+                    onclick={() => void move(rule, index, -1)}
                   >
                     <Icon name="chev-up" />
                   </button>
@@ -253,8 +300,8 @@
                     aria-label={tr(`下移「${rule.name}」`, `Move down "${rule.name}"`)}
                     title={tr('下移', 'Move down')}
                     data-move="1"
-                    aria-disabled={rules.busy || !canMove(rules.list, rule.id, 1)}
-                    onclick={() => void move(rule, 1)}
+                    aria-disabled={rules.busy || !canMoveDown}
+                    onclick={() => void move(rule, index, 1)}
                   >
                     <Icon name="chev-up" />
                   </button>
@@ -273,7 +320,7 @@
                 <span class="chip">{(void i18n.locale, networkLabel(rule.network))}</span>
               {/if}
             </td>
-            <td><RuleChips items={rule.apps} text={(app) => (void i18n.locale, appText(app, rules.groups))} /></td>
+            <td><RuleChips items={rule.apps} text={appLabel} /></td>
             <td><RuleChips items={rule.hosts} /></td>
             <td>
               {#if rule.ports.length === 0}

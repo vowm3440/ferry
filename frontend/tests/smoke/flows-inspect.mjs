@@ -21,6 +21,7 @@ const MIB = 1024 * 1024;
 const ROWS = `document.querySelectorAll('table[aria-label="活动连接"] tbody tr').length`;
 const LOG_ROWS = `document.querySelectorAll('.log .row').length`;
 const LOG_TEXT = `(document.querySelector('.log')?.innerText ?? '')`;
+const LOG_COUNT = `Number(document.querySelector('.count')?.innerText.match(new RegExp('[0-9]+'))?.[0] ?? 0)`;
 const H1 = `document.querySelector('main h1')?.innerText.trim()`;
 const DIALOG = `(document.querySelector('.overlay .panel')?.innerText ?? '')`;
 const FILTER_SEG = '[role="radiogroup"][aria-label="按出站方式筛选"] button';
@@ -228,7 +229,9 @@ async function logsSection(page, fake) {
   await page.clickText('继续', '.page-head button');
   check('I5 清空之后重读快照也不把旧日志带回来', countCalls('Logs.Snapshot') === 3 && (await page.eval(LOG_ROWS)) === 0);
   await pushLogs(page, fake, Array.from({ length: 80 }, (_, index) => ['info', `line-${index}`]));
-  check('I5 清空之后只显示新日志', await page.waitFor(`${LOG_ROWS} === 80`), String(await page.eval(LOG_ROWS)));
+  const newLogsReady = await page.waitFor(`${LOG_COUNT} === 80 && ${LOG_ROWS} > 0 && ${LOG_TEXT}.includes('line-79')`);
+  const logWindow = await page.eval(`({ total: ${LOG_COUNT}, rendered: ${LOG_ROWS}, latest: ${LOG_TEXT}.includes('line-79') })`);
+  check('I5 清空后只保留新日志且虚拟化 DOM 窗口', newLogsReady && logWindow.total === 80 && logWindow.rendered < 80 && logWindow.latest, JSON.stringify(logWindow));
   const AT_BOTTOM = `(() => { const el = document.querySelector('.log'); return el.scrollHeight > el.clientHeight && el.scrollHeight - el.scrollTop - el.clientHeight <= 24; })()`;
   check('I5 停在底部时跟随新日志', await page.waitFor(AT_BOTTOM));
   await page.eval(`(() => { const el = document.querySelector('.log'); el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); })()`);

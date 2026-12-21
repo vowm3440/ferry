@@ -89,12 +89,44 @@ func (p windowsProcess) identity() (ProcessEntry, bool) {
 	if err != nil {
 		return ProcessEntry{}, false
 	}
-	var name [32768]uint16
-	size := uint32(len(name))
-	if windows.QueryFullProcessImageName(h, 0, &name[0], &size) != nil {
+	name, err := processImageName(func(buffer []uint16, size *uint32) error {
+		return windows.QueryFullProcessImageName(h, 0, &buffer[0], size)
+	})
+	if err != nil {
 		return ProcessEntry{}, false
 	}
-	return ProcessEntry{uint32(info.UniqueProcessId), uint32(info.InheritedFromUniqueProcessId), filepath.Base(windows.UTF16ToString(name[:size])), when}, true
+	return ProcessEntry{uint32(info.UniqueProcessId), uint32(info.InheritedFromUniqueProcessId), filepath.Base(name), when}, true
+}
+
+type imageNameQuery func([]uint16, *uint32) error
+
+func processImageName(query imageNameQuery) (name string, err error) {
+	var initial [512]uint16
+	name, err = queryImageNameBuffer(query, initial[:])
+	if err == nil || err != windows.ERROR_INSUFFICIENT_BUFFER {
+		return
+	}
+	for size := len(initial) * 2; size <= windows.MAX_LONG_PATH; size = min(size*2, windows.MAX_LONG_PATH) {
+		buffer := make([]uint16, size)
+		name, err = queryImageNameBuffer(query, buffer)
+		if err == nil || err != windows.ERROR_INSUFFICIENT_BUFFER || size == windows.MAX_LONG_PATH {
+			return
+		}
+	}
+	return
+}
+
+func queryImageNameBuffer(query imageNameQuery, buffer []uint16) (name string, err error) {
+	size := uint32(len(buffer))
+	if err = query(buffer, &size); err != nil {
+		return
+	}
+	if size > uint32(len(buffer)) {
+		err = windows.ERROR_INSUFFICIENT_BUFFER
+		return
+	}
+	name = windows.UTF16ToString(buffer[:size])
+	return
 }
 
 func (p windowsProcess) close() { _ = windows.CloseHandle(windows.Handle(p)) }

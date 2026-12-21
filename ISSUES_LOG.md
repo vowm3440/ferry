@@ -1,5 +1,22 @@
 # Issues Log
 
+## 2026-12-18 — 隔离门禁遗漏 `.ppx` 样本扩展名与 PS 5.1 无 `.git` 目录 `acceptance.ps1` 中止
+
+- **症状（Symptom）**
+  1. 在 `internal/routing/testdata/ppx/` 新增 Proxifier `.ppx` 脱敏样本后，直接运行 `go test ./internal/routing` 通过，但运行 `scripts/test.ps1 -Isolated` 在隔离临时工作树中报 `open testdata/ppx/v3-auth.ppx: The system cannot find the path specified`。
+  2. 在隔离临时工作树（无 `.git` 目录）中执行 `scripts/tests/acceptance.ps1` 时，子进程未输出 `REPORT_JSON=` 即提前中止。
+- **复现步骤（Reproduction）**
+  1. 在工作区运行 `powershell -ExecutionPolicy Bypass -File .\scripts\test.ps1 -Isolated -Version 1.2.0-rc.1`。
+  2. 观察隔离副本的 `internal/routing` 单测与 `scripts/tests/acceptance.ps1` 输出。
+- **根因（Root Cause）**
+  1. `scripts/gate-isolation.ps1` 的 `Copy-GateSource` 扩展名白名单未包含 `.ppx`，导致新建的 `.ppx` 夹具未被复制到隔离源码树。
+  2. 在 Windows PowerShell 5.1 下设置了 `$ErrorActionPreference = 'Stop'` 后，`scripts/acceptance.ps1` 在无 `.git` 目录的隔离树中执行 `& git -C $projectRoot rev-parse HEAD 2>$null` 仍会将 `git` 的 stderr 提升为终止异常，导致报告写出前脚本中断（同类原生命令 `Invoke-NativeStep` 也受 `$ErrorActionPreference = 'Stop'` 影响）。
+- **解决方案（Solution）**
+  1. `scripts/gate-isolation.ps1`：在 `Copy-GateSource` 扩展名白名单中补充 `.ppx`。
+  2. `scripts/acceptance.ps1`：仅在存在 `.git` 时调用 `git rev-parse HEAD`，并在 `Invoke-NativeStep` 与 `git` 调用内局部切换 `$ErrorActionPreference = 'Continue'` 后 `finally` 还原，同时以 `Push-Location`/`Pop-Location` 锚定 `$projectRoot`。
+- **预防措施（Prevention）**
+  每次新增新扩展名的 `testdata` 夹具或验收脚本，必须完整跑通 `scripts/test.ps1 -Isolated`（模拟无 `.git` 的干净隔离工作树与 Windows PowerShell 5.1 语义）。
+
 ## 2026-12-15 — 辅核未启用时节点静默阻断，Hysteria2 跳端口和路径 MTU 参数处理不一致
 
 - **症状（Symptom）**
@@ -405,3 +422,11 @@
   初版未知自定义规则集占位使用零规则 `option.PlainRuleSet{}` 被 `sing-box 1.14.7` `box.New` 拒绝（要求 inline 规则集非空），随即改为单条 RFC 6761 保留域 `unfetched-ruleset.invalid` 占位规则后一次通过。
 - **预防措施（Prevention）**：
   新增 `phase3_dns_test.go`、`phase3_routing_test.go`、`resolve_phase3_test.go`、`bundled_test.go`、`bundled_rulesets_test.go`、`installer_windows_test.go`、`settings_compare_test.go`、`path_policy_windows_test.go`、`probe_policy_test.go` 及 `userpaths` 全套回归单测，并通过 `scripts/package.ps1` 全标签与 NSIS 打包门禁。
+
+## 2026-12-21 — `v1.2.0` 规则/内核/WebView2 内存深度治理、Proxifier 导入与应用选择器交付及防御性代码清理
+
+- **核心优化与功能交付**：
+  1. **规则系统、SRS 快路径与 PPX 线性化**：校验阶段预建 O(1) 索引并消除重复 `ExpandApps`/校验；`RuleSets.List()` 命中内置 `manifest.json` 精确 SHA-256 直走元数据快路径；离线 `TestRule` 改为请求内按需懒加载与 `defer Close` 复用（首条命中较规则集命中提速 7.3×）；修复未提交 Proxifier `.ppx` 导入的 O(N²) 克隆与规则归一化热点；支持运行中应用快选（`internal/winapps`）与单节点规则目标选择。
+  2. **`ferry-core` 无回环 Clash 控制与软件内存治理**：关闭回环 Clash API HTTP 监听（`ExternalController: ""`）并消除 `log.Options.Observable` 与每秒 STW `ReadMemStats`，改为进程内直连 `trafficcontrol.Manager`/`clashmode.Manager`/`urltest.HistoryStorage` 并用 `runtime/metrics` 采样内存；`box.New` 后立即释放 `options` 内联规则集切片；非 FakeIP 省略 `bbolt` 并关闭 `StoreDNS`；修复 `app/logs.go` `trimLogs` 切片偏移重分配、清理过期延迟缓存、对齐服务 IPC `IdleTimeout`（5m）；在 `window_effects_windows.go` 加入 `trimAndReclaim` 并重置 `memctl.go` 活动检测基线，实机验证 `Ferry.exe` 冷启动私有工作集由 `8.60 MiB` 降至 `1.53–1.74 MiB`。
+  3. **WebView2 与前端首屏/GPU/虚拟化减负**：修复 `--js-flags` 逗号语法静默失效（实机命令行确认生效）；显式传入 `Windows.Theme` 绕过 Wails v3.1.0 `SystemThemeChanged` 窗体强引用泄漏；补齐非轻量隐藏态裁剪 + EcoQoS，非概览空闲页轮询放宽至 3s；移除弹窗全屏 `backdrop-filter: blur(2px)`、`Sparkline` 缓存颜色渐变、前端冷启动 Overview 静态 JS 闭包缩减 33.0%（`SettingsPage` 缩减 60.7%）、`LogList` 缓存前缀和与零分配换行计数、`ImportPreviewList` 接入虚拟滚动；实机最小化 5s 双进程 + WebView2 合计私有工作集由 `23.84 MiB` 降至 `4.68 MiB`（-80.4%），冷启动 V8 堆仅 `2.68 MiB`。
+  4. **实机验证与防御性代码清理**：全量 18/18 实机 E2E（真实 `Ferry-devtools.exe` + `ferry-core.exe` 零回环端口 + 4 份 `.srs` + 50 并发连接）通过后，在不削弱任何安全红线的前提下清理了 `Session.ReleaseHiddenCaches()`、`instance.externalController`、已退役 Clash HTTP 测试辅助、零调用包装函数、`RuleEditor.svelte` 死分支、`ImportDialog.svelte` 过期注释与 `harness.mjs` 临时沙箱开关，并复跑 `.\scripts\test.ps1 -Isolated`（307 单测 + 576 冒烟 + 全标签 Go 测试 + 三大发版门禁）100% 通过。

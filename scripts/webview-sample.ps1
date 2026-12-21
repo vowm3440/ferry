@@ -94,6 +94,29 @@ function Get-BenchMemory($Before, $After, $Counters) {
     return [pscustomobject]$result
 }
 
+function Get-BenchProcessMemory($ProcessRow, $Before, $After, $Counters) {
+    $number = [int]$ProcessRow.ProcessId
+    $starting = @($Before | Where-Object ProcessId -eq $number)
+    $ending = @($After | Where-Object ProcessId -eq $number)
+    $trusted = $false
+    if ($starting.Count -eq 1 -and $ending.Count -eq 1) {
+        $first = $starting[0]
+        $last = $ending[0]
+        $trusted = $first.CreationDate -eq $ProcessRow.CreationDate -and
+            $last.CreationDate -eq $ProcessRow.CreationDate -and
+            $first.Name -ieq $ProcessRow.Name -and $last.Name -ieq $ProcessRow.Name -and
+            $first.ExecutablePath -ieq $ProcessRow.ExecutablePath -and $last.ExecutablePath -ieq $ProcessRow.ExecutablePath
+    }
+    $counterRows = @($Counters | Where-Object IDProcess -eq $number)
+    $record = [ordered]@{ProcessId=$number; Name=$ProcessRow.Name; WorkingSetPrivate=$null; WorkingSet=$null; PrivateBytes=$null}
+    if ($trusted -and $counterRows.Count -eq 1) {
+        foreach ($name in 'WorkingSetPrivate','WorkingSet','PrivateBytes') {
+            if ($null -ne $counterRows[0].$name) { $record[$name] = [long]$counterRows[0].$name }
+        }
+    }
+    return [pscustomobject]$record
+}
+
 function Test-OwnedCdpListener($Listeners, $Tree) {
     $local = @($Listeners)
     if (!$local.Count) { return $false }
@@ -133,10 +156,23 @@ function Write-BenchSnapshot($Target, [string]$Label, [int]$Port, [string]$Condi
         if ($age -lt 6 -or $age -gt 8) {throw 'Cold sample missed its T+6s window.'}
         $Label += (' at T+{0:N1}s' -f $age)
     }
-    $tree = @(Get-OwnedWebViews @(Get-BenchProcesses) $Target)
+    $processesBefore = @(Get-BenchProcesses)
+    $tree = @(Get-OwnedWebViews $processesBefore $Target)
     $counters = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction SilentlyContinue)
-    $after = @(Get-OwnedWebViews @(Get-BenchProcesses) $Target)
+    $processesAfter = @(Get-BenchProcesses)
+    $after = @(Get-OwnedWebViews $processesAfter $Target)
     $mem = Get-BenchMemory $tree $after $counters
+    $hostMemory = Get-BenchProcessMemory $Target $processesBefore $processesAfter $counters
+    $coreProcesses = @($processesAfter | Where-Object {
+        $_.ParentProcessId -eq $Target.ProcessId -and $_.Name -ieq 'ferry-core.exe' -and
+        $_.CreationDate -is [datetime] -and $_.CreationDate -ge $Target.CreationDate -and
+        $_.ExecutablePath -and [IO.Path]::IsPathRooted($_.ExecutablePath) -and
+        [IO.Path]::GetFileName($_.ExecutablePath) -ieq $_.Name
+    })
+    $coreMemory = @($coreProcesses | ForEach-Object {
+        Get-BenchProcessMemory $_ $processesBefore $processesAfter $counters
+    })
+    $webViewRoots = @($after | Where-Object ParentProcessId -eq $Target.ProcessId)
     $page = Get-BenchPage $Target $Port $after
     if ($Condition) {
         $windowAfter = Get-BenchWindow $Target
@@ -154,5 +190,36 @@ function Write-BenchSnapshot($Target, [string]$Label, [int]$Port, [string]$Condi
     $coverage = if ($null -in @($mem.WorkingSetPrivate,$mem.WorkingSet,$mem.PrivateBytes)) { 'Total (incomplete)' } else {'Total'}
     '| {0} | | {1} | {2} | {3} |' -f $coverage,(Format-BenchMiB $mem.WorkingSetPrivate),(Format-BenchMiB $mem.WorkingSet),(Format-BenchMiB $mem.PrivateBytes)
     'JSHeapUsedSize MiB: {0}' -f (Format-BenchMiB $page.heap)
+    ''
+    'Host process memory:'
+    '| Process | PID | WorkingSetPrivate MiB | WorkingSet MiB | PrivateBytes MiB |'
+    '|---|---:|---:|---:|---:|'
+    '| {0} | {1} | {2} | {3} | {4} |' -f $hostMemory.Name,$hostMemory.ProcessId,(Format-BenchMiB $hostMemory.WorkingSetPrivate),(Format-BenchMiB $hostMemory.WorkingSet),(Format-BenchMiB $hostMemory.PrivateBytes)
+    if ($coreMemory.Count) {
+        foreach ($row in $coreMemory) {
+            '| {0} | {1} | {2} | {3} | {4} |' -f $row.Name,$row.ProcessId,(Format-BenchMiB $row.WorkingSetPrivate),(Format-BenchMiB $row.WorkingSet),(Format-BenchMiB $row.PrivateBytes)
+        }
+    } else {
+        'ferry-core.exe: not present as a direct child'
+    }
+    ''
+    'WebView2 root process arguments:'
+    if ($webViewRoots.Count) {
+        foreach ($root in $webViewRoots) {
+            $command = [string]$root.CommandLine
+            $hasJsFlags = $command -match '(?i)(?:^|[\s"])--js-flags(?:=|\s|$)'
+            $runtimeVersion = [IO.Path]::GetFileName([IO.Path]::GetDirectoryName([string]$root.ExecutablePath))
+            if ($runtimeVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') { $runtimeVersion = 'Unknown' }
+            $userDataDir = 'N/A'
+            if ($command -match '(?i)(?:^|\s)"--user-data-dir=([^"]*)"') {
+                $userDataDir = $Matches[1]
+            } elseif ($command -match '(?i)(?:^|\s)--user-data-dir=(?:"([^"]*)"|(\S+))') {
+                if ($Matches[1]) { $userDataDir = $Matches[1] } else { $userDataDir = $Matches[2] }
+            }
+            'PID {0}: --js-flags present={1}; EdgeWebView Runtime={2}; UDF={3}' -f $root.ProcessId,$hasJsFlags,$runtimeVersion,$userDataDir
+        }
+    } else {
+        'No WebView2 root process found.'
+    }
     ''
 }

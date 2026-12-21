@@ -21,6 +21,7 @@ import {
   CAP_SUBS_URL,
   CAP_SYS_PROXY,
 } from './types-inspect';
+import type { RunningApp } from './types-inspect';
 
 const DEMO_CAPABILITIES: readonly string[] = [
   'subs.text',
@@ -41,6 +42,24 @@ const DEMO_CAPABILITIES: readonly string[] = [
 ];
 
 const BYPASS: readonly string[] = ['<local>', 'localhost', '127.*', '[::1]'];
+
+const DEMO_RUNNING_APPS: readonly RunningApp[] = [
+  { name: 'chrome.exe', path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', title: 'Inbox - Google Chrome', productName: 'Google Chrome', pidCount: 9, hasWindow: true },
+  { name: 'cursor.exe', path: 'C:\\Users\\demo\\AppData\\Local\\Programs\\cursor\\Cursor.exe', title: 'API workspace - Cursor', productName: 'Cursor', pidCount: 4, hasWindow: true },
+  { name: 'code.exe', path: 'C:\\Program Files\\Microsoft VS Code\\Code.exe', title: 'Ferry project - Visual Studio Code', productName: 'Visual Studio Code', pidCount: 3, hasWindow: true },
+  { name: 'code.exe', path: 'D:\\PortableApps\\VSCode\\Code.exe', title: 'Tools - Code OSS', productName: 'Code - OSS', pidCount: 2, hasWindow: true },
+  ...Array.from({ length: 68 }, (_, index) => {
+    const suffix = String(index + 1).padStart(3, '0');
+    return {
+      name: `demo-app-${suffix}.exe`,
+      path: `C:\\Program Files\\Demo Apps\\demo-app-${suffix}.exe`,
+      title: `Demo task ${suffix}`,
+      productName: `Demo Utility ${suffix}`,
+      pidCount: 1 + (index % 5),
+      hasWindow: index % 3 !== 0,
+    };
+  }),
+];
 
 export function createDemoSystem(world: DemoWorld): SystemApi & ScenesApi {
   let sysProxy = false;
@@ -189,6 +208,17 @@ export function createDemoSystem(world: DemoWorld): SystemApi & ScenesApi {
         { sid: 'S-1-15-2-1002', name: 'Microsoft.Copilot_8wekyb3d8bbwe', displayName: 'Microsoft Copilot', exempt: false, common: true },
         { sid: 'S-1-15-2-1003', name: 'Microsoft.GamingApp_8wekyb3d8bbwe', displayName: 'Xbox', exempt: false, common: true },
       ];
+    },
+
+    async listRunningApps(query) {
+      const needle = query.trim().toLowerCase();
+      return DEMO_RUNNING_APPS
+        .filter((app) => needle === '' || [app.name, app.path, app.title, app.productName].some((value) => value.toLowerCase().includes(needle)))
+        .sort((left, right) => Number(right.hasWindow) - Number(left.hasWindow)
+          || (left.productName || left.name).toLowerCase().localeCompare((right.productName || right.name).toLowerCase())
+          || left.name.toLowerCase().localeCompare(right.name.toLowerCase())
+          || left.path.toLowerCase().localeCompare(right.path.toLowerCase()))
+        .map((app) => ({ ...app }));
     },
 
     async setUwpLoopback() {

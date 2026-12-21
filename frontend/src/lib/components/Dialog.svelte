@@ -168,12 +168,21 @@
     display: grid;
     place-items: center;
     padding: 16px;
-    background: rgba(6, 7, 9, 0.56);
-    backdrop-filter: blur(2px);
+    background: rgba(6, 7, 9, 0.68);
   }
 
   :global([data-theme='light']) .overlay {
-    background: rgba(30, 40, 60, 0.3);
+    background: rgba(30, 40, 60, 0.48);
+  }
+
+  @media (forced-colors: active) {
+    .overlay {
+      background: CanvasText;
+    }
+
+    .panel {
+      border-color: CanvasText;
+    }
   }
 
   .panel {

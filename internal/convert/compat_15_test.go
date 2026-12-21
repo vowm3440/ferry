@@ -31,7 +31,7 @@ proxies:
     plugin: obfs
     plugin-opts:
       mode: tls
-      host: bing.com
+      host: cdn.example.com
 `
 	res2, err := ParseText(clashYAML)
 	if err != nil || len(res2.Nodes) != 1 {
@@ -102,7 +102,7 @@ func TestCompatibilityWSEarlyDataTransportsTrojanRealityAndDuplicateParams(t *te
 		t.Fatalf("httpupgrade failed: err=%v skipped=%+v", err, res.Skipped)
 	}
 
-	trojanReality := "trojan://secret@tr.example.com:443?security=reality&sni=www.microsoft.com&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=1a2b&type=grpc&mode=multi&serviceName=svc#Trojan-Reality"
+	trojanReality := "trojan://secret@tr.example.com:443?security=reality&sni=sni.example.com&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=1a2b&type=grpc&mode=multi&serviceName=svc#Trojan-Reality"
 	if res, err := ParseText(trojanReality); err != nil || len(res.Nodes) != 1 {
 		t.Fatalf("Trojan Reality + gRPC multi failed: err=%v skipped=%+v", err, res.Skipped)
 	}
@@ -137,7 +137,7 @@ proxies:
       padding: true
   - name: WG-WARP
     type: wireguard
-    server: 162.159.192.1
+    server: 203.0.113.1
     port: 2408
     ip: 172.16.0.2/32
     private-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=

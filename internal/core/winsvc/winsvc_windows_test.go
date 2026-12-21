@@ -3,10 +3,23 @@
 package winsvc
 
 import (
+	"ferry/internal/ipc"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestServiceHTTPIdleTimeoutMatchesIPC(t *testing.T) {
+	server := newServiceHTTPServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	if ipc.IPCIdleTimeout != 5*time.Minute {
+		t.Fatalf("IPC idle timeout = %s, want 5m", ipc.IPCIdleTimeout)
+	}
+	if server.IdleTimeout != ipc.IPCIdleTimeout {
+		t.Fatalf("service idle timeout = %s, IPC idle timeout = %s", server.IdleTimeout, ipc.IPCIdleTimeout)
+	}
+}
 
 func TestInvalidStagedBinaryPreservesExisting(t *testing.T) {
 	dir := t.TempDir()

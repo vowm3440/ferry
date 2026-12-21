@@ -17,7 +17,7 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -98,14 +98,19 @@ jobs:
           if ($actualSha -ne $expectedSha) { throw "oh-my-hysteria SHA-256 mismatch: $actualSha" }
           Write-Host "Staged verified oh-my-hysteria.exe ($actualSha)"
 
-      - name: Build, verify, and package release artifacts
+      - name: Run release gates and seven-dimension acceptance
+        id: acceptance
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           $releaseBin = Join-Path $env:RUNNER_TEMP 'ferry-release-bin'
-          .\scripts\test.ps1 -Isolated -Version $env:RELEASE_VERSION -BinDir $releaseBin
-          .\scripts\package.ps1 -Version $env:RELEASE_VERSION -BinDir $releaseBin -SkipBuild -Force
+          $releaseReport = Join-Path $env:RUNNER_TEMP 'ferry-release-report'
+          .\scripts\acceptance.ps1 -Version $env:RELEASE_VERSION -BinDir $releaseBin -OutReportDir $releaseReport
+          $artifactDir = Join-Path $releaseReport 'artifacts'
+          "artifact_dir=$($artifactDir.Replace('\','/'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "report_dir=$($releaseReport.Replace('\','/'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host '[VM MATRIX] Disposable-VM install/upgrade/service/TUN checks and physical S0ix/S3/network checks are NOT_RUN in hosted CI; review the acceptance report before stable promotion.'
 
       - name: Generate signed update manifest when release key secret is set
         id: sign
@@ -121,7 +126,8 @@ jobs:
           $ver = $env:RELEASE_VERSION
           $tag = $env:RELEASE_TAG
           $channel = $env:RELEASE_CHANNEL
-          $installer = "dist/Ferry-$ver-windows-amd64-setup.exe"
+          $artifactDir = '${{ steps.acceptance.outputs.artifact_dir }}'
+          $installer = Join-Path $artifactDir "Ferry-$ver-windows-amd64-setup.exe"
           if (-not (Test-Path -LiteralPath $installer)) { throw "Missing installer: $installer" }
           if (-not $env:FERRY_RELEASE_ED25519_KEY) {
             Write-Host 'FERRY_RELEASE_ED25519_KEY secret not set; skipping manifest signing.'
@@ -134,7 +140,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           $ErrorActionPreference = 'Continue'
           try {
-            & go run ./scripts/sign-release.go -key-env FERRY_RELEASE_ED25519_KEY -version $ver -channel $channel -file $installer -url $url -out dist
+            & go run ./scripts/sign-release.go -key-env FERRY_RELEASE_ED25519_KEY -version $ver -channel $channel -file $installer -url $url -out $artifactDir
             $signExit = $LASTEXITCODE
           } catch {
             Write-Warning "Release manifest signing threw: $_"
@@ -150,11 +156,16 @@ jobs:
           }
           "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Upload packaged release workflow artifacts
+      - name: Upload release packages and acceptance report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ferry-release-${{ steps.meta.outputs.version }}
-          path: dist/Ferry-${{ steps.meta.outputs.version }}-*
+          path: |
+            ${{ steps.acceptance.outputs.artifact_dir }}/Ferry-*
+            ${{ steps.acceptance.outputs.artifact_dir }}/manifest-*
+            ${{ steps.acceptance.outputs.artifact_dir }}/manifest-*.sig
+            ${{ steps.acceptance.outputs.report_dir }}/acceptance-report.json
+            ${{ steps.acceptance.outputs.report_dir }}/acceptance-report.md
           if-no-files-found: error
 
       - name: Publish GitHub Release (with signed manifest)
@@ -167,12 +178,12 @@ jobs:
           make_latest: ${{ steps.meta.outputs.make_latest }}
           generate_release_notes: true
           files: |
-            dist/Ferry-${{ steps.meta.outputs.version }}-windows-amd64-setup.exe
-            dist/Ferry-${{ steps.meta.outputs.version }}-windows-amd64.zip
-            dist/Ferry-${{ steps.meta.outputs.version }}-source.zip
-            dist/Ferry-${{ steps.meta.outputs.version }}-SHA256SUMS.txt
-            dist/manifest-${{ steps.meta.outputs.channel }}.json
-            dist/manifest-${{ steps.meta.outputs.channel }}.json.sig
+            ${{ steps.acceptance.outputs.artifact_dir }}/Ferry-${{ steps.meta.outputs.version }}-windows-amd64-setup.exe
+            ${{ steps.acceptance.outputs.artifact_dir }}/Ferry-${{ steps.meta.outputs.version }}-windows-amd64.zip
+            ${{ steps.acceptance.outputs.artifact_dir }}/Ferry-${{ steps.meta.outputs.version }}-source.zip
+            ${{ steps.acceptance.outputs.artifact_dir }}/Ferry-${{ steps.meta.outputs.version }}-SHA256SUMS.txt
+            ${{ steps.acceptance.outputs.artifact_dir }}/manifest-${{ steps.meta.outputs.channel }}.json
+            ${{ steps.acceptance.outputs.artifact_dir }}/manifest-${{ steps.meta.outputs.channel }}.json.sig
 
       - name: Publish GitHub Release (binaries only fallback)
         if: steps.sign.outputs.signed != 'true'
@@ -185,10 +196,10 @@ jobs:
           generate_release_notes: true
           overwrite_files: false
           files: |
-            dist/Ferry-${{ steps.meta.outputs.version }}-windows-amd64-setup.exe
-            dist/Ferry-${{ steps.meta.outputs.version }}-windows-amd64.zip
-            dist/Ferry-${{ steps.meta.outputs.version }}-source.zip
-            dist/Ferry-${{ steps.meta.outputs.version }}-SHA256SUMS.txt
+            ${{ steps.acceptance.outputs.artifact_dir }}/Ferry-${{ steps.meta.outputs.version }}-windows-amd64-setup.exe
+            ${{ steps.acceptance.outputs.artifact_dir }}/Ferry-${{ steps.meta.outputs.version }}-windows-amd64.zip
+            ${{ steps.acceptance.outputs.artifact_dir }}/Ferry-${{ steps.meta.outputs.version }}-source.zip
+            ${{ steps.acceptance.outputs.artifact_dir }}/Ferry-${{ steps.meta.outputs.version }}-SHA256SUMS.txt
 
       - name: Update rolling alpha manifest release
         if: steps.sign.outputs.signed == 'true' && steps.meta.outputs.channel == 'alpha'
@@ -199,8 +210,8 @@ jobs:
           prerelease: true
           make_latest: false
           files: |
-            dist/manifest-alpha.json
-            dist/manifest-alpha.json.sig
+            ${{ steps.acceptance.outputs.artifact_dir }}/manifest-alpha.json
+            ${{ steps.acceptance.outputs.artifact_dir }}/manifest-alpha.json.sig
 
       - name: Update rolling beta manifest release
         if: steps.sign.outputs.signed == 'true' && steps.meta.outputs.channel == 'beta'
@@ -211,5 +222,5 @@ jobs:
           prerelease: true
           make_latest: false
           files: |
-            dist/manifest-beta.json
-            dist/manifest-beta.json.sig
+            ${{ steps.acceptance.outputs.artifact_dir }}/manifest-beta.json
+            ${{ steps.acceptance.outputs.artifact_dir }}/manifest-beta.json.sig

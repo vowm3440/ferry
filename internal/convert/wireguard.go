@@ -315,14 +315,22 @@ func buildWireGuardEndpointDraft(raw map[string]any, peers []any) (draft, string
 			o[k] = v
 		}
 	}
-	if len(normalizedPeers) > 1 {
+	if len(normalizedPeers) > 1 || !defaultWGAllowedIPs(first["allowed_ips"]) {
 		o["peers"] = normalizedPeers
 	}
 	name, _ := raw["tag"].(string)
 	return draft{name: name, detour: detour, outbound: o}, ""
 }
 
+func defaultWGAllowedIPs(value any) bool {
+	items, ok := value.([]any)
+	return ok && len(items) == 2 && items[0] == "0.0.0.0/0" && items[1] == "::/0"
+}
+
 func exportWireGuardURI(u *url.URL, q url.Values, o map[string]any) error {
+	if !onlyKeys(o, "type server server_port private_key peer_public_key local_address pre_shared_key reserved mtu persistent_keepalive_interval") {
+		return errors.New("WireGuard options cannot be represented completely as a URI; export JSON instead")
+	}
 	u.User = url.User(scalar(o["private_key"]))
 	q.Set("publickey", scalar(o["peer_public_key"]))
 	addrs, ok := o["local_address"].([]any)
@@ -340,6 +348,9 @@ func exportWireGuardURI(u *url.URL, q url.Values, o map[string]any) error {
 	if mtu, ok := o["mtu"]; ok {
 		q.Set("mtu", scalar(mtu))
 	}
+	if keepalive, ok := o["persistent_keepalive_interval"]; ok {
+		q.Set("keepalive", scalar(keepalive))
+	}
 	if res, ok := o["reserved"].([]any); ok && len(res) == 3 {
 		q.Set("reserved", scalar(res[0])+","+scalar(res[1])+","+scalar(res[2]))
 	}
@@ -354,6 +365,12 @@ func exportWireGuardClash(r, o map[string]any) error {
 	}
 	if v, ok := o["mtu"]; ok {
 		r["mtu"] = v
+	}
+	if v, ok := o["persistent_keepalive_interval"]; ok {
+		r["persistent-keepalive"] = v
+	}
+	if v, ok := o["workers"]; ok {
+		r["workers"] = v
 	}
 	if v, ok := o["reserved"]; ok {
 		r["reserved"] = v
@@ -418,6 +435,9 @@ func exportWireGuardSingbox(o map[string]any, name, detour string) map[string]an
 		if v, ok := o["reserved"]; ok {
 			peer["reserved"] = v
 		}
+		if v, ok := o["persistent_keepalive_interval"]; ok {
+			peer["persistent_keepalive_interval"] = v
+		}
 		peers = []any{peer}
 	}
 	ep := map[string]any{
@@ -426,6 +446,9 @@ func exportWireGuardSingbox(o map[string]any, name, detour string) map[string]an
 		"address":     o["local_address"],
 		"private_key": o["private_key"],
 		"peers":       peers,
+	}
+	if v, ok := o["workers"]; ok {
+		ep["workers"] = v
 	}
 	if v, ok := o["mtu"]; ok {
 		ep["mtu"] = v

@@ -35,6 +35,7 @@ import {
   parseLeakReport,
   parseLogEntries,
   parseNetworkFingerprint,
+  parseRunningApps,
   parseSceneStatus,
   parseSysProxyStatus,
   parseUWPApps,
@@ -52,6 +53,7 @@ import {
   parsePackImportResult,
   parsePackPreview,
   parsePackExportReview,
+  parsePPXCommitResult,
   parseRule,
   parseRuleSets,
   parseRuleTestResult,
@@ -79,11 +81,12 @@ import type {
   TunStatus,
   UpdateInfo,
   UpdateState,
+  RunningApp,
   UWPApp,
   VirtualAdapter,
   XrayBinaryInfo,
 } from './types-inspect';
-import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackExportOptions, PackExportReview, PackImportResult, PackPreview, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
+import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackExportOptions, PackExportReview, PackImportResult, PackPreview, PPXCommitResult, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
 
 /** Go 服务所在的包路径（ferry/internal/app）。 */
 const SERVICE_PACKAGE = 'ferry/internal/app';
@@ -156,6 +159,7 @@ export const METHODS = {
   rulesApply: method('Rules.Apply'),
   rulesCreateFromConnection: method('Rules.CreateFromConnection'),
   rulesImport: method('Rules.Import'),
+  rulesCommitPPXImport: method('Rules.CommitPPXImport'),
   rulesTest: method('Rules.Test'),
   rulesDefaultLazyPreset: method('Rules.DefaultLazyPreset'),
   rulesApplyLazyPreset: method('Rules.ApplyLazyPreset'),
@@ -198,6 +202,7 @@ export const METHODS = {
   defaultFakeIpFilter: method('System.DefaultFakeIPFilter'),
   inspectLeaks: method('System.InspectLeaks'),
   listUwpApps: method('System.ListUWPApps'),
+  listRunningApps: method('System.ListRunningApps'),
   setUwpLoopback: method('System.SetUWPLoopback'),
   inspectXrayBinary: method('System.InspectXrayBinary'),
   dhcpIntranetInfo: method('System.DHCPIntranetInfo'),
@@ -524,6 +529,10 @@ class WailsBackend implements Backend {
     return parseImportPreview(await this.#invoke(METHODS.rulesImport, kind, content));
   }
 
+  async rulesCommitPPXImport(token: string, selectedItemIDs: readonly string[]): Promise<PPXCommitResult> {
+    return parsePPXCommitResult(await this.#invoke(METHODS.rulesCommitPPXImport, token, selectedItemIDs));
+  }
+
   async rulesTest(application: string, host: string, port: number, network: string): Promise<RuleTestResult> {
     return parseRuleTestResult(await this.#invoke(METHODS.rulesTest, application, host, port, network));
   }
@@ -695,6 +704,10 @@ class WailsBackend implements Backend {
 
   async listUwpApps(): Promise<UWPApp[]> {
     return parseUWPApps(await this.#invoke(METHODS.listUwpApps));
+  }
+
+  async listRunningApps(query: string): Promise<RunningApp[]> {
+    return parseRunningApps(await this.#invoke(METHODS.listRunningApps, query));
   }
 
   setUwpLoopback(sids: string[]): Promise<void> {

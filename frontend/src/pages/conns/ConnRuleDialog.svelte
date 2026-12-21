@@ -55,6 +55,7 @@
       ...groups.filter((group) => group.id !== DEFAULT_TARGET_ID).map((group) => ({ value: group.id, label: group.name })),
     ];
   });
+  const targetNodeOptions = $derived(nodes.list.nodes.map((node) => ({ value: node.id, label: node.name })));
 
   function chosenProcess(): string {
     return useFullPath && conn.processPath !== '' ? conn.processPath : processBase;
@@ -205,9 +206,12 @@
           <label class="field grow">
             <span class="label">{tr('代理分组', 'Proxy Group')}</span>
             <select class="select" value={targetId} onchange={(e) => (targetId = e.currentTarget.value)}>
-              {#each targetOptions as opt (opt.value)}
-                <option value={opt.value}>{opt.label}</option>
-              {/each}
+              <optgroup label={tr('策略分组', 'Policy Groups')}>
+                {#each targetOptions as opt (opt.value)}<option value={opt.value}>{opt.label}</option>{/each}
+              </optgroup>
+              <optgroup label={tr('单个节点', 'Individual Nodes')}>
+                {#each targetNodeOptions as opt (opt.value)}<option value={opt.value}>{opt.label}</option>{/each}
+              </optgroup>
             </select>
           </label>
         {/if}

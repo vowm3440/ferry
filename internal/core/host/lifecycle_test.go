@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -58,7 +59,7 @@ func TestLifecycleModeSelectionAndProxyEgress(t *testing.T) {
 	if err != nil || traffic.TotalDown < int64(len(body)) || traffic.TotalUp == 0 {
 		t.Fatalf("无真实统计: %+v %v", traffic, err)
 	}
-	assertAPISecurity(t, h)
+	assertInProcessRuntime(t, h)
 	assertStopped(t, h, s.Inbound.MixedPort)
 }
 
@@ -125,21 +126,20 @@ func TestStartFailureRecoveryAndConcurrentLifecycle(t *testing.T) {
 	}
 }
 
-func assertAPISecurity(t *testing.T, h *Host) {
+func assertInProcessRuntime(t *testing.T, h *Host) {
 	t.Helper()
 	h.mu.RLock()
 	runtime := h.current
 	h.mu.RUnlock()
-	response, err := http.Get("http://" + runtime.address + "/configs")
-	if err != nil {
-		t.Fatal(err)
+	if runtime == nil || runtime.box == nil || runtime.traffic == nil || runtime.mode == nil || runtime.history == nil || runtime.network == nil {
+		t.Fatal("in-process Clash services are not initialized")
 	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusUnauthorized {
-		t.Fatal("Clash API没有鉴权")
+	state := h.Status()
+	if state.Status != "running" || state.MemoryBytes <= 0 {
+		t.Fatalf("invalid running state: %+v", state)
 	}
 	data, _ := json.Marshal(h.Status())
-	if len(runtime.secret) < 43 || containsSecret(data, runtime.secret) {
-		t.Fatal("密钥不安全或泄漏")
+	if strings.Contains(string(data), "secret") || strings.Contains(string(data), "token") {
+		t.Fatal("runtime status exposed credentials")
 	}
 }

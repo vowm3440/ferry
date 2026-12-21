@@ -10,7 +10,7 @@
   import { tr } from '../../lib/i18n/index.svelte';
   import { levelClass, levelLabel } from '../../lib/logs-view';
   import { formatClock } from '../../lib/time';
-  import { estimateLogRowHeight, variableVirtualRange } from '../../lib/virtual';
+  import { buildVariableOffsets, estimateLogRowHeight, variableVirtualRange } from '../../lib/virtual';
 
   interface Props {
     rows: readonly LogEntry[];
@@ -35,7 +35,8 @@
 
   const charsPerLine = $derived(Math.max(28, Math.floor((viewWidth - 196) / 7.3)));
   const rowHeights = $derived(rows.map((entry) => estimateLogRowHeight(entry.message, charsPerLine, ROW_PX)));
-  const range = $derived(variableVirtualRange(rowHeights, scrollTop, viewHeight, 18, 120));
+  const rowOffsets = $derived(buildVariableOffsets(rowHeights));
+  const range = $derived(variableVirtualRange(rowHeights, scrollTop, viewHeight, 18, 50, rowOffsets));
   const visibleRows = $derived(rows.slice(range.start, range.end));
 
   function nearBottom(node: HTMLElement): boolean {

@@ -45,13 +45,21 @@ func (s RunSpec) ExpandApps(apps []string) ([]string, error) {
 	if len(apps) > MaxRuleItems || len(s.AppGroups) > MaxAppGroups {
 		return nil, errors.New("应用条件或分组数量超过限制")
 	}
+	groups := make(map[string][]AppGroup, len(s.AppGroups))
+	for _, group := range s.AppGroups {
+		groups[group.ID] = append(groups[group.ID], group)
+	}
+	return expandApps(apps, groups, false)
+}
+
+func expandApps(apps []string, groups map[string][]AppGroup, groupsValidated bool) ([]string, error) {
 	result := make([]string, 0, len(apps))
-	seen := make(map[string]bool)
+	seen := make(map[string]bool, len(apps))
 	for _, app := range apps {
 		members := []string{app}
 		if strings.HasPrefix(app, "@") {
 			var err error
-			members, err = s.appGroupMembers(app)
+			members, err = indexedAppGroupMembers(app, groups, groupsValidated)
 			if err != nil {
 				return nil, err
 			}
@@ -71,38 +79,21 @@ func (s RunSpec) ExpandApps(apps []string) ([]string, error) {
 	return result, nil
 }
 
-func (s RunSpec) validateAppExpansion() error {
-	total := 0
-	for _, rule := range s.Rules {
-		apps, err := s.ExpandApps(rule.Apps)
-		if err != nil {
-			return err
-		}
-		total += len(apps)
-		if total > MaxTotalRuleApps {
-			return errors.New("所有规则展开后的应用条件总数超过限制")
-		}
-	}
-	return nil
-}
-
-func (s RunSpec) appGroupMembers(reference string) ([]string, error) {
+func indexedAppGroupMembers(reference string, groups map[string][]AppGroup, groupsValidated bool) ([]string, error) {
 	id, found := strings.CutPrefix(reference, AppGroupPrefix)
 	if !found || !validID(id) {
 		return nil, errors.New("应用分组引用格式无效")
 	}
-	var members []string
-	for _, group := range s.AppGroups {
-		if group.ID != id {
-			continue
-		}
-		if members != nil || len(group.Apps) == 0 || validateAppGroup(group) != nil {
-			return nil, errors.New("引用的应用分组为空或无效")
-		}
-		members = group.Apps
-	}
-	if members == nil {
+	groupList := groups[id]
+	if len(groupList) == 0 {
 		return nil, errors.New("引用的应用分组不存在")
 	}
-	return members, nil
+	if len(groupList) != 1 {
+		return nil, errors.New("引用的应用分组为空或无效")
+	}
+	group := groupList[0]
+	if len(group.Apps) == 0 || (!groupsValidated && validateAppGroup(group) != nil) {
+		return nil, errors.New("引用的应用分组为空或无效")
+	}
+	return group.Apps, nil
 }

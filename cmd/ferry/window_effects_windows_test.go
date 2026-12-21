@@ -9,24 +9,38 @@ import (
 )
 
 type fakeWindowTimer struct {
-	delay time.Duration
-	run   func()
+	delay   time.Duration
+	run     func()
+	stopped bool
+	fired   bool
 }
-type fakeWindowClock struct{ timers []fakeWindowTimer }
+type fakeWindowClock struct {
+	timers   []*fakeWindowTimer
+	reclaims int
+}
 
 func (f *fakeWindowClock) runtime(m *fakeWindowMemory) windowRuntime {
 	return windowRuntime{after: func(d time.Duration, cb func()) func() bool {
-		f.timers = append(f.timers, fakeWindowTimer{d, cb})
-		return func() bool { return false }
-	}, memory: m, reclaim: func() {}}
+		timer := &fakeWindowTimer{delay: d, run: cb}
+		f.timers = append(f.timers, timer)
+		return func() bool {
+			if timer.stopped || timer.fired {
+				return false
+			}
+			timer.stopped = true
+			return true
+		}
+	}, memory: m, reclaim: func() { f.reclaims++ }}
 }
 func (f *fakeWindowClock) pop(t *testing.T, d time.Duration) func() {
 	t.Helper()
-	i := slices.IndexFunc(f.timers, func(task fakeWindowTimer) bool { return task.delay == d })
+	i := slices.IndexFunc(f.timers, func(task *fakeWindowTimer) bool { return task.delay == d })
 	if i < 0 {
 		t.Fatalf("missing timer %v in %+v", d, f.timers)
 	}
-	fn := f.timers[i].run
+	task := f.timers[i]
+	fn := task.run
+	task.fired = true
 	f.timers = slices.Delete(f.timers, i, i+1)
 	return fn
 }
@@ -79,6 +93,7 @@ func TestWindowCallbacksTimersAndCompensatedRestore(t *testing.T) {
 		t.Fatal("stale minimize effect", mem)
 	}
 	win.CloseWin()
+	baseReclaims := clock.reclaims
 	c.Show()
 	next := c.snapshot()
 	c.observe(first.generation)
@@ -94,14 +109,14 @@ func TestWindowCallbacksTimersAndCompensatedRestore(t *testing.T) {
 		clock.timers = clock.timers[1:]
 		task.run()
 	}
-	if mem.trims != 1 {
-		t.Fatal("startup trims", mem.trims)
+	if mem.trims != 1 || clock.reclaims != baseReclaims+1 {
+		t.Fatal("startup trim/reclaim", mem.trims, clock.reclaims)
 	}
 	win.state = windowMinimized
 	c.observe(next.generation)
 	mem.onEnable = func() { win.state = windowFocused; c.observe(next.generation) }
 	clock.pop(t, 1500*time.Millisecond)()
-	if mem.enabled || mem.enables != 1 || mem.restores != 1 {
+	if mem.enabled || mem.enables != 1 || mem.restores != 1 || clock.reclaims != baseReclaims+2 {
 		t.Fatal("overtaken EcoQoS effect was not compensated", mem)
 	}
 }
@@ -124,13 +139,101 @@ func TestWindowIdleTrimOnlyDuringSameUnfocusedEpoch(t *testing.T) {
 	}
 	clock.pop(t, time.Minute)()
 	clock.pop(t, 5*time.Minute)()
-	if mem.trims != 2 {
-		t.Fatal(mem)
+	if mem.trims != 2 || clock.reclaims != 2 {
+		t.Fatal("idle trim/reclaim count", mem, clock.reclaims)
 	}
 	win.state = windowHidden
 	clock.pop(t, 5*time.Minute)()
-	if mem.trims != 2 || !c.IsSuspended() {
+	if mem.trims != 2 || clock.reclaims != 2 || !c.IsSuspended() {
 		t.Fatal("native hide did not suppress idle work")
+	}
+}
+
+func TestHiddenWindowTrimsEnablesEcoAndRestoresOnShow(t *testing.T) {
+	mem, clock := &fakeWindowMemory{}, &fakeWindowClock{}
+	win := &fakeManagedWindow{state: windowFocused}
+	c := newWindowController(false, false, clock.runtime(mem), func(_ uint64, close func() bool) managedWindow { win.onClose = close; return win })
+	clock.pop(t, 0)()
+
+	win.CloseWin()
+	baseReclaims := clock.reclaims
+	if !c.IsHidden() {
+		t.Fatal("closing non-lightweight window should hide it")
+	}
+	trim := clock.pop(t, 1500*time.Millisecond)
+	if mem.trims != 0 || mem.enables != 0 || clock.reclaims != baseReclaims {
+		t.Fatal("hidden window was trimmed before delay", mem)
+	}
+	trim()
+	if mem.trims != 1 || mem.enables != 1 || !mem.enabled || clock.reclaims != baseReclaims+1 {
+		t.Fatal("hidden delay did not trim and enable EcoQoS", mem)
+	}
+
+	c.Show()
+	clock.pop(t, 0)()
+	if mem.enabled || mem.restores != 1 {
+		t.Fatal("showing hidden window did not restore EcoQoS", mem)
+	}
+}
+
+func TestShowingBeforeHiddenTrimCancelsStaleEffect(t *testing.T) {
+	mem, clock := &fakeWindowMemory{}, &fakeWindowClock{}
+	win := &fakeManagedWindow{state: windowFocused}
+	c := newWindowController(false, false, clock.runtime(mem), func(_ uint64, close func() bool) managedWindow { win.onClose = close; return win })
+	clock.pop(t, 0)()
+
+	win.CloseWin()
+	baseReclaims := clock.reclaims
+	var pending *fakeWindowTimer
+	for _, timer := range clock.timers {
+		if timer.delay == 1500*time.Millisecond {
+			pending = timer
+			break
+		}
+	}
+	if pending == nil {
+		t.Fatal("hidden window did not schedule delayed trim")
+	}
+	c.Show()
+	if !pending.stopped {
+		t.Fatal("show did not cancel pending hidden trim")
+	}
+	clock.pop(t, 0)()
+	pending.run()
+	if mem.trims != 0 || mem.enables != 0 || mem.enabled || clock.reclaims != baseReclaims {
+		t.Fatal("stale hidden trim ran after restore", mem)
+	}
+}
+
+func TestLightweightDestroyInvalidatesPendingHiddenTrim(t *testing.T) {
+	mem, clock := &fakeWindowMemory{}, &fakeWindowClock{}
+	win := &fakeManagedWindow{state: windowFocused}
+	c := newWindowController(false, false, clock.runtime(mem), func(_ uint64, close func() bool) managedWindow { win.onClose = close; return win })
+	clock.pop(t, 0)()
+
+	win.CloseWin()
+	trim := clock.pop(t, 1500*time.Millisecond)
+	c.SetLightweight(true)
+	destroyReclaims := clock.reclaims
+	trim()
+	if win.closed != 1 || mem.trims != 0 || mem.enables != 0 || mem.enabled || clock.reclaims != destroyReclaims {
+		t.Fatal("lightweight destruction allowed trim or EcoQoS on dead window", mem)
+	}
+}
+
+func TestStartMinimizedHiddenTrimsAndLightweightDestroyRestoresEco(t *testing.T) {
+	mem, clock := &fakeWindowMemory{}, &fakeWindowClock{}
+	win := &fakeManagedWindow{state: windowHidden}
+	c := newWindowController(true, false, clock.runtime(mem), func(_ uint64, close func() bool) managedWindow { win.onClose = close; return win })
+
+	clock.pop(t, 1500*time.Millisecond)()
+	if mem.trims != 1 || mem.enables != 1 || !mem.enabled || clock.reclaims != 1 {
+		t.Fatal("start-minimized hidden window did not trim and enable EcoQoS", mem)
+	}
+	c.SetLightweight(true)
+	clock.pop(t, 0)()
+	if win.closed != 1 || mem.enabled || mem.restores != 1 {
+		t.Fatal("destroying hidden window via lightweight mode did not restore EcoQoS", mem)
 	}
 }
 
@@ -193,6 +296,7 @@ func TestRapidSecondMinimizeDefersNewEcoAndRejectsOldRestore(t *testing.T) {
 	mem, clock := &fakeWindowMemory{}, &fakeWindowClock{}
 	win := &fakeManagedWindow{state: windowFocused}
 	c := newWindowController(false, false, clock.runtime(mem), func(_ uint64, close func() bool) managedWindow { win.onClose = close; return win })
+	clock.pop(t, 0)()
 	gen := c.snapshot().generation
 	set := func(p windowPhase) { win.state = p; c.observe(gen) }
 	set(windowMinimized)

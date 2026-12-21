@@ -128,6 +128,7 @@
   </CapGate>
 </section>
 
+{#if confirmingExport}
 <ConfirmDialog
   open={confirmingExport}
   title={tr('导出日志', 'Export Logs')}
@@ -148,6 +149,7 @@
     </div>
   {/if}
 </ConfirmDialog>
+{/if}
 
 <style>
   .search {

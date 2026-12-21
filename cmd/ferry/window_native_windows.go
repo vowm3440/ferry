@@ -9,6 +9,7 @@ import (
 	"time"
 	"unsafe"
 
+	"ferry/internal/app"
 	"ferry/internal/memctl"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -62,12 +63,21 @@ func classifyHWND(hwnd uintptr, visible, iconic bool, foreground uintptr, rootOw
 	}
 }
 
-func newDesktopWindowController(desktop *application.App, hidden, lightweight bool, visibility func(uint64, bool)) *windowController {
+func windowThemeForBootPreference(theme string) application.Theme {
+	if theme == "light" {
+		return application.Light
+	}
+	return application.Dark
+}
+
+func newDesktopWindowController(desktop *application.App, session *app.Session, hidden, lightweight bool, visibility func(uint64, bool)) *windowController {
 	rt := windowRuntime{after: func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop }, memory: memctl.NewWebViewTree(), reclaim: memctl.ReclaimAsync, visibility: visibility}
 	c := windowControllerWithRuntime(hidden, lightweight, rt, func(gen uint64, _ func() bool) managedWindow {
+		theme, _ := session.BootPrefs()
 		win := desktop.Window.NewWithOptions(application.WebviewWindowOptions{
 			Name: "ferry-" + strconv.FormatUint(gen, 10), Title: "Ferry", Width: 1180, Height: 780, MinWidth: 900, MinHeight: 620,
 			Frameless: true, Hidden: hidden, BackgroundColour: application.NewRGB(15, 18, 23), URL: "/",
+			Windows: application.WindowsWindow{Theme: windowThemeForBootPreference(theme)},
 		})
 		hidden = false
 		return &wailsWindowAdapter{win}

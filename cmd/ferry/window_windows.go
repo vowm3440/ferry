@@ -100,6 +100,9 @@ func (c *windowController) ensureWindow() (managedWindow, uint64, bool) {
 	}
 	c.current = win
 	c.observeLocked()
+	if c.parked && c.view.phase == windowHidden && c.stopStateTimer == nil {
+		c.scheduleLocked()
+	}
 	c.mu.Unlock()
 	return win, gen, true
 }
@@ -244,7 +247,7 @@ func (c *windowController) transitionLocked(phase windowPhase) {
 		c.rt.visibility(c.view.generation, phase.visible())
 	}
 	c.signal()
-	if old == windowMinimized {
+	if old == windowMinimized || old == windowHidden && oldEpoch != 0 && (phase.visible() || c.current == nil) {
 		c.rt.after(0, func() { c.restore(oldEpoch) })
 	}
 	c.scheduleLocked()

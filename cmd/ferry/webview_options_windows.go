@@ -17,6 +17,14 @@ var leanDisabledFeatures = []string{
 	"AudioServiceOutOfProcess",
 	"AutofillServerCommunication",
 	"StorageServiceOutOfProcess",
+	"Spellcheck",
+	"WebPayments",
+	"PasswordManager",
+	"msEdgeCollections",
+	"msEdgeShopping",
+	"msEdgeWallet",
+	"msEdgeWorkspaces",
+	"PaintHolding",
 }
 
 var leanBrowserArgs = []string{
@@ -29,7 +37,13 @@ var leanBrowserArgs = []string{
 	"--disable-sync",
 	"--disable-domain-reliability",
 	"--no-pings",
-	"--js-flags=--optimize-for-size,--max-semi-space-size=2",
+	"--disable-webgl",
+	"--disable-webgl2",
+	"--disable-3d-apis",
+	"--disable-gpu-shader-disk-cache",
+	"--disable-extensions",
+	"--disable-speech-api",
+	`--js-flags="--optimize-for-size --max-semi-space-size=2"`,
 }
 
 func baseWebviewOptions(userDataPath string) application.WindowsOptions {

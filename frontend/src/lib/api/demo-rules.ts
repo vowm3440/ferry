@@ -13,7 +13,8 @@ import { demoPackAPI, importDemoPackAssets } from './demo-pack';
 import type { RulesApi } from './backend';
 import { rejected, unsupported, type DemoWorld } from './demo-world';
 import { EVENT_RULES_APPLIED } from './types';
-import { CUSTOM_RULE_SET_PREFIX, DEFAULT_TARGET_ID, RULE_ACTIONS, RULE_ID_DEFAULT, RULE_ID_LAN, RULE_NETWORKS, type AppGroup, type CustomRuleSet, type LazyPresetOptions, type Rule, type RuleSetInfo } from './types-rules';
+import type { Node } from './types';
+import { CUSTOM_RULE_SET_PREFIX, DEFAULT_TARGET_ID, RULE_ACTIONS, RULE_ID_DEFAULT, RULE_ID_LAN, RULE_NETWORKS, type AppGroup, type CustomRuleSet, type LazyPresetOptions, type PPXImportPreview, type PPXPreviewItem, type Rule, type RuleSetInfo } from './types-rules';
 
 const LAN_HOSTS: readonly string[] = [
   '0.0.0.0/8',
@@ -85,6 +86,48 @@ const COMMUNITY_PRESETS: readonly CustomRuleSet[] = [
   { id: 'google', name: 'Google', url: `${COMMUNITY_BASE}google.srs`, autoUpdate: true, updateHours: 24 },
 ];
 
+const DEMO_PPX_PROXY_NODES: Readonly<Record<string, { type: string; server: string; port: number }>> = {
+  'proxy:100': { type: 'socks', server: 'proxy-100.demo.invalid', port: 1080 },
+  'proxy:101': { type: 'http', server: 'proxy-101.demo.invalid', port: 443 },
+};
+
+const DEMO_PPX_CHAIN_HOPS: Readonly<Record<string, readonly string[]>> = {
+  'chain:200': ['proxy:100', 'proxy:101'],
+};
+
+function demoPPXProfile(token: string): PPXImportPreview {
+  const items: PPXPreviewItem[] = [
+    { id: 'proxy:100', section: 'proxy', name: 'Office SOCKS5', status: 'preserved', selected: true, summary: 'SOCKS5 proxy-100.demo.invalid:1080', hasAuth: true },
+    { id: 'proxy:101', section: 'proxy', name: 'Secure HTTPS', status: 'adapted', selected: true, summary: 'HTTPS proxy-101.demo.invalid:443' },
+    { id: 'proxy:102', section: 'proxy', name: 'Legacy SOCKS4', status: 'skipped', selected: false, reasonCode: 'unsupported_protocol', summary: 'Unsupported proxy protocol' },
+    { id: 'chain:200', section: 'chain', name: 'Office relay', status: 'adapted', selected: true, summary: 'Simple chain (2 hops)', dependsOn: ['proxy:100', 'proxy:101'] },
+    { id: 'chain:201', section: 'chain', name: 'Redundancy group', status: 'skipped', selected: false, reasonCode: 'unsupported_chain_type', summary: 'Unsupported chain type' },
+    { id: 'rule:1', section: 'rule', name: 'Imported application route', status: 'preserved', selected: true, summary: 'Application and port route through Office relay', dependsOn: ['chain:200'] },
+    { id: 'option:NameResolution', section: 'option', name: 'NameResolution', status: 'skipped', selected: false, reasonCode: 'system_option_skipped', summary: 'System option not imported' },
+  ];
+  return {
+    token,
+    version: '101',
+    sections: [
+      { id: 'proxies', status: 'partial', total: 3, preserved: 1, adapted: 1, skipped: 1, reasonCodes: ['unsupported_protocol'] },
+      { id: 'chains', status: 'partial', total: 2, preserved: 0, adapted: 1, skipped: 1, reasonCodes: ['unsupported_chain_type'] },
+      { id: 'rules', status: 'preserved', total: 1, preserved: 1, adapted: 0, skipped: 0, reasonCodes: [] },
+      { id: 'options', status: 'skipped', total: 1, preserved: 0, adapted: 0, skipped: 1, reasonCodes: ['system_option_skipped'] },
+    ],
+    items,
+    summary: { total: 7, preserved: 2, adapted: 2, skipped: 3, importableNodes: 4, importableChains: 1, importableRules: 1 },
+  };
+}
+
+function clonePPXProfile(profile: PPXImportPreview): PPXImportPreview {
+  return {
+    ...profile,
+    sections: profile.sections.map((section) => ({ ...section, reasonCodes: [...section.reasonCodes] })),
+    items: profile.items.map((item) => ({ ...item, ...(item.dependsOn === undefined ? {} : { dependsOn: [...item.dependsOn] }) })),
+    summary: { ...profile.summary },
+  };
+}
+
 /** 与 spec.ValidateRule 相同的顺序与文案（展开后的应用条件上限除外）。 */
 function ruleProblem(rule: Rule, groups: readonly AppGroup[], targets: ReadonlySet<string>, customSetIds: ReadonlySet<string>): string {
   if (!isValidId(rule.id) || !isValidLabel(rule.name)) return '规则标识或名称无效';
@@ -121,12 +164,14 @@ export function createDemoRules(world: DemoWorld): RulesApi {
   let rules: readonly Rule[] = builtinRules();
   let groups: readonly AppGroup[] = [];
   let customSets: readonly CustomRuleSet[] = [];
+  const ppxPreviews = new Map<string, PPXImportPreview>();
   let version = 0;
 
   world.onReset(() => {
     rules = builtinRules();
     groups = [];
     customSets = [];
+    ppxPreviews.clear();
   });
 
   const targets = (): ReadonlySet<string> => {
@@ -135,7 +180,7 @@ export function createDemoRules(world: DemoWorld): RulesApi {
   };
 
   /** 校验整份规则与分组，通过后提交、重建内核并推送 rules:applied。 */
-  async function commit(nextRules: readonly Rule[], nextGroups: readonly AppGroup[], assets?: ReturnType<typeof importDemoPackAssets>): Promise<void> {
+  async function commit(nextRules: readonly Rule[], nextGroups: readonly AppGroup[], assets?: ReturnType<typeof importDemoPackAssets>, nextNodes?: readonly Node[]): Promise<void> {
     if (nextGroups.length > MAX_APP_GROUPS) throw rejected('应用分组数量超过限制');
     for (const group of nextGroups) {
       const problem = groupProblem(group);
@@ -143,6 +188,7 @@ export function createDemoRules(world: DemoWorld): RulesApi {
     }
     if (nextRules.length > MAX_RULES) throw rejected('规则数量超过限制');
     const ids = new Set(targets());
+    for (const node of nextNodes ?? []) ids.add(node.id);
     for (const g of assets?.strategyGroups ?? []) ids.add(g.id);
     const customIds = new Set((assets?.ruleSets ?? customSets).map((item) => item.id));
     for (const rule of nextRules) {
@@ -155,6 +201,7 @@ export function createDemoRules(world: DemoWorld): RulesApi {
       world.setSettings(assets.settings);
       world.setGroups(assets.strategyGroups);
     }
+    if (nextNodes !== undefined) world.setNodes(nextNodes);
     rules = nextRules;
     groups = nextGroups;
     await world.reconfigure();
@@ -226,8 +273,110 @@ export function createDemoRules(world: DemoWorld): RulesApi {
       };
     },
 
-    async rulesImport() {
-      throw unsupported();
+    async rulesImport(kind, _content) {
+      if (kind !== 'ppx') throw unsupported();
+      const token = randomId('demo-ppx-');
+      const profile = demoPPXProfile(token);
+      ppxPreviews.set(token, clonePPXProfile(profile));
+      const warnings = profile.items
+        .filter((item) => item.status === 'skipped')
+        .map((item) => `PPX ${item.id} (${item.reasonCode})`);
+      return { rules: [], warnings, profile };
+    },
+
+    async rulesCommitPPXImport(token, selectedItemIDs) {
+      const profile = ppxPreviews.get(token);
+      if (profile === undefined) throw rejected('PPX 预览不存在或已提交');
+      if (selectedItemIDs.length === 0) throw rejected('请选择至少一个可导入的 PPX 项目');
+      const selected = new Set(selectedItemIDs);
+      if (selected.size !== selectedItemIDs.length) throw rejected('PPX 选择包含重复项目');
+      const itemByID = new Map(profile.items.map((item) => [item.id, item]));
+      for (const id of selected) {
+        const item = itemByID.get(id);
+        if (item === undefined || !item.selected) throw rejected('PPX 选择包含不可导入项目');
+        if ((item.dependsOn ?? []).some((dependency) => !selected.has(dependency))) {
+          throw rejected(`PPX 项目 ${id} 缺少依赖`);
+        }
+      }
+
+      const usedIDs = new Set([...world.nodes.map((node) => node.id), ...world.groups.map((group) => group.id), ...rules.map((rule) => rule.id)]);
+      const freshID = (prefix: string): string => {
+        let id = randomId(prefix);
+        while (usedIDs.has(id)) id = randomId(prefix);
+        usedIDs.add(id);
+        return id;
+      };
+      const importGroup = world.nodeList().groups[0]?.id ?? 'proxy';
+      const addedNodes: Node[] = [];
+      const directNodes = new Map<string, Node>();
+      for (const item of profile.items) {
+        if (!selected.has(item.id) || item.section !== 'proxy') continue;
+        const source = DEMO_PPX_PROXY_NODES[item.id];
+        if (source === undefined) throw rejected('PPX proxy candidate missing');
+        const node: Node = {
+          id: freshID('ppx-node-'),
+          tag: item.name,
+          name: item.name,
+          groupId: importGroup,
+          type: source.type,
+          server: source.server,
+          port: source.port,
+          latencyMs: -1,
+          latencyStatus: 'idle',
+          selected: false,
+          favorite: false,
+        };
+        directNodes.set(item.id, node);
+        addedNodes.push(node);
+      }
+
+      const chainTargets = new Map<string, string>();
+      let addedChains = 0;
+      for (const item of profile.items) {
+        if (!selected.has(item.id) || item.section !== 'chain') continue;
+        const hops = DEMO_PPX_CHAIN_HOPS[item.id];
+        if (hops === undefined || hops.length === 0) throw rejected('PPX chain candidate missing');
+        let previousID = '';
+        for (const [index, proxyID] of hops.entries()) {
+          const source = directNodes.get(proxyID);
+          if (source === undefined) throw rejected(`PPX 项目 ${item.id} 缺少依赖`);
+          const id = freshID('ppx-chain-');
+          const node: Node = {
+            ...source,
+            id,
+            tag: `${item.name} hop ${index + 1}`,
+            name: `${item.name} hop ${index + 1}`,
+            ...(previousID === '' ? {} : { detour: previousID }),
+          };
+          previousID = id;
+          addedNodes.push(node);
+        }
+        chainTargets.set(item.id, previousID);
+        addedChains += 1;
+      }
+
+      const importedRules: Rule[] = [];
+      for (const item of profile.items) {
+        if (!selected.has(item.id) || item.section !== 'rule') continue;
+        const targetID = (item.dependsOn ?? []).map((id) => chainTargets.get(id) ?? directNodes.get(id)?.id ?? '').find((id) => id !== '') ?? '';
+        if (targetID === '') throw rejected('PPX rule target cannot be rewritten');
+        importedRules.push({
+          id: freshID('ppx-rule-'),
+          name: item.name,
+          enabled: true,
+          apps: ['chrome.exe'],
+          hosts: ['app.demo.invalid'],
+          ports: ['443'],
+          network: 'tcp',
+          action: 'proxy',
+          targetId: targetID,
+          resolveBefore: false,
+        });
+      }
+      const nextRules = [...rules.slice(0, -1), ...importedRules, ...rules.slice(-1)];
+      await commit(nextRules, groups, undefined, [...world.nodes, ...addedNodes]);
+      ppxPreviews.delete(token);
+      return { addedNodes: addedNodes.length, addedChains, addedRules: importedRules.length };
     },
 
     async rulesTest() {

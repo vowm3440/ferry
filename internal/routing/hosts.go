@@ -3,7 +3,6 @@ package routing
 import (
 	"ferry/internal/spec"
 	"net/netip"
-	"regexp"
 	"strings"
 )
 
@@ -14,23 +13,27 @@ func BuildDNSDomains(s spec.RunSpec, domains []string) map[string]any {
 
 func hostConditions(s spec.RunSpec, hosts []string) []map[string]any {
 	var domains, suffixes, expressions, prefixes, sets []string
+	domainSeen, suffixSeen := map[string]struct{}{}, map[string]struct{}{}
+	expressionSeen, prefixSeen, setSeen := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
 	for _, host := range hosts {
 		if id, ok := s.RuleSetID(host); ok {
-			sets = append(sets, id)
+			sets = appendUnique(sets, setSeen, id)
 			continue
 		}
 		if values := ipPrefixes(host); len(values) > 0 {
-			prefixes = append(prefixes, values...)
+			for _, value := range values {
+				prefixes = appendUnique(prefixes, prefixSeen, value)
+			}
 			continue
 		}
 		host = strings.ToLower(strings.TrimSuffix(host, "."))
 		switch {
 		case strings.HasPrefix(host, "*.") && !strings.ContainsAny(host[2:], "*?"):
-			suffixes = append(suffixes, host[1:])
+			suffixes = appendUnique(suffixes, suffixSeen, host[1:])
 		case strings.ContainsAny(host, "*?"):
-			expressions = append(expressions, "^"+globPattern(host)+"$")
+			expressions = appendUnique(expressions, expressionSeen, "^"+globPattern(host)+"$")
 		default:
-			domains = append(domains, host)
+			domains = appendUnique(domains, domainSeen, host)
 		}
 	}
 	result := make([]map[string]any, 0, 4)
@@ -52,6 +55,14 @@ func hostConditions(s spec.RunSpec, hosts []string) []map[string]any {
 	return result
 }
 
+func appendUnique(values []string, seen map[string]struct{}, value string) []string {
+	if _, ok := seen[value]; ok {
+		return values
+	}
+	seen[value] = struct{}{}
+	return append(values, value)
+}
+
 func processPattern(app string) string {
 	app = strings.ReplaceAll(app, "/", `\`)
 	if strings.HasSuffix(app, `\`) {
@@ -66,17 +77,31 @@ func processPattern(app string) string {
 
 func globPattern(value string) string {
 	var result strings.Builder
-	for _, c := range value {
+	result.Grow(len(value) * 2)
+	for index := 0; index < len(value); index++ {
+		c := value[index]
 		switch c {
 		case '*':
 			result.WriteString(".*")
 		case '?':
 			result.WriteByte('.')
 		default:
-			result.WriteString(regexp.QuoteMeta(string(c)))
+			if regexMeta(c) {
+				result.WriteByte(92)
+			}
+			result.WriteByte(c)
 		}
 	}
 	return result.String()
+}
+
+func regexMeta(value byte) bool {
+	switch value {
+	case 92, '.', '+', '(', ')', '|', '[', ']', '{', '}', '^', '$':
+		return true
+	default:
+		return false
+	}
 }
 
 func ipPrefixes(value string) []string {

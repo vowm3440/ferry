@@ -29,7 +29,7 @@ func NewClientWithDialer(token string, dial func(context.Context) (net.Conn, err
 		DialContext:           func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) },
 		MaxConnsPerHost:       8,
 		MaxIdleConnsPerHost:   2,
-		IdleConnTimeout:       5 * time.Minute,
+		IdleConnTimeout:       IPCIdleTimeout,
 		ResponseHeaderTimeout: 15 * time.Second,
 	}
 	return &Client{http: &http.Client{Transport: transport, Timeout: 20 * time.Second}, transport: transport, token: token}

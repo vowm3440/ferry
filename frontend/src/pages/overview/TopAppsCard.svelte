@@ -1,8 +1,62 @@
 <script lang="ts">
+  import { onDestroy, type Component } from 'svelte';
   import { formatBytes } from '../../lib/format';
+  import Icon from '../../lib/components/Icon.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
+  import { lazyComponent } from '../../lib/lazy-component';
+  import { connection } from '../../lib/stores/connection.svelte';
   import { core } from '../../lib/stores/core.svelte';
   import { nav } from '../../lib/stores/nav.svelte';
+  const loadApplicationPicker = lazyComponent(() => import('../rules/ApplicationPickerDialog.svelte'));
+  let bindingQuery = $state('');
+  let ApplicationPicker = $state<Component<{ mode: 'bind'; initialQuery: string; onclose: () => void }> | null>(null);
+  let pickerLoading = $state(false);
+  let pickerError = $state('');
+  let pickerRules: typeof import('../../lib/stores/rules.svelte').rules | null = null;
+  let ownsPickerRules = false;
+  let alive = true;
+
+  function closePicker(): void {
+    bindingQuery = '';
+    if (ownsPickerRules && nav.current !== 'rules' && nav.current !== 'conns') pickerRules?.detach();
+    ownsPickerRules = false;
+    pickerRules = null;
+  }
+
+  onDestroy(() => {
+    alive = false;
+    closePicker();
+  });
+
+  async function openPicker(query: string): Promise<void> {
+    bindingQuery = query;
+    pickerError = '';
+    if (ApplicationPicker !== null || pickerLoading) return;
+    pickerLoading = true;
+    try {
+      const [component, { rules }] = await Promise.all([
+        loadApplicationPicker(),
+        import('../../lib/stores/rules.svelte'),
+      ]);
+      if (!alive) return;
+      const backend = connection.backend;
+      if (backend === null) throw new Error(tr('桌面后端尚未就绪', 'Desktop backend is not ready'));
+      pickerRules = rules;
+      if (!rules.attached) {
+        ownsPickerRules = true;
+        await rules.attach(backend);
+      }
+      if (!alive) {
+        closePicker();
+        return;
+      }
+      ApplicationPicker = component;
+    } catch (error: unknown) {
+      pickerError = error instanceof Error ? error.message : tr('无法加载应用选择器', 'Unable to load application picker');
+    } finally {
+      pickerLoading = false;
+    }
+  }
 
   interface AppTrafficRow {
     readonly name: string;
@@ -41,11 +95,21 @@
           <div class="row-top">
             <span class="name" title={row.name}>{row.name}</span>
             <span class="meta num">{row.conns} {tr('连接', 'conns')} · <b>{formatBytes(row.total)}</b></span>
+            <button type="button" class="btn sm quick-bind" aria-label={tr(`为 ${row.name} 按应用添加规则`, `Add an application rule for ${row.name}`)} title={tr('按应用添加规则', 'Add app rule')} aria-busy={pickerLoading} onclick={() => void openPicker(row.name)}><Icon name="plus" /></button>
           </div>
           <div class="bar"><i style:width="{row.ratio}%"></i></div>
         </li>
       {/each}
     </ul>
+  {/if}
+  {#if pickerError !== ''}
+    <div class="picker-error" role="alert">
+      <span>{pickerError}</span>
+      <button type="button" class="btn sm" onclick={() => void openPicker(bindingQuery)}>{tr('重试', 'Retry')}</button>
+    </div>
+  {/if}
+  {#if bindingQuery !== '' && ApplicationPicker !== null}
+    <ApplicationPicker mode="bind" initialQuery={bindingQuery} onclose={closePicker} />
   {/if}
 </section>
 
@@ -82,6 +146,9 @@
     white-space: nowrap;
     font-weight: 500;
   }
+
+  .quick-bind { flex: none; width: 28px; height: 28px; padding: 0; }
+  .picker-error { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--err); font-size: 12px; }
 
   .meta {
     flex: none;

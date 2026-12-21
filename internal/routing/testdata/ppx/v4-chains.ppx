@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ProxifierProfile version="102" platform="Windows" product_id="0" product_minver="4.0" product_maxver="4.99">
+  <ProxyList>
+    <Proxy id="100" type="SOCKS5"><Address>hop1.example.com</Address><Port>1080</Port></Proxy>
+    <Proxy id="101" type="HTTP"><Address>hop2.example.net</Address><Port>8080</Port></Proxy>
+    <Proxy id="102" type="HTTPS"><Address>hop3.example.org</Address><Port>443</Port></Proxy>
+    <Proxy id="103" type="SOCKS5"><Address>192.0.2.13</Address><Port>1080</Port></Proxy>
+    <Proxy id="104" type="SOCKS5"><Address>198.51.100.14</Address><Port>1080</Port></Proxy>
+  </ProxyList>
+  <ChainList>
+    <Chain id="200" type="simple"><Proxy>100</Proxy><Proxy>101</Proxy></Chain>
+    <Chain id="201" type="simple"><Label>Three hops</Label><Proxy>100</Proxy><Proxy>101</Proxy><Proxy>102</Proxy></Chain>
+    <Chain id="202" type="simple"><Proxy>100</Proxy><Proxy>101</Proxy><Proxy>102</Proxy><Proxy>103</Proxy></Chain>
+    <Chain id="203" type="simple"><Proxy>100</Proxy><Proxy enabled="false">999</Proxy></Chain>
+    <Chain id="204" type="simple"><Proxy>100</Proxy><Proxy>101</Proxy><Proxy>102</Proxy><Proxy>103</Proxy><Proxy>104</Proxy></Chain>
+    <Chain id="205" type="simple"><Proxy>100</Proxy><Proxy>101</Proxy><Proxy>100</Proxy></Chain>
+    <Chain id="206" type="redundancy"><Proxy>100</Proxy></Chain>
+    <Chain id="207" type="load_balancing"><Proxy>100</Proxy></Chain>
+    <Chain id="208" type="simple"><Proxy>999</Proxy></Chain>
+    <Chain id="209" type="simple"><Chain>209</Chain></Chain>
+  </ChainList>
+  <RuleList>
+    <Rule><Name>Three-hop rule</Name><Targets>service.example.com</Targets><Action type="Chain">201</Action></Rule>
+    <Rule><Name>Standalone second hop</Name><Targets>single.example.net</Targets><Action type="Proxy">101</Action></Rule>
+    <Rule enabled="false"><Name>Disabled</Name><Action type="Block"/></Rule>
+    <Rule><Name>Missing chain</Name><Targets>missing.example.org</Targets><Action type="Chain">209</Action></Rule>
+  </RuleList>
+</ProxifierProfile>

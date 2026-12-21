@@ -2,8 +2,6 @@ package host
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
 	"testing"
 
 	include "ferry/internal/core/boxinclude"
@@ -11,27 +9,31 @@ import (
 	box "github.com/sagernet/sing-box"
 )
 
-func TestCachedModeSyncClosesPartialInstanceOnRejection(t *testing.T) {
+func TestCachedModeSyncOverridesExpiredRuntimeMode(t *testing.T) {
+	mode := &testModeController{mode: "global"}
 	ctx, cancel := context.WithCancel(include.Context(t.Context()))
 	defer cancel()
+	inst := &instance{mode: mode}
+	if err := inst.finishStart(ctx, spec.Default()); err != nil {
+		t.Fatal(err)
+	}
+	if mode.Mode() != "rule" {
+		t.Fatalf("cached mode was not overridden: %q", mode.Mode())
+	}
+}
+
+func TestCachedModeSyncClosesPartialInstanceOnRejection(t *testing.T) {
+	ctx, cancel := context.WithCancel(include.Context(t.Context()))
 	core, err := box.New(box.Options{Context: ctx})
 	if err != nil {
 		t.Fatal(err)
 	}
-	patched := false
-	inst := controllerInstance(func(r *http.Request) (*http.Response, error) {
-		var body map[string]string
-		if r.Method != "PATCH" || r.URL.Path != "/configs" || json.NewDecoder(r.Body).Decode(&body) != nil || body["mode"] != "rule" {
-			t.Fatal("incorrect cached mode sync")
-		}
-		if _, ok := r.Context().Deadline(); !ok {
-			t.Fatal("unbounded mode sync")
-		}
-		patched = true
-		return controllerReply(http.StatusForbidden, "")
-	})
-	inst.box, inst.cancel = core, cancel
-	if err := inst.finishStart(ctx, spec.Default(), "cache.db"); err == nil || !patched || ctx.Err() == nil {
-		t.Fatalf("mode sync failed to abort startup: patched=%v ctx=%v err=%v", patched, ctx.Err(), err)
+	mode := &testModeController{mode: "global", set: func(string) {}}
+	inst := &instance{box: core, cancel: cancel, mode: mode}
+	if err := inst.finishStart(ctx, spec.Default()); err == nil {
+		t.Fatal("rejected mode synchronization started the partial instance")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("partial instance context remained active")
 	}
 }

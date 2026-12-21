@@ -94,21 +94,25 @@ func (r *serviceRunner) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 	trimCtx, trimCancel := context.WithCancel(context.Background())
 	defer trimCancel()
 	go memctl.StartBackgroundTrimmer(trimCtx, 30*time.Second)
-	server := &http.Server{
-		Handler:           ipc.RequireVerifiedPeerWithToken(r.meta.Token, r.buildHandler(coreHost)),
-		ConnContext:       ipc.ServiceConnContext,
-		ReadHeaderTimeout: 3 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      20 * time.Second,
-		IdleTimeout:       30 * time.Second,
-		MaxHeaderBytes:    8 << 10,
-	}
+	server := newServiceHTTPServer(ipc.RequireVerifiedPeerWithToken(r.meta.Token, r.buildHandler(coreHost)))
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Serve(listener) }()
 	status <- svc.Status{State: svc.Running, Accepts: accepted}
 	plannedStop, serveErr := waitControl(requests, status, errCh)
 	status <- svc.Status{State: svc.StopPending, WaitHint: 7000}
 	return shutdownService(plannedStop, serveErr, server.Shutdown, coreHost.Stop)
+}
+
+func newServiceHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ConnContext:       ipc.ServiceConnContext,
+		ReadHeaderTimeout: 3 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       ipc.IPCIdleTimeout,
+		MaxHeaderBytes:    8 << 10,
+	}
 }
 
 // Service-specific failure bits preserve simultaneous failures in the SCM exit code.

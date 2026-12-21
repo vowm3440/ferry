@@ -46,6 +46,14 @@ func BuildRejectQUIC(s spec.RunSpec, r spec.Rule) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return BuildRejectQUICValidated(s, r, apps), nil
+}
+
+// BuildRejectQUICValidated compiles a validated rule using pre-expanded apps.
+func BuildRejectQUICValidated(s spec.RunSpec, r spec.Rule, apps []string) map[string]any {
+	if !NeedsRejectQUIC(r) {
+		return nil
+	}
 	r.Apps = apps
 	r.Network = "udp"
 	r.Ports = []string{"443"}
@@ -55,7 +63,7 @@ func BuildRejectQUIC(s spec.RunSpec, r spec.Rule) (map[string]any, error) {
 	}
 	result := logical("and", conditions)
 	result["action"] = "reject"
-	return result, nil
+	return result
 }
 
 // BuildResolve preserves non-IP preconditions and skips an already matched domain
@@ -72,6 +80,14 @@ func BuildResolve(s spec.RunSpec, r spec.Rule) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return BuildResolveValidated(s, r, apps), nil
+}
+
+// BuildResolveValidated compiles a validated rule using pre-expanded apps.
+func BuildResolveValidated(s spec.RunSpec, r spec.Rule, apps []string) map[string]any {
+	if !NeedsResolve(r) {
+		return nil
+	}
 	r.Apps = apps
 	conditions := otherConditions(r)
 	if r.Action == "direct_fragment" {
@@ -80,7 +96,7 @@ func BuildResolve(s spec.RunSpec, r spec.Rule) (map[string]any, error) {
 		}
 		result := logical("and", conditions)
 		result["action"], result["server"], result["strategy"] = "resolve", "__dns_remote", s.DNS.Strategy
-		return result, nil
+		return result
 	}
 	domains := []string{}
 	for _, host := range r.Hosts {
@@ -95,7 +111,7 @@ func BuildResolve(s spec.RunSpec, r spec.Rule) (map[string]any, error) {
 	}
 	result := logical("and", conditions)
 	result["action"], result["server"], result["strategy"] = "resolve", "__dns_remote", s.DNS.Strategy
-	return result, nil
+	return result
 }
 
 func hasDomainOrRuleSetHost(hosts []string) bool {

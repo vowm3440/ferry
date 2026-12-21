@@ -170,3 +170,21 @@ func TestExportReportsOverwrittenRecordsAfterRouteReturns(t *testing.T) {
 		t.Fatal("partial export published")
 	}
 }
+
+func TestTrimLogsCompactsAndClearsDiscardedTail(t *testing.T) {
+	backing := make([]telemetry.LogEntry, telemetry.LogCapacity+3)
+	for index := range backing {
+		backing[index].Seq = int64(index + 1)
+	}
+	first := &backing[0]
+	state := inspectionState{logs: backing}
+	state.trimLogs()
+	if &state.logs[0] != first || len(state.logs) != telemetry.LogCapacity || state.logs[0].Seq != 4 || state.logs[len(state.logs)-1].Seq != telemetry.LogCapacity+3 {
+		t.Fatal("log compaction retained the wrong entries")
+	}
+	for _, entry := range state.logs[:cap(state.logs)][len(state.logs):] {
+		if entry != (telemetry.LogEntry{}) {
+			t.Fatal("discarded log references were not cleared")
+		}
+	}
+}

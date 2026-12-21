@@ -16,6 +16,11 @@ func Build(s spec.RunSpec, r spec.Rule) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return BuildValidated(s, r, apps), nil
+}
+
+// BuildValidated compiles a rule already covered by RunSpec.Validate.
+func BuildValidated(s spec.RunSpec, r spec.Rule, apps []string) map[string]any {
 	r.Apps = apps
 	conditions := otherConditions(r)
 	if hosts := hostConditions(s, r.Hosts); len(hosts) > 0 {
@@ -38,7 +43,7 @@ func Build(s spec.RunSpec, r spec.Rule) (map[string]any, error) {
 			result["outbound"] = OutboundTag(s, "")
 		}
 	}
-	return result, nil
+	return result
 }
 
 // OutboundTag maps empty/default proxy targets to the actual selector tag.
@@ -65,8 +70,9 @@ func otherConditions(r spec.Rule) []map[string]any {
 	conditions := make([]map[string]any, 0, 4)
 	if len(r.Apps) > 0 {
 		expressions := make([]string, 0, len(r.Apps))
+		seen := make(map[string]struct{}, len(r.Apps))
 		for _, app := range r.Apps {
-			expressions = append(expressions, processPattern(app))
+			expressions = appendUnique(expressions, seen, processPattern(app))
 		}
 		conditions = append(conditions, map[string]any{"process_path_regex": expressions})
 	}
@@ -75,13 +81,22 @@ func otherConditions(r spec.Rule) []map[string]any {
 	}
 	if len(r.Ports) > 0 {
 		ports, ranges := []uint16{}, []string{}
+		seenPorts, seenRanges := map[uint16]struct{}{}, map[string]struct{}{}
 		for _, port := range r.Ports {
 			if strings.Contains(port, "-") {
-				ranges = append(ranges, strings.ReplaceAll(port, "-", ":"))
+				rangeValue := strings.ReplaceAll(port, "-", ":")
+				if _, ok := seenRanges[rangeValue]; !ok {
+					seenRanges[rangeValue] = struct{}{}
+					ranges = append(ranges, rangeValue)
+				}
 				continue
 			}
 			value, _ := strconv.ParseUint(port, 10, 16)
-			ports = append(ports, uint16(value))
+			portValue := uint16(value)
+			if _, ok := seenPorts[portValue]; !ok {
+				seenPorts[portValue] = struct{}{}
+				ports = append(ports, portValue)
+			}
 		}
 		fields := []map[string]any{}
 		if len(ports) > 0 {

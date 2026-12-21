@@ -103,6 +103,17 @@ func TestClientAllowsEightConnectionsPerHost(t *testing.T) {
 	}
 }
 
+func TestIPCIdleTimeoutsAreFiveMinutes(t *testing.T) {
+	if got := newHTTPServer(nil).IdleTimeout; got != 5*time.Minute {
+		t.Fatalf("server idle timeout = %s, want 5m", got)
+	}
+	client := NewClientWithDialer("", func(context.Context) (net.Conn, error) { return nil, nil })
+	defer client.Close()
+	if got := client.transport.IdleConnTimeout; got != 5*time.Minute {
+		t.Fatalf("client idle timeout = %s, want 5m", got)
+	}
+}
+
 func TestAdmissionQueueHonorsRequestCancellation(t *testing.T) {
 	slots := make(chan struct{}, 1)
 	slots <- struct{}{}

@@ -24,9 +24,20 @@
 
   const full = $derived(rules.groups.length >= MAX_APP_GROUPS);
 
-  /** 引用这个分组的规则数。 */
+  const usedByCounts = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const rule of rules.list) {
+      const referenced = new Set<string>();
+      for (const app of rule.apps) {
+        if (app.startsWith(APP_GROUP_PREFIX)) referenced.add(app.slice(APP_GROUP_PREFIX.length));
+      }
+      for (const id of referenced) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return counts;
+  });
+
   function usedBy(id: string): number {
-    return rules.list.filter((rule) => rule.apps.includes(APP_GROUP_PREFIX + id)).length;
+    return usedByCounts.get(id) ?? 0;
   }
 
   function create(): void {
@@ -119,6 +130,7 @@
   <AppGroupDialog group={editing} onclose={() => (editing = null)} />
 {/if}
 
+{#if removing !== null}
 <ConfirmDialog
   open={removing !== null}
   title={tr('删除应用分组', 'Remove App Group')}
@@ -134,6 +146,7 @@
     <div class="inline-error" role="alert"><Icon name="alert" /><span class="selectable">{removeError}</span></div>
   {/if}
 </ConfirmDialog>
+{/if}
 
 <style>
   .bar-row {

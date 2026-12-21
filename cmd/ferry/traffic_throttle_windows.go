@@ -16,10 +16,23 @@ type trafficThrottle struct {
 	lastActiveConns, lastMemoryBytes int64
 	lastEmit                         time.Time
 	idle                             bool
+	activity                         snapshotActivity
 }
 
 func newTrafficThrottle() *trafficThrottle { return &trafficThrottle{forceNext: true} }
 func (t *trafficThrottle) ForceNext()      { t.mu.Lock(); t.forceNext = true; t.mu.Unlock() }
+
+func (t *trafficThrottle) SetActivity(activity snapshotActivity) {
+	t.mu.Lock()
+	t.activity = activity
+	t.mu.Unlock()
+}
+
+func (t *trafficThrottle) Activity() snapshotActivity {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.activity
+}
 
 // Keep wall-clock heartbeat and summary intervals independent of the underlying sample rate.
 func (t *trafficThrottle) Decide(page string, raw ipc.Traffic, now time.Time) (ipc.Traffic, bool) {

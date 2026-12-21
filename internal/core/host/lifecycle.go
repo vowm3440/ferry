@@ -33,7 +33,7 @@ func (h *Host) start(ctx context.Context, s spec.RunSpec) error {
 	if err != nil {
 		return h.fail(err)
 	}
-	running, err := newInstance(options, effective, h.logs, h.cachePath)
+	running, err := newInstance(&options, effective, h.logs, h.cachePath)
 	if err != nil {
 		if s.Inbound.Tun.Enabled {
 			err = userError("TUN 启动失败，请检查网络适配器冲突或系统服务权限，可退回系统代理模式")

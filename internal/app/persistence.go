@@ -120,6 +120,17 @@ func (s *Session) apply(state savedSession) {
 	if s.selected == nil {
 		s.selected = map[string]string{}
 	}
+	liveNodeIDs := make(map[string]struct{}, len(s.config.Nodes))
+	for _, node := range s.config.Nodes {
+		liveNodeIDs[node.ID] = struct{}{}
+	}
+	s.inspection.mu.Lock()
+	for id := range s.inspection.latencies {
+		if _, live := liveNodeIDs[id]; !live {
+			delete(s.inspection.latencies, id)
+		}
+	}
+	s.inspection.mu.Unlock()
 	s.subs = nil
 	if state.Subs != nil {
 		s.subs = make([]subscription, len(state.Subs))

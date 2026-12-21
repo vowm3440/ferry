@@ -53,7 +53,7 @@ function Get-GateSourceFiles([string]$Root) {
 }
 
 function Copy-GateSource([string]$Root, [string]$Destination, [switch]$SkipFrontend) {
-    $extensions = '.go','.cs','.mod','.sum','.svelte','.ts','.mjs','.js','.css','.html','.svg','.json','.txt','.md','.ico','.png','.manifest','.nsi','.yml','.yaml','.ps1'
+    $extensions = '.go','.cs','.mod','.sum','.svelte','.ts','.mjs','.js','.css','.html','.svg','.json','.txt','.md','.ico','.png','.manifest','.nsi','.yml','.yaml','.ps1','.ppx'
     foreach ($name in (Get-GateSourceFiles $Root)) {
         if ($name -match '(?:^|/)(?:\.git|\.keys|\.spike|bin|dist|node_modules|coverage[^/]*)(?:/|$)') { continue }
         if ($name -notmatch '^(?:(?:build|cmd|docs|frontend|internal|scripts|testdata|\.github)/|[^/]+$)') { continue }

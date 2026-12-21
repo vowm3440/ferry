@@ -11,7 +11,7 @@ func TestOMHYClientYAML(t *testing.T) {
 		"auth: 'p@ss: #example'\n" +
 		"transport: {type: udp, udp: {minHopInterval: 10s, maxHopInterval: 40s}}\n" +
 		"obfs: {type: gecko, gecko: {password: '001234', minPacketSize: 512, maxPacketSize: 1220}}\n" +
-		"tls: {sni: edge.example, insecure: false, pinSHA256: '" + strings.Repeat("AB", 32) + "', mldsaCA: MAMCAQE=, requireMLDSA: true, ech: '" + hyECH + "'}\n" +
+		"tls: {sni: edge.example.com, insecure: false, pinSHA256: '" + strings.Repeat("AB", 32) + "', mldsaCA: MAMCAQE=, requireMLDSA: true, ech: '" + hyECH + "'}\n" +
 		"quic: {disableChromeParrot: true, disablePathMTUDiscovery: false, requirePQC: true, pqcGroup: X25519MLKEM768}\n" +
 		"congestion: {type: bbr3, bbrProfile: conservative}\n" +
 		"bandwidth: {up: 100 Mbps, down: 1 Gbps, disableLossCompensation: true}\n" +
@@ -21,7 +21,7 @@ func TestOMHYClientYAML(t *testing.T) {
 		"type": "oh-my-hysteria", "server": "2001:db8::1", "server_ports": []any{"9000:9010", "443:443"}, "password": "p@ss: #example",
 		"hop_interval": "10s", "hop_interval_max": "40s",
 		"obfs":                  map[string]any{"type": "gecko", "password": "001234", "min_packet_size": float64(512), "max_packet_size": float64(1220)},
-		"tls":                   map[string]any{"enabled": true, "server_name": "edge.example", "insecure": false, "pin_sha256": strings.Repeat("ab", 32), "mldsa_ca": "MAMCAQE", "require_mldsa": true, "ech": hyECH},
+		"tls":                   map[string]any{"enabled": true, "server_name": "edge.example.com", "insecure": false, "pin_sha256": strings.Repeat("ab", 32), "mldsa_ca": "MAMCAQE", "require_mldsa": true, "ech": hyECH},
 		"disable_chrome_parrot": true, "disable_path_mtu_discovery": false, "require_pqc": true, "pqc_group": "X25519MLKEM768",
 		"congestion": "bbr3", "bbr_profile": "conservative", "up_mbps": float64(100), "down_mbps": float64(1000), "disable_loss_compensation": true, "fast_open": false,
 	}

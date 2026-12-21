@@ -1,12 +1,63 @@
 package host
 
 import (
+	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"ferry/internal/spec"
 	"ferry/internal/telemetry"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/srs"
+	C "github.com/sagernet/sing-box/constant"
+	"github.com/sagernet/sing-box/option"
 )
+
+type closeTrackingHeadlessRule struct{ closed *bool }
+
+func (r closeTrackingHeadlessRule) Match(*adapter.InboundContext) bool { return false }
+func (r closeTrackingHeadlessRule) String() string                     { return "test" }
+func (r closeTrackingHeadlessRule) Close() error                       { *r.closed = true; return nil }
+
+func TestRuleTesterStopsBeforeLoadingLaterRuleSet(t *testing.T) {
+	s := spec.Default()
+	s.RuleSets = []spec.RuleSet{{ID: "custom", Name: "Custom", URL: "https://example.com/custom.srs"}}
+	s.Rules = []spec.Rule{
+		{ID: "first", Name: "First", Enabled: true, Hosts: []string{"match.example"}, Network: "any", Action: "block"},
+		{ID: "later", Name: "Later", Enabled: true, Hosts: []string{"ruleset:custom"}, Network: "any", Action: "direct"},
+	}
+	got, err := NewWithRuleSets(t.TempDir()).TestRule(context.Background(), telemetry.RuleTestRequest{Config: s, Host: "match.example", Port: 443, Network: "tcp"})
+	if err != nil || got.MatchedRuleID != "first" {
+		t.Fatalf("first rule did not short-circuit lazy rule-set loading: %+v, %v", got, err)
+	}
+}
+
+func TestRuleTestContextCachesSetsAndClosesRules(t *testing.T) {
+	root := t.TempDir()
+	h := NewWithRuleSets(root)
+	s := spec.Default()
+	hostRuleSet(t, root, "geosite-cn", option.DefaultHeadlessRule{Domain: []string{"example.cn"}})
+	input := telemetry.RuleTestRequest{Config: s, Host: "example.cn", Port: 443, Network: "tcp"}
+	ctx, state, err := h.ruleTestContext(context.Background(), s, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := state.load(ctx, "geosite-cn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := state.load(ctx, "geosite-cn")
+	if err != nil || &first[0] != &second[0] {
+		t.Fatal("same request did not reuse compiled rules")
+	}
+	closed := false
+	state.sets["tracked"] = []adapter.HeadlessRule{closeTrackingHeadlessRule{closed: &closed}}
+	if err := state.Close(); err != nil || !closed {
+		t.Fatalf("compiled rule cleanup failed: closed=%v err=%v", closed, err)
+	}
+}
 
 func TestRuleTesterUsesEngineAndReportsResolutionBoundary(t *testing.T) {
 	s := spec.Default()
@@ -87,5 +138,40 @@ func TestRuleTesterDoesNotWidenNetworkOnlyRejectRule(t *testing.T) {
 	result, err := New().TestRule(context.Background(), telemetry.RuleTestRequest{Config: s, Host: "example.com", Port: 443, Network: "udp"})
 	if err != nil || result.MatchedRuleID != "builtin-default" {
 		t.Fatalf("TCP-only rule matched UDP: %+v %v", result, err)
+	}
+}
+
+func BenchmarkTestRuleFirstHitAndRuleSetHit(b *testing.B) {
+	root := b.TempDir()
+	var data bytes.Buffer
+	plain := option.PlainRuleSet{Rules: []option.HeadlessRule{{Type: C.RuleTypeDefault, DefaultOptions: option.DefaultHeadlessRule{Domain: []string{"example.com"}}}}}
+	if err := srs.Write(&data, plain, C.RuleSetVersionCurrent); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "geosite-cn.srs"), data.Bytes(), 0600); err != nil {
+		b.Fatal(err)
+	}
+	host := NewWithRuleSets(root)
+	firstHit := spec.Default()
+	firstHit.Rules = []spec.Rule{
+		{ID: "first", Name: "First", Enabled: true, Hosts: []string{"example.com"}, Network: "any", Action: "block"},
+		{ID: "set", Name: "Rule set", Enabled: true, Hosts: []string{"geosite:cn"}, Network: "any", Action: "block"},
+	}
+	setHit := spec.Default()
+	setHit.Rules = []spec.Rule{{ID: "set", Name: "Rule set", Enabled: true, Hosts: []string{"geosite:cn"}, Network: "any", Action: "block"}}
+	for _, test := range []struct {
+		name   string
+		config spec.RunSpec
+	}{{"first-hit", firstHit}, {"rule-set-hit", setHit}} {
+		b.Run(test.name, func(b *testing.B) {
+			input := telemetry.RuleTestRequest{Config: test.config, Host: "example.com", Port: 443, Network: "tcp"}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if _, err := host.TestRule(context.Background(), input); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

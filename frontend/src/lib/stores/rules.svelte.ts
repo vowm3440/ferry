@@ -19,6 +19,7 @@ import {
   type CustomRuleSet,
   type ImportPreview,
   type LazyPresetOptions,
+  type PPXCommitResult,
   type Rule,
   type RuleSetInfo,
   type RuleTestResult,
@@ -28,9 +29,10 @@ import { tr } from '../i18n/index.svelte';
 import { SUCCESS, failureMessage, type ActionResult } from '../result';
 import { moveRule } from '../rules-view';
 import { caps } from './caps.svelte';
+import { nodes } from './nodes.svelte';
 
 /** 进行中的改动；空串表示空闲。 */
-export type RulesPending = '' | 'save' | 'remove' | 'toggle' | 'move' | 'import' | 'group' | 'sets' | 'preset';
+export type RulesPending = '' | 'save' | 'remove' | 'toggle' | 'move' | 'import' | 'ppx-import' | 'group' | 'sets' | 'preset';
 
 /** 带返回值的读取结果。 */
 export type Outcome<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly message: string };
@@ -121,23 +123,26 @@ class RulesStore {
     const seq = (this.#seq += 1);
     const current = (): boolean => this.#backend === backend && this.#seq === seq;
     this.loading = true;
-    try {
-      const list = await backend.rulesList();
-      if (!current()) return;
-      this.list = list;
+    const [listResult, groupsResult] = await Promise.all([
+      backend.rulesList().then((value) => ({ value }), (error: unknown) => ({ error })),
+      caps.has(CAP_APP_GROUPS)
+        ? backend.appGroupsList().then((value) => ({ value }), (error: unknown) => ({ error }))
+        : Promise.resolve(null),
+    ]);
+    if (!current()) return;
+    if ('value' in listResult) {
+      this.list = listResult.value;
       this.error = '';
       this.loaded = true;
-    } catch (error: unknown) {
-      if (current()) this.error = messageOfError(error);
+    } else {
+      this.error = messageOfError(listResult.error);
     }
-    if (current() && caps.has(CAP_APP_GROUPS)) {
-      try {
-        const groups = await backend.appGroupsList();
-        if (!current()) return;
-        this.groups = groups;
+    if (groupsResult !== null) {
+      if ('value' in groupsResult) {
+        this.groups = groupsResult.value;
         this.groupsError = '';
-      } catch (error: unknown) {
-        if (current()) this.groupsError = messageOfError(error);
+      } else {
+        this.groupsError = messageOfError(groupsResult.error);
       }
     }
     if (current()) this.loading = false;
@@ -258,6 +263,30 @@ class RulesStore {
    */
   saveImported(items: readonly Rule[]): Promise<ActionResult> {
     return this.#mutate('import', '', (backend) => backend.rulesSaveMany(items));
+  }
+
+  /** 使用唯一预览 token 原子提交 PPX 选择，不把 PPX 内容转换成 rulesSaveMany。 */
+  async commitPPXImport(token: string, selectedItemIDs: readonly string[]): Promise<Outcome<PPXCommitResult>> {
+    const backend = this.#backend;
+    if (backend === null) return { ok: false, message: notConnected() };
+    if (this.pending !== '') return { ok: false, message: busyMsg() };
+    this.pending = 'ppx-import';
+    this.pendingId = '';
+    try {
+      const value = await backend.rulesCommitPPXImport(token, [...selectedItemIDs]);
+      if (this.#backend === backend) {
+        await this.refresh();
+        if (value.addedNodes > 0) await nodes.refresh();
+      }
+      return { ok: true, value };
+    } catch (error: unknown) {
+      return { ok: false, message: messageOfError(error) };
+    } finally {
+      if (this.#backend === backend) {
+        this.pending = '';
+        this.pendingId = '';
+      }
+    }
   }
 
   /** 解析规则文档，只生成预览，不写入任何东西。 */

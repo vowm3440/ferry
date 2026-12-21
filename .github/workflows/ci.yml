@@ -11,7 +11,7 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -52,21 +52,16 @@ jobs:
           Split-Path -Parent $exe | Out-File -FilePath $env:GITHUB_PATH -Append
           Write-Host "Using NSIS: $exe ($(& $exe /VERSION))"
 
-      - name: Run full build, frontend & Go test gates
+      - name: Run isolated seven-dimension acceptance and release gates
         shell: pwsh
-        run: .\scripts\test.ps1 -Isolated -Version 1.1.0-ci -BinDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-bin')
+        run: .\scripts\acceptance.ps1 -Version 1.2.0-ci -BinDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-bin') -OutReportDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-report')
 
-      - name: Verify NSIS installer, portable zip, and GPL source packaging
-        shell: pwsh
-        run: .\scripts\package.ps1 -Version 1.1.0-ci -BinDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-bin') -SkipBuild -Force
-
-      - name: Upload CI package artifacts
+      - name: Upload CI packages and acceptance reports
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ferry-ci-artifacts
           path: |
-            dist/Ferry-1.1.0-ci-windows-amd64.zip
-            dist/Ferry-1.1.0-ci-windows-amd64-setup.exe
-            dist/Ferry-1.1.0-ci-source.zip
-            dist/Ferry-1.1.0-ci-SHA256SUMS.txt
+            ${{ runner.temp }}/ferry-ci-report/artifacts/Ferry-*
+            ${{ runner.temp }}/ferry-ci-report/acceptance-report.json
+            ${{ runner.temp }}/ferry-ci-report/acceptance-report.md
           if-no-files-found: error

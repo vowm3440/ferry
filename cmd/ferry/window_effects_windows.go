@@ -20,6 +20,10 @@ func (c *windowController) scheduleLocked() {
 	switch v.phase {
 	case windowMinimized:
 		c.stopStateTimer = c.rt.after(1500*time.Millisecond, func() { c.minimize(v) })
+	case windowHidden:
+		if c.current != nil && !c.lightweight && !c.quitting {
+			c.stopStateTimer = c.rt.after(1500*time.Millisecond, func() { c.minimize(v) })
+		}
 	case windowUnfocused:
 		c.stopStateTimer = c.rt.after(time.Minute, func() { c.idle(v) })
 	}
@@ -39,6 +43,13 @@ func (c *windowController) valid(v windowView) bool {
 	return now.generation == v.generation && now.epoch == v.epoch
 }
 
+func (c *windowController) trimAndReclaim(eligible func() bool) {
+	c.rt.memory.Trim(eligible)
+	if c.rt.reclaim != nil && eligible() {
+		c.rt.reclaim()
+	}
+}
+
 func (c *windowController) startup(v windowView) {
 	c.effects.Lock()
 	defer c.effects.Unlock()
@@ -50,7 +61,7 @@ func (c *windowController) startup(v windowView) {
 	}
 	c.startupTrimmed = true
 	c.mu.Unlock()
-	c.rt.memory.Trim(func() bool { return c.valid(v) })
+	c.trimAndReclaim(func() bool { return c.valid(v) })
 }
 
 func (c *windowController) idle(v windowView) {
@@ -60,7 +71,7 @@ func (c *windowController) idle(v windowView) {
 	if !eligible() {
 		return
 	}
-	c.rt.memory.Trim(eligible)
+	c.trimAndReclaim(eligible)
 	c.mu.Lock()
 	c.observeLocked()
 	if c.view.epoch == v.epoch {
@@ -76,7 +87,7 @@ func (c *windowController) minimize(v windowView) {
 	if !eligible() {
 		return
 	}
-	c.rt.memory.Trim(eligible)
+	c.trimAndReclaim(eligible)
 	if eligible() {
 		c.ecoEpoch = v.epoch
 		c.rt.memory.EnableEco(eligible)

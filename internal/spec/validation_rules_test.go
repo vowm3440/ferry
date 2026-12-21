@@ -2,6 +2,7 @@ package spec
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,26 @@ func TestValidateAllowsSupportedUserRules(t *testing.T) {
 	}
 	if _, err := Decode(data); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestValidatedSpecRetainsIndependentRuleAppExpansions(t *testing.T) {
+	s := sample()
+	s.AppGroups = []AppGroup{{ID: "browser", Name: "Browsers", Apps: []string{"chrome.exe", "firefox.exe"}}}
+	rule := userRule()
+	rule.Apps = []string{"@group:browser"}
+	s.Rules = []Rule{rule}
+	validated, err := s.ValidateAndParse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps := validated.ExpandedRuleApps(rule.ID)
+	if !slices.Equal(apps, []string{"chrome.exe", "firefox.exe"}) {
+		t.Fatalf("expanded apps = %v", apps)
+	}
+	apps[0] = "mutated.exe"
+	if got := validated.ExpandedRuleApps(rule.ID); !slices.Equal(got, []string{"chrome.exe", "firefox.exe"}) {
+		t.Fatalf("caller mutated validated apps: %v", got)
 	}
 }
 

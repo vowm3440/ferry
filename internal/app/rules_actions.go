@@ -55,7 +55,10 @@ type ruleTester interface {
 	TestRule(context.Context, telemetry.RuleTestRequest) (telemetry.RuleTestResult, error)
 }
 
-func (r *Rules) Import(_ context.Context, kind, content string) (routing.ImportPreview, error) {
+func (r *Rules) Import(ctx context.Context, kind, content string) (routing.ImportPreview, error) {
+	if kind == "ppx" {
+		return r.importPPX(ctx, content)
+	}
 	r.session.mu.Lock()
 	config := r.session.snapshot().Config
 	r.session.mu.Unlock()

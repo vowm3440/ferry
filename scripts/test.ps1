@@ -1,7 +1,10 @@
-param([string]$Version = '1.1.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$SkipSmoke, [switch]$Isolated)
+param([string]$Version = '1.2.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$SkipSmoke, [switch]$Isolated)
 $ErrorActionPreference = 'Stop'
+$binDirWasSpecified = $PSBoundParameters.ContainsKey('BinDir')
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$resolvedBin = if ([System.IO.Path]::IsPathRooted($BinDir)) { $BinDir } else { Join-Path $projectRoot $BinDir }
+$resolvedBin = if ($Isolated -and -not $binDirWasSpecified) {
+    Join-Path ([IO.Path]::GetTempPath()) ('ferry-test-private-bin-' + [guid]::NewGuid().ToString('N'))
+} elseif ([System.IO.Path]::IsPathRooted($BinDir)) { $BinDir } else { Join-Path $projectRoot $BinDir }
 . (Join-Path $PSScriptRoot 'gate-isolation.ps1')
 $ownedConfig = $null
 $previous = @{}
@@ -56,7 +59,23 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Standalone QUIC tag tests failed.' }
     & go test -tags with_utls -count=1 ./internal/core/compile -run TestImportedRealityConstructsWithUTLS
     if ($LASTEXITCODE -ne 0) { throw 'Standalone uTLS Reality constructor failed.' }
-    foreach ($fixture in Get-ChildItem -Path (Join-Path $PSScriptRoot 'tests/*.ps1') -File) {
+    Write-Host '[GATE 1/3] Zero Config Loss'
+    & go test -v -count=1 ./internal/app -run '^TestReleaseGateZeroConfigLoss$'
+    if ($LASTEXITCODE -ne 0) { throw 'Release Gate 1 (Zero Config Loss) failed.' }
+    Write-Host '[GATE 2/3] Proxy Fault Recovery'
+    & go test -tags 'with_gvisor,with_quic,with_utls,with_clash_api,with_wireguard' -v -count=1 ./internal/core/host -run '^TestReleaseGateProxyFaultRecovery$'
+    if ($LASTEXITCODE -ne 0) { throw 'Release Gate 2 (Proxy Fault Recovery) failed.' }
+    Write-Host '[GATE 3/3] Zero Residual TUN State'
+    & go test -tags 'with_gvisor,with_quic,with_utls,with_clash_api,with_wireguard' -v -count=1 ./internal/core/host -run '^TestReleaseGateTunExitClean$'
+    if ($LASTEXITCODE -ne 0) { throw 'Release Gate 3 (Zero Residual TUN State) failed.' }
+    & go test -v -count=1 ./internal/app -run '^TestReleaseGateSysProxyJournalRecovery$'
+    if ($LASTEXITCODE -ne 0) { throw 'System proxy journal recovery gate failed.' }
+    $explicitFixtures = @('tun-exit-clean.ps1','acceptance.ps1')
+    foreach ($fixtureName in $explicitFixtures) {
+        $fixturePath = Join-Path $PSScriptRoot ('tests\' + $fixtureName)
+        if (Test-Path -LiteralPath $fixturePath -PathType Leaf) { & $fixturePath }
+    }
+    foreach ($fixture in Get-ChildItem -Path (Join-Path $PSScriptRoot 'tests/*.ps1') -File | Where-Object { $_.Name -notin $explicitFixtures }) {
         & $fixture.FullName
     }
     & (Join-Path $PSScriptRoot 'verify-machine.ps1') -ArtifactOnly -ExpectedVersion $Version -BinDir $resolvedBin

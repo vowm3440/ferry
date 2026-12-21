@@ -1,0 +1,2 @@
+hysteria2://FIXTURE-NATIVE-HY2@native.example.com:443?mport=20000-20010&obfs=salamander&obfs-password=FIXTURE-NATIVE-OBFS&upmbps=40&downmbps=100&alpn=h3#Native-Hy2-hop
+omhy://FIXTURE-OMHY-PASSWORD@omhy.example.com:443?mport=30000-30010&hop-interval=15s&hop-interval-max=30s&fastopen=true&disable-loss-compensation=true&disable-chrome-parrot=1&disable-path-mtu-discovery=0&obfs=salamander&obfs-password=FIXTURE-OMHY-OBFS#OMHY-full

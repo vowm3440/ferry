@@ -26,6 +26,7 @@ import { SUCCESS, failureMessage, type ActionResult } from '../result';
 export type CorePending = 'start' | 'stop' | 'restart' | 'mode' | 'configure';
 
 const UPTIME_TICK_MS = 1000;
+const UPTIME_UNFOCUSED_TICK_MS = 5000;
 const UPTIME_SLOW_TICK_MS = 15_000;
 const ONE_HOUR_MS = 3_600_000;
 
@@ -61,6 +62,7 @@ class CoreStore {
     this.#syncTimer();
     if (document.visibilityState === 'visible') void this.refresh();
   };
+  readonly #onFocusChange = (): void => this.#syncTimer();
 
   setOverviewActive(active: boolean): void {
     if (this.#overviewActive === active) return;
@@ -88,6 +90,8 @@ class CoreStore {
       }),
     ];
     document.addEventListener('visibilitychange', this.#onVisible);
+    window.addEventListener('focus', this.#onFocusChange);
+    window.addEventListener('blur', this.#onFocusChange);
     await this.refresh();
   }
 
@@ -96,6 +100,8 @@ class CoreStore {
     this.#offs = [];
     this.#clearTimer();
     document.removeEventListener('visibilitychange', this.#onVisible);
+    window.removeEventListener('focus', this.#onFocusChange);
+    window.removeEventListener('blur', this.#onFocusChange);
     this.#backend = null;
     this.state = null;
     this.traffic = null;
@@ -151,7 +157,10 @@ class CoreStore {
       return;
     }
     this.uptimeMs = this.#uptimeBase + (Date.now() - this.#uptimeAt);
-    const delay = this.uptimeMs >= ONE_HOUR_MS ? UPTIME_SLOW_TICK_MS : UPTIME_TICK_MS;
+    const focused = typeof document === 'undefined' || document.hasFocus();
+    const delay = focused
+      ? (this.uptimeMs >= ONE_HOUR_MS ? UPTIME_SLOW_TICK_MS : UPTIME_TICK_MS)
+      : UPTIME_UNFOCUSED_TICK_MS;
     this.#timer = window.setTimeout(() => this.#syncTimer(), delay);
   }
 

@@ -30,8 +30,8 @@ func (t *routeTable) system(rule map[string]any, name string) {
 	t.add(rule, RuleMeta{Kind: "system", RuleName: name})
 }
 
-func compileRoute(s spec.RunSpec, bridges []bridgeBypass) (map[string]any, []RuleMeta, error) {
-	table, err := buildRouteTable(s, bridges)
+func compileRouteWithApps(s spec.RunSpec, bridges []bridgeBypass, expanded map[string][]string) (map[string]any, []RuleMeta, error) {
+	table, err := buildRouteTableWithApps(s, bridges, expanded)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -45,6 +45,10 @@ func compileRoute(s spec.RunSpec, bridges []bridgeBypass) (map[string]any, []Rul
 }
 
 func buildRouteTable(s spec.RunSpec, bridges []bridgeBypass) (routeTable, error) {
+	return buildRouteTableWithApps(s, bridges, nil)
+}
+
+func buildRouteTableWithApps(s spec.RunSpec, bridges []bridgeBypass, expanded map[string][]string) (routeTable, error) {
 	var t routeTable
 	t.addBindings(s, true)
 	t.system(map[string]any{"action": "sniff", "timeout": "300ms"}, "协议探测")
@@ -62,7 +66,7 @@ func buildRouteTable(s spec.RunSpec, bridges []bridgeBypass) (routeTable, error)
 	t.add(map[string]any{"clash_mode": "global", "action": "route", "outbound": DefaultProxy(s)}, RuleMeta{Kind: "mode", RuleName: "全局模式"})
 	for _, r := range orderedRules(s.Rules) {
 		if r.Enabled {
-			if err := t.addUserRule(s, r); err != nil {
+			if err := t.addUserRule(s, r, expanded); err != nil {
 				return routeTable{}, err
 			}
 		}
@@ -128,25 +132,24 @@ func (t *routeTable) addBindings(s spec.RunSpec, blocked bool) {
 	}
 }
 
-func (t *routeTable) addUserRule(s spec.RunSpec, r spec.Rule) error {
-	reject, err := routing.BuildRejectQUIC(s, r)
-	if err != nil {
-		return err
+func (t *routeTable) addUserRule(s spec.RunSpec, r spec.Rule, expanded map[string][]string) error {
+	apps, ok := expanded[r.ID]
+	if !ok {
+		var err error
+		apps, err = s.ExpandApps(r.Apps)
+		if err != nil {
+			return err
+		}
 	}
+	reject := routing.BuildRejectQUICValidated(s, r, apps)
 	if reject != nil {
 		t.add(reject, RuleMeta{Kind: "rule", RuleID: r.ID, RuleName: r.Name + " (屏蔽 QUIC)"})
 	}
-	resolve, err := routing.BuildResolve(s, r)
-	if err != nil {
-		return err
-	}
+	resolve := routing.BuildResolveValidated(s, r, apps)
 	if resolve != nil {
 		t.add(resolve, RuleMeta{Kind: "resolve", RuleID: r.ID, RuleName: r.Name})
 	}
-	rule, err := routing.Build(s, r)
-	if err != nil {
-		return err
-	}
+	rule := routing.BuildValidated(s, r, apps)
 	t.add(rule, RuleMeta{Kind: "rule", RuleID: r.ID, RuleName: r.Name})
 	return nil
 }
@@ -157,7 +160,7 @@ func CompiledRuleMeta(s spec.RunSpec) []RuleMeta {
 	if err != nil {
 		return nil
 	}
-	table, _ := buildRouteTable(s, plan.bridgeBypasses(s))
+	table, _ := buildRouteTableWithApps(s, plan.bridgeBypasses(s), plan.expandedApps)
 	return table.meta
 }
 

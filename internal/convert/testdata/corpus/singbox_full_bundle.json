@@ -1,0 +1,21 @@
+{
+  "inbounds": [{"type": "mixed", "tag": "local-in", "listen": "127.0.0.1", "listen_port": 12345}],
+  "outbounds": [
+    {"type": "socks", "tag": "relay-one", "server": "relay-one.example.com", "server_port": 1080, "username": "fixture-user", "password": "FIXTURE-RELAY-PASSWORD"},
+    {"type": "socks", "tag": "relay-two", "server": "relay-two.example.net", "server_port": 1081, "detour": "relay-one"},
+    {"type": "vless", "tag": "vless-reality", "server": "vless.example.com", "server_port": 443, "uuid": "11111111-1111-4111-8111-111111111111", "flow": "xtls-rprx-vision", "tls": {"enabled": true, "server_name": "sni.example.com", "utls": {"enabled": true, "fingerprint": "chrome"}, "reality": {"enabled": true, "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "short_id": "abcd"}}, "detour": "relay-two"},
+    {"type": "vmess", "tag": "vmess-ws", "server": "vmess.example.net", "server_port": 443, "uuid": "22222222-2222-4222-8222-222222222222", "alter_id": 16, "security": "auto", "tls": {"enabled": true, "server_name": "vmess.example.net", "utls": {"enabled": true, "fingerprint": "firefox"}}, "transport": {"type": "ws", "path": "/ws", "headers": {"Host": "cdn.example.com"}}},
+    {"type": "trojan", "tag": "trojan-grpc", "server": "trojan.example.org", "server_port": 443, "password": "FIXTURE-TROJAN-PASSWORD", "tls": {"enabled": true, "server_name": "trojan.example.org"}, "transport": {"type": "grpc", "service_name": "trojan-service"}},
+    {"type": "shadowsocks", "tag": "ss2022", "server": "ss.example.com", "server_port": 8388, "method": "2022-blake3-aes-128-gcm", "password": "AAAAAAAAAAAAAAAAAAAAAA==", "udp_over_tcp": {"enabled": true}},
+    {"type": "hysteria2", "tag": "hy2-hop", "server": "hy2.example.net", "server_port": 443, "server_ports": ["20000:20010"], "hop_interval": "30s", "password": "FIXTURE-HY2-PASSWORD", "up_mbps": 50, "down_mbps": 200, "obfs": {"type": "salamander", "password": "FIXTURE-OBFS-PASSWORD"}, "tls": {"enabled": true, "server_name": "hy2.example.net", "alpn": ["h3"]}},
+    {"type": "tuic", "tag": "tuic", "server": "tuic.example.org", "server_port": 443, "uuid": "33333333-3333-4333-8333-333333333333", "password": "FIXTURE-TUIC-PASSWORD", "congestion_control": "bbr", "udp_relay_mode": "native", "tls": {"enabled": true, "server_name": "tuic.example.org", "alpn": ["h3"]}},
+    {"type": "anytls", "tag": "anytls", "server": "anytls.example.com", "server_port": 443, "password": "FIXTURE-ANYTLS-PASSWORD", "tls": {"enabled": true, "server_name": "anytls.example.com"}},
+    {"type": "oh-my-hysteria", "tag": "omhy", "server": "omhy.example.org", "server_ports": ["30000:30010"], "password": "FIXTURE-OMHY-PASSWORD", "hop_interval": "15s", "hop_interval_max": "30s", "fast_open": true, "disable_loss_compensation": true, "disable_chrome_parrot": true, "disable_path_mtu_discovery": false, "tls": {"enabled": true, "server_name": "omhy.example.org", "insecure": true}, "obfs": {"type": "salamander", "password": "FIXTURE-OMHY-OBFS"}},
+    {"type": "selector", "tag": "select", "outbounds": ["auto", "relay-two", "vless-reality", "hy2-hop", "wg", "direct", "block"]},
+    {"type": "urltest", "tag": "auto", "outbounds": ["relay-one", "vless-reality", "hy2-hop"], "url": "https://cp.example.com/generate_204", "interval": "5m", "tolerance": 80},
+    {"type": "direct", "tag": "direct"},
+    {"type": "block", "tag": "block"}
+  ],
+  "endpoints": [{"type": "wireguard", "tag": "wg", "address": ["172.16.0.2/32", "fd00::2/128"], "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "mtu": 1280, "peers": [{"address": "wg.example.com", "port": 51820, "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=", "allowed_ips": ["0.0.0.0/0", "::/0"], "reserved": [1, 2, 3]}]}, {"type": "wireguard", "tag": "wg-exit", "address": ["172.16.1.2/32"], "private_key": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=", "mtu": 1380, "detour": "relay-two", "peers": [{"address": "wg-exit.example.net", "port": 51821, "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=", "allowed_ips": ["0.0.0.0/0"], "reserved": [3, 2, 1]}]}],
+  "route": {"final": "select"}
+}

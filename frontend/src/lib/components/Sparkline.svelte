@@ -31,6 +31,11 @@
   let density = $state(1);
   let forcedColors = $state(false);
   let lastFingerprint = '';
+  let colorCacheKey = '';
+  let cachedColors = { border: '', down: '', up: '' };
+  let gradientCacheKey = '';
+  let cachedGradient: CanvasGradient | null = null;
+  let cachedUpGradient: CanvasGradient | null = null;
 
   $effect(() => {
     const el = canvas;
@@ -63,34 +68,38 @@
     strokeColor: string,
     fillAlpha: number,
     dash: number[],
+    gradient: CanvasGradient | null,
   ): void {
     const segments = computeMonotoneBeziers(points, PAD, baseline);
     if (segments.length === 0) return;
     const first = points[0]!;
     const last = points[points.length - 1]!;
 
-    const line = new Path2D();
-    line.moveTo(first.x, first.y);
+    ctx.beginPath();
+    ctx.moveTo(first.x, first.y);
     for (const seg of segments) {
-      line.bezierCurveTo(seg.c1x, seg.c1y, seg.c2x, seg.c2y, seg.x, seg.y);
+      ctx.bezierCurveTo(seg.c1x, seg.c1y, seg.c2x, seg.c2y, seg.x, seg.y);
     }
     if (fillAlpha > 0) {
-      const area = new Path2D(line);
-      area.lineTo(last.x, baseline);
-      area.lineTo(first.x, baseline);
-      area.closePath();
-      const grad = ctx.createLinearGradient(0, 0, 0, baseline);
-      grad.addColorStop(0, colorWithAlpha(strokeColor, fillAlpha));
-      grad.addColorStop(1, colorWithAlpha(strokeColor, 0));
-      ctx.fillStyle = grad;
-      ctx.fill(area);
+      ctx.lineTo(last.x, baseline);
+      ctx.lineTo(first.x, baseline);
+      ctx.closePath();
+      if (gradient !== null) {
+        ctx.fillStyle = gradient;
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.moveTo(first.x, first.y);
+      for (const seg of segments) {
+        ctx.bezierCurveTo(seg.c1x, seg.c1y, seg.c2x, seg.c2y, seg.x, seg.y);
+      }
     }
     ctx.setLineDash(dash);
     ctx.strokeStyle = strokeColor;
     ctx.lineWidth = 1.7;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    ctx.stroke(line);
+    ctx.stroke();
   }
 
   $effect(() => {
@@ -111,10 +120,31 @@
     if (ctx === null) return;
     lastFingerprint = fp;
 
-    const style = getComputedStyle(el);
-    const borderColor = style.getPropertyValue('--border').trim() || 'rgba(128, 128, 128, 0.35)';
-    const downColor = style.getPropertyValue('--chart-down').trim() || '#5b8cff';
-    const upColor = style.getPropertyValue('--chart-up').trim() || '#34d399';
+    const colorKey = `${h}/${themeKey}/${forcedColors}`;
+    if (colorCacheKey !== colorKey) {
+      const style = getComputedStyle(el);
+      cachedColors = {
+        border: style.getPropertyValue('--border').trim() || 'rgba(128, 128, 128, 0.35)',
+        down: style.getPropertyValue('--chart-down').trim() || '#5b8cff',
+        up: style.getPropertyValue('--chart-up').trim() || '#34d399',
+      };
+      colorCacheKey = colorKey;
+      gradientCacheKey = '';
+      cachedGradient = null;
+      cachedUpGradient = null;
+    }
+    const borderColor = cachedColors.border;
+    const downColor = cachedColors.down;
+    const upColor = cachedColors.up;
+    if (gradientCacheKey !== colorKey) {
+      cachedGradient = ctx.createLinearGradient(0, 0, 0, h - PAD);
+      cachedGradient.addColorStop(0, colorWithAlpha(downColor, 0.22));
+      cachedGradient.addColorStop(1, colorWithAlpha(downColor, 0));
+      cachedUpGradient = ctx.createLinearGradient(0, 0, 0, h - PAD);
+      cachedUpGradient.addColorStop(0, colorWithAlpha(upColor, 0.18));
+      cachedUpGradient.addColorStop(1, colorWithAlpha(upColor, 0));
+      gradientCacheKey = colorKey;
+    }
 
     ctx.setTransform(pixelW / width, 0, 0, pixelH / h, 0, 0);
     ctx.clearRect(0, 0, width, h);
@@ -151,8 +181,8 @@
       return pts;
     };
 
-    drawSeries(ctx, toPoints(down), baseline, forcedColors ? 'CanvasText' : downColor, forcedColors ? 0 : 0.22, []);
-    drawSeries(ctx, toPoints(up), baseline, forcedColors ? 'LinkText' : upColor, forcedColors ? 0 : 0.18, forcedColors ? [6, 3] : []);
+    drawSeries(ctx, toPoints(down), baseline, forcedColors ? 'CanvasText' : downColor, forcedColors ? 0 : 0.22, [], forcedColors ? null : cachedGradient);
+    drawSeries(ctx, toPoints(up), baseline, forcedColors ? 'LinkText' : upColor, forcedColors ? 0 : 0.18, forcedColors ? [6, 3] : [], forcedColors ? null : cachedUpGradient);
   });
 </script>
 

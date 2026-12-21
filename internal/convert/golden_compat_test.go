@@ -13,16 +13,16 @@ func TestGoldenMultiClientCompatibilitySuite(t *testing.T) {
 	cases := []struct {
 		file          string
 		wantNodes     int
-		wantMinGroups int
-		wantWarnings  bool
+		wantGroups    int
+		wantWarnings  int
 		wantSkipped   int
 	}{
-		{file: "v2rayn.txt", wantNodes: 4, wantMinGroups: 0, wantWarnings: false, wantSkipped: 0},
-		{file: "3xui.txt", wantNodes: 3, wantMinGroups: 0, wantWarnings: false, wantSkipped: 0},
-		{file: "substore.yaml", wantNodes: 3, wantMinGroups: 4, wantWarnings: true, wantSkipped: 0},
-		{file: "mihomo.yaml", wantNodes: 2, wantMinGroups: 1, wantWarnings: true, wantSkipped: 1},
-		{file: "shadowrocket.txt", wantNodes: 3, wantMinGroups: 0, wantWarnings: false, wantSkipped: 0},
-		{file: "hiddify.json", wantNodes: 2, wantMinGroups: 2, wantWarnings: true, wantSkipped: 0},
+		{file: "v2rayn.txt", wantNodes: 4, wantGroups: 0, wantWarnings: 0, wantSkipped: 0},
+		{file: "3xui.txt", wantNodes: 3, wantGroups: 0, wantWarnings: 0, wantSkipped: 0},
+		{file: "substore.yaml", wantNodes: 3, wantGroups: 4, wantWarnings: 2, wantSkipped: 0},
+		{file: "mihomo.yaml", wantNodes: 2, wantGroups: 1, wantWarnings: 1, wantSkipped: 1},
+		{file: "shadowrocket.txt", wantNodes: 3, wantGroups: 0, wantWarnings: 0, wantSkipped: 0},
+		{file: "hiddify.json", wantNodes: 2, wantGroups: 2, wantWarnings: 2, wantSkipped: 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.file, func(t *testing.T) {
@@ -37,11 +37,11 @@ func TestGoldenMultiClientCompatibilitySuite(t *testing.T) {
 			if len(res.Nodes) != tc.wantNodes {
 				t.Fatalf("nodes = %d, want %d (skipped=%+v)", len(res.Nodes), tc.wantNodes, res.Skipped)
 			}
-			if len(res.Groups) < tc.wantMinGroups {
-				t.Fatalf("groups = %d, want >= %d", len(res.Groups), tc.wantMinGroups)
+			if len(res.Groups) != tc.wantGroups {
+				t.Fatalf("groups = %d, want %d", len(res.Groups), tc.wantGroups)
 			}
-			if tc.wantWarnings && len(res.Warnings) == 0 {
-				t.Fatalf("expected non-empty document warnings for %s", tc.file)
+			if len(res.Warnings) != tc.wantWarnings {
+				t.Fatalf("warnings = %d (%v), want %d", len(res.Warnings), res.Warnings, tc.wantWarnings)
 			}
 			if len(res.Skipped) != tc.wantSkipped {
 				t.Fatalf("skipped = %d (%+v), want %d", len(res.Skipped), res.Skipped, tc.wantSkipped)

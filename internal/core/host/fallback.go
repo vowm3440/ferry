@@ -2,8 +2,6 @@ package host
 
 import (
 	"context"
-	"net/http"
-	"net/url"
 	"slices"
 	"time"
 
@@ -107,7 +105,7 @@ func startFallbackSupervisors(ctx context.Context, inst *instance, groups []spec
 		if g.Type != "fallback" || len(g.Members) == 0 {
 			continue
 		}
-		// Override any stale cache.db selection so fallback always starts on Members[0].
+		// Fallback selection is deterministic and starts at the highest-priority member.
 		syncCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		_ = inst.selectGroupMember(syncCtx, g.ID, g.Members[0])
 		cancel()
@@ -130,10 +128,6 @@ func runFallbackLoop(ctx context.Context, inst *instance, ctrl *fallbackState) {
 			ctrl.step(ctx, inst.probeMemberHealthy, inst.selectGroupMember)
 		}
 	}
-}
-
-func (i *instance) selectGroupMember(ctx context.Context, groupID, member string) error {
-	return i.request(ctx, http.MethodPut, "/proxies/"+url.PathEscape(groupID), map[string]string{"name": member}, nil)
 }
 
 func (i *instance) probeMemberHealthy(ctx context.Context, member, testURL string) bool {

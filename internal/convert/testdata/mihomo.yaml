@@ -21,7 +21,7 @@ proxies:
     server: us.mihomo.example.com
     port: 443
     uuid: 55555555-5555-5555-5555-555555555555
-    password: "tuic-password"
+    password: "FIXTURE-TUIC-PASSWORD"
     alpn:
       - h3
     sni: us.mihomo.example.com
@@ -33,7 +33,7 @@ proxies:
     server: ssr.example.com
     port: 443
     cipher: aes-256-cfb
-    password: "old"
+    password: "FIXTURE-LEGACY-SSR-PASSWORD"
     protocol: origin
     obfs: plain
 proxy-groups:

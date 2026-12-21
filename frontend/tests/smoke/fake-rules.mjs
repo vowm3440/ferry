@@ -157,6 +157,8 @@ function hostMatches(hosts, host, resolveBefore) {
 export function fakeRules({ s, Rejected }) {
   Object.assign(s, { rules: [], appGroups: [], customRuleSets: [], rulesVersion: 0, ruleSeq: 0, connections: s.connections ?? [] });
   s.ruleSets = CATALOG.map((item) => ({ ...item, url: `https://rules.example.invalid/${item.id}.srs`, updatedAt: 0, sizeBytes: 0, status: 'missing' }));
+  const ppxPreviews = new Map();
+  let ppxSeq = 0;
 
   const all = () => [LAN_RULE, ...s.rules, DEFAULT_RULE];
   const fail = (message) => {
@@ -229,6 +231,33 @@ export function fakeRules({ s, Rejected }) {
       if (typeof content !== 'string' || content.length > 1 << 20) fail(MSG.importSize);
       if (content.trim() === '') fail(MSG.importEmpty);
       if (!['clash', 'singbox', 'ppx'].includes(kind)) fail(MSG.importKind);
+      if (kind === 'ppx') {
+        if (!content.includes('ProxifierProfile')) fail(MSG.importParse);
+        const token = `smoke-ppx-${++ppxSeq}`;
+        const items = [
+          { id: 'proxy:100', section: 'proxy', name: 'Office SOCKS5', status: 'preserved', selected: true, summary: 'SOCKS5 192.0.2.40:1080', hasAuth: true },
+          { id: 'proxy:101', section: 'proxy', name: 'Secure HTTPS', status: 'adapted', selected: true, summary: 'HTTPS 198.51.100.40:443' },
+          { id: 'proxy:102', section: 'proxy', name: 'Legacy SOCKS4', status: 'skipped', selected: false, summary: 'Unsupported proxy protocol', reasonCode: 'unsupported_protocol' },
+          { id: 'chain:200', section: 'chain', name: 'Office relay', status: 'adapted', selected: true, summary: 'Simple chain (2 hops)', dependsOn: ['proxy:100', 'proxy:101'] },
+          { id: 'chain:201', section: 'chain', name: 'Redundancy group', status: 'skipped', selected: false, summary: 'Unsupported chain type', reasonCode: 'unsupported_chain_type' },
+          { id: 'rule:1', section: 'rule', name: 'Imported application route', status: 'preserved', selected: true, summary: 'chrome.exe, tcp/443 -> Office relay', dependsOn: ['chain:200'] },
+          { id: 'option:NameResolution', section: 'option', name: 'NameResolution', status: 'skipped', selected: false, summary: 'System option not imported', reasonCode: 'system_option_skipped' },
+        ];
+        const profile = {
+          token,
+          version: '101',
+          sections: [
+            { id: 'proxies', status: 'partial', total: 3, preserved: 1, adapted: 1, skipped: 1, reasonCodes: ['unsupported_protocol'] },
+            { id: 'chains', status: 'partial', total: 2, preserved: 0, adapted: 1, skipped: 1, reasonCodes: ['unsupported_chain_type'] },
+            { id: 'rules', status: 'preserved', total: 1, preserved: 1, adapted: 0, skipped: 0, reasonCodes: [] },
+            { id: 'options', status: 'skipped', total: 1, preserved: 0, adapted: 0, skipped: 1, reasonCodes: ['system_option_skipped'] },
+          ],
+          items,
+          summary: { total: 7, preserved: 2, adapted: 2, skipped: 3, importableNodes: 4, importableChains: 1, importableRules: 1 },
+        };
+        ppxPreviews.set(token, profile);
+        return { rules: [], warnings: [], profile };
+      }
       const lines = content.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
       if (!lines.some((line) => line.includes(','))) fail(MSG.importParse);
       const rules = [];
@@ -239,6 +268,62 @@ export function fakeRules({ s, Rejected }) {
         else rules.push({ id: `import-${kind}-${index + 1}-${hex(index + 1).slice(-8)}`, name: `导入规则 ${index + 1}`, ...rule });
       });
       return { rules, warnings };
+    },
+    'Rules.CommitPPXImport'(token, selectedItemIDs) {
+      const profile = ppxPreviews.get(token);
+      if (profile === undefined) fail('PPX 预览不存在或已提交');
+      if (!Array.isArray(selectedItemIDs) || selectedItemIDs.length === 0) fail('请选择至少一个可导入的 PPX 项目');
+      const selected = new Set(selectedItemIDs);
+      if (selected.size !== selectedItemIDs.length) fail('PPX 选择包含重复项目');
+      const byID = new Map(profile.items.map((item) => [item.id, item]));
+      for (const id of selected) {
+        const item = byID.get(id);
+        if (item === undefined || item.selected !== true || !['preserved', 'adapted'].includes(item.status)) fail('PPX 选择包含不可导入项目');
+        const missing = (item.dependsOn ?? []).find((dependency) => !selected.has(dependency));
+        if (missing !== undefined) fail(`PPX 项目 ${id} 缺少依赖`);
+      }
+      const sourceNodes = new Map();
+      const addedNodes = [];
+      for (const id of ['proxy:100', 'proxy:101']) {
+        if (!selected.has(id)) continue;
+        const isHttps = id === 'proxy:101';
+        const node = {
+          id: nextId('ppx-node'),
+          tag: id === 'proxy:100' ? 'Office SOCKS5' : 'Secure HTTPS',
+          outbound: { type: isHttps ? 'http' : 'socks', server: isHttps ? '198.51.100.40' : '192.0.2.40', server_port: isHttps ? 443 : 1080 },
+        };
+        sourceNodes.set(id, node);
+        addedNodes.push(node);
+      }
+      let addedChains = 0;
+      let ruleTarget = '';
+      if (selected.has('chain:200')) {
+        let previous = '';
+        for (const id of ['proxy:100', 'proxy:101']) {
+          const source = sourceNodes.get(id);
+          if (source === undefined) fail('PPX 项目 chain:200 缺少依赖');
+          const node = { ...source, id: nextId('ppx-chain'), tag: `Office relay ${addedChains + 1}`, ...(previous === '' ? {} : { detour: previous }) };
+          previous = node.id;
+          addedNodes.push(node);
+          addedChains += 1;
+        }
+        ruleTarget = previous;
+        addedChains = 1;
+      }
+      const importedRules = selected.has('rule:1') ? [{
+        id: nextId('ppx-rule'), name: 'Imported application route', enabled: true, apps: ['chrome.exe'], hosts: ['app.example.invalid'],
+        ports: ['443'], network: 'tcp', action: 'proxy', targetId: ruleTarget, resolveBefore: false,
+      }] : [];
+      const previousNodes = s.nodes;
+      s.nodes = [...s.nodes, ...addedNodes];
+      try {
+        commit([...s.rules, ...importedRules]);
+      } catch (error) {
+        s.nodes = previousNodes;
+        throw error;
+      }
+      ppxPreviews.delete(token);
+      return { addedNodes: addedNodes.length, addedChains: selected.has('chain:200') ? 1 : 0, addedRules: importedRules.length };
     },
     'Rules.Test'(application, host, port, network) {
       const hostOk = typeof host === 'string' && (isIp(host) || (isDomain(host) && !/[*?]/.test(host)));

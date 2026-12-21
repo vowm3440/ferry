@@ -15,6 +15,8 @@ import (
 	"ferry/internal/spec/policy"
 )
 
+const IPCIdleTimeout = 5 * time.Minute
+
 // NewServiceHandler builds the IPC route mux without bearer-token middleware;
 // callers wrap it with RequireVerifiedPeer and ServiceConnContext.
 func NewServiceHandler(b Backend) http.Handler {
@@ -157,7 +159,7 @@ func writeJSON(w http.ResponseWriter, code int, value any) {
 }
 
 func Serve(ctx context.Context, listener net.Listener, handler http.Handler) error {
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 5 * time.Minute, MaxHeaderBytes: 8 << 10}
+	server := newHTTPServer(handler)
 	stopped := make(chan struct{})
 	go func() {
 		select {
@@ -176,4 +178,15 @@ func Serve(ctx context.Context, listener net.Listener, handler http.Handler) err
 		return nil
 	}
 	return err
+}
+
+func newHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 3 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       IPCIdleTimeout,
+		MaxHeaderBytes:    8 << 10,
+	}
 }

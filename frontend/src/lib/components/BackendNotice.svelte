@@ -3,6 +3,7 @@
   import { tr } from '../i18n/index.svelte';
   import { connection } from '../stores/connection.svelte';
   import EmptyState from './EmptyState.svelte';
+  import Icon from './Icon.svelte';
 
   const noBridgeDesc = $derived(
     tr(
@@ -27,7 +28,7 @@
 
 {#if connection.phase === 'checking'}
   <section class="card checking" role="status">
-    <span class="spinner" aria-hidden="true"></span>
+    <span class="spin" aria-hidden="true"><Icon name="refresh" /></span>
     <span>{tr('正在连接桌面后端…', 'Connecting to desktop backend…')}</span>
   </section>
 {:else if connection.phase === 'no-bridge'}
@@ -53,19 +54,11 @@
     color: var(--text-2);
   }
 
-  .spinner {
+  .spin {
+    display: grid;
     width: 14px;
     height: 14px;
     flex: none;
-    border-radius: 50%;
-    border: 2px solid var(--accent-soft);
-    border-top-color: var(--accent);
-    animation: spin 0.8s linear infinite;
-  }
-
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
+    color: var(--accent);
   }
 </style>

@@ -26,7 +26,8 @@ type BridgePaths struct {
 }
 
 type Plan struct {
-	config spec.RunSpec
+	config       spec.RunSpec
+	expandedApps map[string][]string
 	*spec.ValidatedSpec
 	Xray, OMHY []spec.ParsedNode
 }
@@ -39,7 +40,8 @@ func Prepare(config spec.RunSpec) (*Plan, error) {
 	if len(validated.Nodes) == 0 {
 		return nil, errors.New("请先配置至少一个代理节点")
 	}
-	plan := &Plan{config: config, ValidatedSpec: validated}
+	expandedApps := copyExpandedRuleApps(config, validated)
+	plan := &Plan{config: config, ValidatedSpec: validated, expandedApps: expandedApps}
 	for _, node := range validated.Nodes {
 		switch {
 		case node.Bridge == "xray" && config.XrayBridge.Enabled:
@@ -88,7 +90,7 @@ func (plan *Plan) Build(ctx context.Context, bridges map[string]BridgeEndpoint, 
 		}
 	}
 	outbounds, endpoints := compileOutbounds(plan.Nodes, s.Groups, bridges)
-	route, meta, err := compileRoute(s, plan.bridgeBypasses(s))
+	route, meta, err := compileRouteWithApps(s, plan.bridgeBypasses(s), plan.expandedApps)
 	if err != nil {
 		return option.Options{}, nil, err
 	}

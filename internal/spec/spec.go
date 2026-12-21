@@ -51,8 +51,14 @@ type ParsedNode struct {
 }
 
 type ValidatedSpec struct {
-	Nodes     []ParsedNode
-	canonical RunSpec
+	Nodes        []ParsedNode
+	canonical    RunSpec
+	expandedApps map[string][]string
+}
+
+// ExpandedRuleApps returns the validated process matcher alternatives for a rule.
+func (v *ValidatedSpec) ExpandedRuleApps(ruleID string) []string {
+	return slices.Clone(v.expandedApps[ruleID])
 }
 
 func (s RunSpec) ValidateAndParse() (*ValidatedSpec, error) {
@@ -97,7 +103,7 @@ func (s RunSpec) validate(dynamicMemberLimit int, result *ValidatedSpec) error {
 	if err := s.validateDNSRouting(); err != nil {
 		return err
 	}
-	return s.validateRules()
+	return s.validateRules(result)
 }
 
 // ValidateSourceObjects validates immutable subscription fragments. A member

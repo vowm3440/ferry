@@ -2,213 +2,294 @@ package host
 
 import (
 	"context"
-	"fmt"
-	"io"
-	"net/http"
-	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"ferry/internal/core/compile"
+	"github.com/gofrs/uuid/v5"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/trafficcontrol"
+	M "github.com/sagernet/sing/common/metadata"
 )
 
-type controllerTransport func(*http.Request) (*http.Response, error)
-
-func (f controllerTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func controllerInstance(f controllerTransport) *instance {
-	return &instance{address: "localhost", client: &http.Client{Transport: f}, started: time.Now()}
+type testTrafficController struct {
+	mu       sync.Mutex
+	upload   int64
+	download int64
+	metadata []*trafficcontrol.TrackerMetadata
+	trackers map[uuid.UUID]trafficcontrol.Tracker
+	reads    int
+	read     func(int) []*trafficcontrol.TrackerMetadata
+	closeAll func()
+	closed   int
 }
 
-func controllerReply(code int, body string) (*http.Response, error) {
-	return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
+func (f *testTrafficController) Total() (int64, int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.upload, f.download
 }
 
-func TestConnectionsShareFetchAcrossCallersAndIsolateResults(t *testing.T) {
+func (f *testTrafficController) Connections() []*trafficcontrol.TrackerMetadata {
+	f.mu.Lock()
+	f.reads++
+	read, reads, metadata := f.read, f.reads, f.metadata
+	f.mu.Unlock()
+	if read != nil {
+		return read(reads)
+	}
+	return metadata
+}
+
+func (f *testTrafficController) Connection(id uuid.UUID) trafficcontrol.Tracker {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.trackers[id]
+}
+
+func (f *testTrafficController) CloseAllConnections() {
+	f.mu.Lock()
+	f.closed++
+	closeAll := f.closeAll
+	trackers := make([]trafficcontrol.Tracker, 0, len(f.trackers))
+	for _, tracker := range f.trackers {
+		trackers = append(trackers, tracker)
+	}
+	f.mu.Unlock()
+	if closeAll != nil {
+		closeAll()
+	}
+	for _, tracker := range trackers {
+		_ = tracker.Close()
+	}
+}
+
+type testTrafficTracker struct {
+	metadata *trafficcontrol.TrackerMetadata
+	closed   atomic.Int32
+}
+
+func (f *testTrafficTracker) Metadata() *trafficcontrol.TrackerMetadata { return f.metadata }
+func (f *testTrafficTracker) Close() error {
+	f.closed.Add(1)
+	return nil
+}
+
+func testConnectionMetadata(t *testing.T, id string, upload, download int64) *trafficcontrol.TrackerMetadata {
+	t.Helper()
+	parsed, err := uuid.FromString(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, down := new(atomic.Int64), new(atomic.Int64)
+	up.Store(upload)
+	down.Store(download)
+	return &trafficcontrol.TrackerMetadata{ID: parsed,
+		Metadata: adapter.InboundContext{Network: "tcp", Domain: "example.com", Inbound: "mixed", InboundType: "mixed",
+			Destination: M.Socksaddr{Fqdn: "example.com", Port: 443}, ProcessInfo: &adapter.ConnectionOwner{ProcessPath: "C:\\Apps\\test.exe", UserId: -1}},
+		CreatedAt: time.Unix(1767225600, 0), Upload: up, Download: down, Chain: []string{"test"}, Outbound: "test", OutboundType: "socks"}
+}
+
+func cacheTestHost(traffic *testTrafficController) (*Host, *instance) {
+	h := New()
+	running := &instance{traffic: traffic, started: time.Now(), ruleLookup: map[string]compile.RuleMeta{}}
+	h.current = running
+	return h, running
+}
+
+func TestConnectionsShareSnapshotAcrossCallersAndIsolateResults(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := New()
-		var calls atomic.Int32
-		release := make(chan struct{})
-		h.current = controllerInstance(func(r *http.Request) (*http.Response, error) {
-			calls.Add(1)
-			if _, ok := r.Context().Deadline(); !ok {
-				t.Error("unbounded upstream request")
+		entered, release := make(chan struct{}), make(chan struct{})
+		metadata := testConnectionMetadata(t, "11111111-2222-4333-8444-555555555555", 8, 3)
+		traffic := &testTrafficController{read: func(call int) []*trafficcontrol.TrackerMetadata {
+			if call == 1 {
+				close(entered)
+				<-release
 			}
-			select {
-			case <-release:
-				return controllerReply(200, `{"connections":[{"id":"a","metadata":{"processPath":"app.exe","destinationPort":"80"},"chains":["n1"],"upload":8}]}`)
-			case <-r.Context().Done():
-				return nil, r.Context().Err()
-			}
-		})
+			return []*trafficcontrol.TrackerMetadata{metadata}
+		}}
+		h, _ := cacheTestHost(traffic)
 		ctx, cancel := context.WithCancel(t.Context())
 		first := make(chan error, 1)
 		go func() { _, err := h.Snapshot(ctx); first <- err }()
-		synctest.Wait()
+		<-entered
 		others := make(chan error, 8)
 		for range cap(others) {
 			go func() { _, err := h.Connections(t.Context()); others <- err }()
 		}
 		synctest.Wait()
 		cancel()
-		synctest.Wait()
-		select {
-		case err := <-first:
-			if err != errCanceled {
-				t.Errorf("first waiter: %v", err)
-			}
-		default:
-			t.Error("first waiter blocked after cancellation")
+		if err := <-first; err != errCanceled {
+			t.Fatalf("canceled waiter returned %v", err)
 		}
 		close(release)
 		for range cap(others) {
 			if err := <-others; err != nil {
-				t.Errorf("other waiter: %v", err)
+				t.Fatal(err)
 			}
 		}
 		for range 2 {
-			got, err := h.Snapshot(t.Context())
-			if err != nil || len(got.TopApps) != 1 || got.TopApps[0].TotalBytes != 8 {
-				t.Fatalf("top apps %v, %v", got.TopApps, err)
+			snapshot, err := h.Snapshot(t.Context())
+			if err != nil || len(snapshot.TopApps) != 1 || snapshot.TopApps[0].TotalBytes != 11 {
+				t.Fatalf("top apps: %+v, %v", snapshot.TopApps, err)
 			}
-			got.TopApps[0].TotalBytes = 0
-			list, err := h.Connections(t.Context())
-			if err != nil || len(list) != 1 || list[0].OutboundTag != "n1" {
-				t.Fatalf("connections %v, %v", list, err)
+			snapshot.TopApps[0].TotalBytes = 0
+			connections, err := h.Connections(t.Context())
+			if err != nil || len(connections) != 1 || connections[0].OutboundTag != "test" {
+				t.Fatalf("connections: %+v, %v", connections, err)
 			}
-			list[0].Chain[0] = "mutated"
+			connections[0].Chain[0] = "mutated"
 		}
-		if calls.Load() != 1 {
-			t.Fatalf("GETs: %d", calls.Load())
+		if traffic.reads != 1 {
+			t.Fatalf("expected one shared snapshot, got %d", traffic.reads)
 		}
 		time.Sleep(connectionsCacheTTL)
-		if _, err := h.Snapshot(t.Context()); err != nil || calls.Load() != 2 {
-			t.Fatalf("cache expiry: %d, %v", calls.Load(), err)
+		if _, err := h.Snapshot(t.Context()); err != nil || traffic.reads != 2 {
+			t.Fatalf("snapshot expiry: reads=%d, err=%v", traffic.reads, err)
 		}
 	})
 }
 
-func TestCloseConnectionInvalidatesPendingFetch(t *testing.T) {
+func TestCloseInvalidatesPendingSnapshot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := New()
-		var calls atomic.Int32
-		release := make(chan struct{})
-		h.current = controllerInstance(func(r *http.Request) (*http.Response, error) {
-			if r.Method == http.MethodDelete {
-				return controllerReply(204, "")
-			}
-			id := calls.Add(1)
-			if id == 1 {
+		entered, release := make(chan struct{}), make(chan struct{})
+		first := testConnectionMetadata(t, "11111111-2222-4333-8444-555555555555", 1, 1)
+		second := testConnectionMetadata(t, "22222222-3333-4444-8555-666666666666", 2, 2)
+		traffic := &testTrafficController{read: func(call int) []*trafficcontrol.TrackerMetadata {
+			if call == 1 {
+				close(entered)
 				<-release
+				return []*trafficcontrol.TrackerMetadata{first}
 			}
-			return controllerReply(200, fmt.Sprintf(`{"connections":[{"id":"%d","metadata":{"destinationPort":"80"}}]}`, id))
-		})
+			return []*trafficcontrol.TrackerMetadata{second}
+		}}
+		h, _ := cacheTestHost(traffic)
 		stale := make(chan error, 1)
 		go func() { _, err := h.Connections(t.Context()); stale <- err }()
-		synctest.Wait()
+		<-entered
 		if err := h.CloseConnection(t.Context(), ""); err != nil {
 			t.Fatal(err)
 		}
-		check := func() {
-			list, err := h.Connections(t.Context())
-			if err != nil || len(list) != 1 || list[0].ID != "2" {
-				t.Errorf("stale connections: %v, %v", list, err)
-			}
-		}
-		check()
 		close(release)
-		synctest.Wait()
 		if err := <-stale; err != errCanceled {
-			t.Errorf("invalidated flight still returned data: %v", err)
+			t.Fatalf("stale flight returned %v", err)
 		}
-		check()
+		list, err := h.Connections(t.Context())
+		if err != nil || len(list) != 1 || list[0].ID != second.ID.String() {
+			t.Fatalf("replacement snapshot: %+v, %v", list, err)
+		}
 	})
 }
 
-func TestInvalidationCancelsObsoleteControllerRequest(t *testing.T) {
+func TestInvalidationDiscardsObsoleteSnapshot(t *testing.T) {
 	for _, op := range []string{"close", "detach"} {
 		t.Run(op, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				h := New()
-				upstream := make(chan context.Context, 1)
-				h.current = controllerInstance(func(r *http.Request) (*http.Response, error) {
-					if r.Method == http.MethodDelete {
-						return controllerReply(http.StatusNoContent, "")
+				entered, release := make(chan struct{}), make(chan struct{})
+				metadata := testConnectionMetadata(t, "11111111-2222-4333-8444-555555555555", 1, 1)
+				traffic := &testTrafficController{read: func(call int) []*trafficcontrol.TrackerMetadata {
+					if call == 1 {
+						close(entered)
+						<-release
 					}
-					upstream <- r.Context()
-					<-r.Context().Done()
-					return nil, r.Context().Err()
-				})
+					return []*trafficcontrol.TrackerMetadata{metadata}
+				}}
+				h, _ := cacheTestHost(traffic)
 				done := make(chan error, 1)
 				go func() { _, err := h.Snapshot(t.Context()); done <- err }()
-				ctx := <-upstream
+				<-entered
 				if op == "detach" {
 					h.detach()
 				} else if err := h.CloseConnection(t.Context(), ""); err != nil {
 					t.Fatal(err)
 				}
-				if ctx.Err() != context.Canceled {
-					t.Errorf("invalidated GET still live: %v", ctx.Err())
-				}
+				close(release)
 				if err := <-done; err != errCanceled {
-					t.Fatalf("stale waiter got %v", err)
+					t.Fatalf("obsolete snapshot returned %v", err)
 				}
 			})
 		})
 	}
 }
 
-func TestConnectionsRetryAfterSharedTimeout(t *testing.T) {
+func TestCanceledWaiterLeavesSharedSnapshotAvailable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := New()
-		var calls atomic.Int32
-		h.current = controllerInstance(func(r *http.Request) (*http.Response, error) {
-			if calls.Add(1) == 1 {
-				<-r.Context().Done()
-				return nil, r.Context().Err()
-			}
-			return controllerReply(200, `{"uploadTotal":27}`)
-		})
-		start := time.Now()
-		done := make(chan error, 2)
-		for range cap(done) {
-			go func() { _, err := h.Connections(t.Context()); done <- err }()
+		entered, release := make(chan struct{}), make(chan struct{})
+		metadata := testConnectionMetadata(t, "11111111-2222-4333-8444-555555555555", 1, 1)
+		traffic := &testTrafficController{read: func(int) []*trafficcontrol.TrackerMetadata {
+			close(entered)
+			<-release
+			return []*trafficcontrol.TrackerMetadata{metadata}
+		}}
+		h, _ := cacheTestHost(traffic)
+		ctx, cancel := context.WithCancel(t.Context())
+		canceled := make(chan error, 1)
+		go func() { _, err := h.Snapshot(ctx); canceled <- err }()
+		<-entered
+		waiting := make(chan error, 1)
+		go func() { _, err := h.Connections(t.Context()); waiting <- err }()
+		synctest.Wait()
+		cancel()
+		if err := <-canceled; err != errCanceled {
+			t.Fatalf("caller cancellation: %v", err)
 		}
-		for range cap(done) {
-			if err := <-done; err == nil {
-				t.Fatal("controller timeout was lost")
-			}
-		}
-		if time.Since(start) != 3*time.Second || calls.Load() != 1 {
-			t.Fatalf("shared timeout took %v and %d GETs", time.Since(start), calls.Load())
-		}
-		if got, err := h.Snapshot(t.Context()); err != nil || got.TotalUp != 27 || calls.Load() != 2 {
-			t.Fatalf("retry got %d bytes, %d GETs, %v", got.TotalUp, calls.Load(), err)
+		close(release)
+		if err := <-waiting; err != nil || traffic.reads != 1 {
+			t.Fatalf("shared snapshot lost: reads=%d, err=%v", traffic.reads, err)
 		}
 	})
 }
 
-func TestLateCloseDoesNotInvalidateReplacement(t *testing.T) {
+func TestConnectionsRetryAfterSharedTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := New()
-		release := make(chan struct{})
-		h.current = controllerInstance(func(*http.Request) (*http.Response, error) { <-release; return controllerReply(204, "") })
-		go func() {
-			if err := h.CloseConnection(t.Context(), ""); err != nil {
-				t.Error(err)
+		traffic := &testTrafficController{read: func(call int) []*trafficcontrol.TrackerMetadata {
+			if call == 1 {
+				time.Sleep(4 * time.Second)
 			}
-		}()
+			return nil
+		}}
+		h, _ := cacheTestHost(traffic)
+		done := make(chan error, 2)
+		for range cap(done) {
+			go func() { _, err := h.Connections(t.Context()); done <- err }()
+		}
+		if err := <-done; err == nil {
+			t.Fatal("shared timeout was lost")
+		}
+		if err := <-done; err == nil {
+			t.Fatal("shared timeout was lost for second waiter")
+		}
+		traffic.upload = 27
+		if snapshot, err := h.Snapshot(t.Context()); err != nil || snapshot.TotalUp != 27 || traffic.reads != 2 {
+			t.Fatalf("retry after timeout: snapshot=%+v reads=%d err=%v", snapshot, traffic.reads, err)
+		}
+	})
+}
+
+func TestLateCloseDoesNotInvalidateReplacementInstance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		oldTraffic := &testTrafficController{closeAll: func() { <-release }}
+		h, old := cacheTestHost(oldTraffic)
+		closed := make(chan error, 1)
+		go func() { closed <- h.CloseConnection(t.Context(), "") }()
 		synctest.Wait()
 		h.detach()
-		var calls atomic.Int32
-		h.current = controllerInstance(func(*http.Request) (*http.Response, error) { calls.Add(1); return controllerReply(200, "{}") })
-		if _, err := h.Connections(t.Context()); err != nil {
+		newTraffic := &testTrafficController{}
+		replacement := &instance{traffic: newTraffic, started: time.Now(), ruleLookup: map[string]compile.RuleMeta{}}
+		h.current = replacement
+		close(release)
+		if err := <-closed; err != nil {
 			t.Fatal(err)
 		}
-		close(release)
-		synctest.Wait()
-		if _, err := h.Connections(t.Context()); err != nil || calls.Load() != 1 {
-			t.Fatalf("replacement GETs: %d, %v", calls.Load(), err)
+		if h.current != replacement || old == replacement {
+			t.Fatal("late close changed the replacement instance")
+		}
+		if _, err := h.Connections(t.Context()); err != nil || newTraffic.reads != 1 {
+			t.Fatalf("replacement cache invalidated: reads=%d, err=%v", newTraffic.reads, err)
 		}
 	})
 }

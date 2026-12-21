@@ -1,11 +1,12 @@
 <!-- 导入预览：将要写入的规则与后端给出的提示。只是展示；可以把某一条从这次导入里拿掉。 -->
 <script lang="ts">
-  import { DEFAULT_TARGET_ID, type Rule } from '../../lib/api';
+  import { APP_GROUP_PREFIX, DEFAULT_TARGET_ID, type Rule } from '../../lib/api';
   import Icon from '../../lib/components/Icon.svelte';
   import { i18n, tr } from '../../lib/i18n/index.svelte';
-  import { actionLabel, appText } from '../../lib/rules-view';
+  import { actionLabel } from '../../lib/rules-view';
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { rules as store } from '../../lib/stores/rules.svelte';
+  import { virtualRange } from '../../lib/virtual';
   import RuleChips from './RuleChips.svelte';
 
   interface Props {
@@ -21,11 +22,50 @@
 
   let { rules, warnings, total, busy, onremove }: Props = $props();
 
+  const ROW_PX = 36;
+  let listEl = $state<HTMLDivElement | null>(null);
+  let scrollTop = $state(0);
+  let viewHeight = $state(264);
+
+  const targetNames = $derived(new Map([
+    ...nodes.list.groups.map((group) => [group.id, group.name] as const),
+    ...nodes.list.nodes.map((node) => [node.id, node.name] as const),
+  ]));
+  const appGroupNames = $derived(new Map(store.groups.map((group) => [group.id, group.name] as const)));
+  const range = $derived(virtualRange(rules.length, scrollTop, viewHeight, ROW_PX, 6, 50));
+  const visibleRules = $derived(rules.slice(range.start, range.end));
+
+  function updateScroll(): void {
+    if (listEl === null) return;
+    scrollTop = listEl.scrollTop;
+    viewHeight = listEl.clientHeight || 264;
+  }
+
+  $effect(() => {
+    const element = listEl;
+    if (element === null) return;
+    updateScroll();
+    const observer = new ResizeObserver(updateScroll);
+    observer.observe(element);
+    return () => observer.disconnect();
+  });
+
+  function appLabel(app: string): string {
+    void i18n.locale;
+    if (app.startsWith(APP_GROUP_PREFIX)) {
+      const id = app.slice(APP_GROUP_PREFIX.length);
+      const name = appGroupNames.get(id);
+      return name === undefined ? tr(`分组：${id}（不存在）`, `Group: ${id} (missing)`) : tr(`分组：${name}`, `Group: ${name}`);
+    }
+    const cut = Math.max(app.lastIndexOf('\\'), app.lastIndexOf('/'));
+    return cut >= 0 && cut < app.length - 1 ? app.slice(cut + 1) : app;
+  }
+
   function actionText(rule: Rule): string {
     void i18n.locale;
     if (rule.action !== 'proxy') return actionLabel(rule.action);
     const id = rule.targetId === undefined || rule.targetId === '' ? DEFAULT_TARGET_ID : rule.targetId;
-    const name = nodes.list.groups.find((group) => group.id === id)?.name ?? nodes.list.nodes.find((node) => node.id === id)?.name;
+    const name = targetNames.get(id);
     return name ?? (id === DEFAULT_TARGET_ID ? tr('默认代理', 'Default Proxy') : id);
   }
 
@@ -51,7 +91,8 @@
 </p>
 
 {#if rules.length > 0}
-  <div class="tbl-wrap list">
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div class="tbl-wrap list" bind:this={listEl} onscroll={updateScroll} role="region" aria-label={tr('导入规则预览', 'Import preview rules')} tabindex="0">
     <table class="tbl" aria-label={tr('将要导入的规则', 'Rules to import')}>
       <thead>
         <tr>
@@ -65,11 +106,15 @@
         </tr>
       </thead>
       <tbody>
-        {#each rules as rule, index (rule.id === '' ? index : rule.id)}
+        {#if range.topPx > 0}
+          <tr class="spacer" aria-hidden="true"><td colspan="7" style:height={`${range.topPx}px`}></td></tr>
+        {/if}
+        {#each visibleRules as rule, visibleIndex (rule.id === '' ? range.start + visibleIndex : rule.id)}
+          {@const index = range.start + visibleIndex}
           <tr class:off={!rule.enabled}>
             <td class="idx num">{index + 1}</td>
             <td class="name" title={rule.name}>{rule.name}</td>
-            <td><RuleChips items={rule.apps} text={(app) => (void i18n.locale, appText(app, store.groups))} /></td>
+            <td><RuleChips items={rule.apps} text={appLabel} /></td>
             <td><RuleChips items={rule.hosts} /></td>
             <td>
               {#if rule.ports.length === 0}
@@ -86,6 +131,9 @@
             </td>
           </tr>
         {/each}
+        {#if range.bottomPx > 0}
+          <tr class="spacer" aria-hidden="true"><td colspan="7" style:height={`${range.bottomPx}px`}></td></tr>
+        {/if}
       </tbody>
     </table>
   </div>
@@ -130,6 +178,12 @@
 
   .tbl td {
     height: 36px;
+  }
+
+  .tbl tr.spacer td {
+    height: auto;
+    padding: 0;
+    border: 0;
   }
 
   .tbl tr.off td {

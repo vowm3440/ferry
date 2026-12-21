@@ -13,6 +13,10 @@ import type {
   PackExportReview,
   PackImportResult,
   PackPreview,
+  PPXCommitResult,
+  PPXImportPreview,
+  PPXPreviewItem,
+  PPXSectionSummary,
   Rule,
   RuleSetInfo,
   RuleTestResult,
@@ -58,9 +62,77 @@ export function parseAppGroups(value: unknown): AppGroup[] {
 /** 预览里的规则还没有保存，id 只是临时标识，所以这里不按 id 过滤。 */
 export function parseImportPreview(value: unknown): ImportPreview {
   const source = asRecord(value);
+  const profile = isRecord(source.profile) ? parsePPXImportPreview(source.profile) : undefined;
   return {
     rules: readArray(source, 'rules').filter(isRecord).map(parseRule),
     warnings: readStringArray(source, 'warnings'),
+    ...(profile === undefined ? {} : { profile }),
+  };
+}
+
+function parsePPXSectionSummary(value: unknown): PPXSectionSummary {
+  const source = asRecord(value);
+  return {
+    id: readString(source, 'id'),
+    status: readString(source, 'status'),
+    total: readNumber(source, 'total'),
+    preserved: readNumber(source, 'preserved'),
+    adapted: readNumber(source, 'adapted'),
+    skipped: readNumber(source, 'skipped'),
+    reasonCodes: readStringArray(source, 'reasonCodes'),
+  };
+}
+
+function parsePPXPreviewItem(value: unknown): PPXPreviewItem {
+  const source = asRecord(value);
+  const reasonCode = readString(source, 'reasonCode');
+  const hasAuth = readBool(source, 'hasAuth');
+  const dependsOn = readStringArray(source, 'dependsOn');
+  return {
+    id: readString(source, 'id'),
+    section: readString(source, 'section'),
+    name: readString(source, 'name'),
+    status: readString(source, 'status'),
+    selected: readBool(source, 'selected'),
+    ...(reasonCode === '' ? {} : { reasonCode }),
+    summary: readString(source, 'summary'),
+    ...(hasAuth ? { hasAuth } : {}),
+    ...(dependsOn.length === 0 ? {} : { dependsOn }),
+  };
+}
+
+function parsePPXImportSummary(value: unknown): PPXImportPreview['summary'] {
+  const source = asRecord(value);
+  return {
+    total: readNumber(source, 'total'),
+    preserved: readNumber(source, 'preserved'),
+    adapted: readNumber(source, 'adapted'),
+    skipped: readNumber(source, 'skipped'),
+    importableNodes: readNumber(source, 'importableNodes'),
+    importableChains: readNumber(source, 'importableChains'),
+    importableRules: readNumber(source, 'importableRules'),
+  };
+}
+
+function parsePPXImportPreview(value: unknown): PPXImportPreview {
+  const source = asRecord(value);
+  const token = readString(source, 'token');
+  const version = readString(source, 'version');
+  return {
+    ...(token === '' ? {} : { token }),
+    ...(version === '' ? {} : { version }),
+    sections: readArray(source, 'sections').filter(isRecord).map(parsePPXSectionSummary),
+    items: readArray(source, 'items').filter(isRecord).map(parsePPXPreviewItem),
+    summary: parsePPXImportSummary(source.summary),
+  };
+}
+
+export function parsePPXCommitResult(value: unknown): PPXCommitResult {
+  const source = asRecord(value);
+  return {
+    addedNodes: readNumber(source, 'addedNodes'),
+    addedChains: readNumber(source, 'addedChains'),
+    addedRules: readNumber(source, 'addedRules'),
   };
 }
 

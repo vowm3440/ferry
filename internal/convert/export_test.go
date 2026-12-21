@@ -7,7 +7,7 @@ import (
 
 func TestExportRoundTripsSupportedLinks(t *testing.T) {
 	vmess := `{"v":"2","ps":"vmess","add":"edge.example.com","port":"443","id":"` + testUUID + `","aid":"0","scy":"auto","net":"ws","path":"/ws","tls":"tls"}`
-	reality := "vless://" + testUUID + "@85.149.216.35:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=nlnet.nl&fp=chrome&pbk=q5lP3LTfQLLv27R5maqTkeXn6tOtk5HCThjSpKmuyEM&sid=d9da6d58ff569e4f&spx=%2F&type=tcp&headerType=none#jp-vless\n"
+	reality := "vless://" + testUUID + "@203.0.113.35:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=sni.example.net&fp=chrome&pbk=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&sid=d9da6d58ff569e4f&spx=%2F&type=tcp&headerType=none#jp-vless\n"
 	text := reality + "vless://" + testUUID + "@edge.example.com:443?security=tls&type=ws&path=%2Fws&host=cdn.example.com#vless\n" +
 		"trojan://test-password@edge.example.com:443#trojan\nss://YWVzLTEyOC1nY206dGVzdA@edge.example.com:8388#ss\nsocks5://u:p@127.0.0.1:1080#socks\n" +
 		"vmess://" + base64.StdEncoding.EncodeToString([]byte(vmess)) + "\nhysteria2://test@edge.example.com:443#hy2\ntuic://" + testUUID + ":test@edge.example.com:443#tuic\nanytls://test@edge.example.com:443#anytls"

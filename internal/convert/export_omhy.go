@@ -13,6 +13,9 @@ import (
 // mport, Gecko packet sizes, hop timing, and bandwidth are not share parameters.
 func exportOMHYURI(node spec.ParsedNode) (string, error) {
 	o := node.Fields
+	if node.Detour != "" {
+		return "", errors.New("oh-my-hysteria does not support detour chains in URI exports")
+	}
 	tls, _ := o["tls"].(map[string]any)
 	obfs, _ := o["obfs"].(map[string]any)
 	if !onlyKeys(o, "type server server_port server_ports password tls obfs require_pqc pqc_group") ||

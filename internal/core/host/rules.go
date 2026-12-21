@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/netip"
-	"strconv"
 	"strings"
 
 	"ferry/internal/core/compile"
@@ -15,17 +13,15 @@ import (
 	"ferry/internal/spec"
 	"ferry/internal/spec/policy"
 	"ferry/internal/telemetry"
-	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	sbrule "github.com/sagernet/sing-box/route/rule"
 	corejson "github.com/sagernet/sing/common/json"
-	M "github.com/sagernet/sing/common/metadata"
 )
 
 // TestRule is a simulation of rule mode. It does not dial destinations or make
 // DNS requests; unresolved addresses are explicitly reported as indeterminate.
-func (h *Host) TestRule(ctx context.Context, input telemetry.RuleTestRequest) (telemetry.RuleTestResult, error) {
+func (h *Host) TestRule(ctx context.Context, input telemetry.RuleTestRequest) (result telemetry.RuleTestResult, err error) {
 	if err := input.Config.Validate(); err != nil {
 		return telemetry.RuleTestResult{}, err
 	}
@@ -38,10 +34,16 @@ func (h *Host) TestRule(ctx context.Context, input telemetry.RuleTestRequest) (t
 	if len(input.Config.ReferencedRuleSets()) > 0 {
 		defer memctl.ReclaimAsync()
 	}
-	ctx, err := h.ruleTestContext(ctx, input.Config)
+	ctx, state, err := h.ruleTestContext(ctx, input.Config, input)
 	if err != nil {
 		return telemetry.RuleTestResult{}, err
 	}
+	defer func() {
+		if closeErr := state.Close(); closeErr != nil && err == nil {
+			result = telemetry.RuleTestResult{}
+			err = closeErr
+		}
+	}()
 	defaults := spec.DefaultRules()
 	rules := []spec.Rule{defaults[0]}
 	for _, r := range input.Config.Rules {
@@ -86,10 +88,11 @@ func rejectionResult(id, name string) telemetry.RuleTestResult {
 }
 
 func evaluateRule(ctx context.Context, input telemetry.RuleTestRequest, r spec.Rule) (telemetry.RuleTestResult, bool, error) {
-	reject, err := routing.BuildRejectQUIC(input.Config, r)
+	apps, err := input.Config.ExpandApps(r.Apps)
 	if err != nil {
 		return telemetry.RuleTestResult{}, false, err
 	}
+	reject := routing.BuildRejectQUICValidated(input.Config, r, apps)
 	if reject != nil {
 		matched, err := matchOptions(ctx, reject, input)
 		if err != nil {
@@ -99,10 +102,7 @@ func evaluateRule(ctx context.Context, input telemetry.RuleTestRequest, r spec.R
 			return rejectionResult(r.ID, r.Name+" (屏蔽 QUIC)"), true, nil
 		}
 	}
-	value, err := routing.Build(input.Config, r)
-	if err != nil {
-		return telemetry.RuleTestResult{}, false, err
-	}
+	value := routing.BuildValidated(input.Config, r, apps)
 	matched := r.ID == "builtin-default"
 	if !matched {
 		matched, err = matchOptions(ctx, value, input)
@@ -114,10 +114,7 @@ func evaluateRule(ctx context.Context, input telemetry.RuleTestRequest, r spec.R
 		return ruleResult(input.Config, r), true, nil
 	}
 	if _, err := netip.ParseAddr(input.Host); err != nil && routing.NeedsResolve(r) {
-		resolve, err := routing.BuildResolve(input.Config, r)
-		if err != nil {
-			return telemetry.RuleTestResult{}, false, err
-		}
+		resolve := routing.BuildResolveValidated(input.Config, r, apps)
 		if resolve != nil {
 			delete(resolve, "server")
 			delete(resolve, "strategy")
@@ -155,14 +152,7 @@ func matchOptions(ctx context.Context, value map[string]any, input telemetry.Rul
 	if err != nil {
 		return false, errors.New("内核无法构造测试规则")
 	}
-	metadata := &adapter.InboundContext{Inbound: ruleTestInbound(input.Config), Network: input.Network, Destination: M.ParseSocksaddr(net.JoinHostPort(input.Host, strconv.Itoa(input.Port))), ProcessInfo: &adapter.ConnectionOwner{ProcessPath: input.App}}
-	if address, err := netip.ParseAddr(input.Host); err != nil {
-		metadata.Domain = input.Host
-	} else if address.Unmap().Is4() {
-		metadata.IPVersion = 4
-	} else {
-		metadata.IPVersion = 6
-	}
+	metadata := testRuleMetadata(ctx, input)
 	matched := rule.Match(metadata)
 	if err := rule.Close(); err != nil {
 		return false, errors.New("规则测试清理失败")

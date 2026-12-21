@@ -2,14 +2,28 @@ package host
 
 import (
 	"context"
-	"net/http"
+	"errors"
 	"path/filepath"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/gofrs/uuid/v5"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/trafficcontrol"
+	C "github.com/sagernet/sing-box/constant"
+	F "github.com/sagernet/sing/common/format"
 )
 
 const connectionsCacheTTL = 450 * time.Millisecond
+
+type trafficController interface {
+	Total() (int64, int64)
+	Connections() []*trafficcontrol.TrackerMetadata
+	Connection(uuid.UUID) trafficcontrol.Tracker
+	CloseAllConnections()
+}
 
 type rawConnectionsPayload struct {
 	UploadTotal   int64           `json:"uploadTotal"`
@@ -53,8 +67,6 @@ func (h *Host) fetchRawConnections(ctx context.Context, running *instance) (*raw
 	}
 	flight := h.connFlight
 	if flight == nil {
-		// Only the host can invalidate the shared request. Each caller may
-		// independently stop waiting without interrupting other callers.
 		upstream, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		flight = &connectionFlight{done: make(chan struct{}), cancel: cancel}
 		flight.payload.generation = h.connCacheGen
@@ -74,11 +86,10 @@ func (h *Host) fetchRawConnections(ctx context.Context, running *instance) (*raw
 }
 
 func (h *Host) loadConnections(ctx context.Context, running *instance, flight *connectionFlight) {
-	flight.err = running.request(ctx, http.MethodGet, "/connections", nil, &flight.payload)
+	generation := flight.payload.generation
+	flight.payload, flight.err = running.snapshotConnections(ctx)
+	flight.payload.generation = generation
 	flight.cancel()
-	if flight.err == nil {
-		flight.payload.topApps = computeTopApps(flight.payload.Connections)
-	}
 	h.mu.Lock()
 	if h.current == running && h.connCacheGen == flight.payload.generation {
 		h.connFlight = nil
@@ -91,6 +102,91 @@ func (h *Host) loadConnections(ctx context.Context, running *instance, flight *c
 	}
 	h.mu.Unlock()
 	close(flight.done)
+}
+
+func (i *instance) snapshotConnections(ctx context.Context) (rawConnectionsPayload, error) {
+	if ctx.Err() != nil {
+		return rawConnectionsPayload{}, errCanceled
+	}
+	if i.traffic == nil {
+		return rawConnectionsPayload{}, errors.New("traffic manager unavailable")
+	}
+	up, down := i.traffic.Total()
+	metadata := i.traffic.Connections()
+	if ctx.Err() != nil {
+		return rawConnectionsPayload{}, errCanceled
+	}
+	payload := rawConnectionsPayload{UploadTotal: up, DownloadTotal: down,
+		Memory: goMemoryBytes(), Connections: make([]rawConnection, 0, len(metadata))}
+	apps := make(topAppAccumulator, min(len(metadata), 32))
+	for _, item := range metadata {
+		if ctx.Err() != nil {
+			return rawConnectionsPayload{}, errCanceled
+		}
+		if item == nil || item.OutboundType == C.TypeDNS {
+			continue
+		}
+		connection := rawConnectionFromTracker(item)
+		payload.Connections = append(payload.Connections, connection)
+		apps.add(connection)
+	}
+	payload.topApps = apps.result()
+	return payload, nil
+}
+
+func rawConnectionFromTracker(item *trafficcontrol.TrackerMetadata) rawConnection {
+	connection := rawConnection{ID: item.ID.String(), Upload: item.Upload.Load(), Download: item.Download.Load(),
+		Start: item.CreatedAt, Chains: slices.Clone(item.Chain), Rule: trackerRule(item.Rule)}
+	connection.Metadata.Network = item.Metadata.Network
+	connection.Metadata.Host = item.Metadata.Domain
+	if connection.Metadata.Host == "" {
+		connection.Metadata.Host = item.Metadata.Destination.Fqdn
+	}
+	connection.Metadata.DestinationIP = item.Metadata.Destination.Addr.String()
+	connection.Metadata.DestinationPort = F.ToString(item.Metadata.Destination.Port)
+	connection.Metadata.ProcessPath = trackerProcessPath(item.Metadata.ProcessInfo)
+	connection.Metadata.InboundName = trackerInbound(item.Metadata)
+	return connection
+}
+
+func trackerRule(rule adapter.Rule) string {
+	if rule == nil {
+		return "final"
+	}
+	return F.ToString(rule, " => ", rule.Action())
+}
+
+func trackerInbound(metadata adapter.InboundContext) string {
+	if metadata.Inbound == "" {
+		return metadata.InboundType
+	}
+	return metadata.InboundType + "/" + metadata.Inbound
+}
+
+func trackerProcessPath(owner *adapter.ConnectionOwner) string {
+	if owner == nil {
+		return ""
+	}
+	path := owner.ProcessPath
+	if path == "" && len(owner.AndroidPackageNames) > 0 {
+		path = owner.AndroidPackageNames[0]
+	}
+	if path == "" && owner.UserId != -1 {
+		return F.ToString(owner.UserId)
+	}
+	if owner.UserName != "" {
+		return F.ToString(path, " (", owner.UserName, ")")
+	}
+	if owner.UserId != -1 {
+		return F.ToString(path, " (", owner.UserId, ")")
+	}
+	return path
+}
+
+func goMemoryBytes() int64 {
+	samples := [2]metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/memory/classes/heap/stacks:bytes"}}
+	metrics.Read(samples[:])
+	return int64(samples[0].Value.Uint64() + samples[1].Value.Uint64())
 }
 
 func (h *Host) invalidateConnectionsLocked() {
@@ -122,12 +218,8 @@ func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
 	if payload.generation != h.connCacheGen {
 		return zeroTraffic(), errCanceled
 	}
-	snapshot := connectionSnapshot{
-		UploadTotal:   payload.UploadTotal,
-		DownloadTotal: payload.DownloadTotal,
-		Memory:        payload.Memory,
-		ActiveConns:   int64(len(payload.Connections)),
-	}
+	snapshot := connectionSnapshot{UploadTotal: payload.UploadTotal, DownloadTotal: payload.DownloadTotal,
+		Memory: payload.Memory, ActiveConns: int64(len(payload.Connections))}
 	if running.proxyTraffic != nil {
 		snapshot.ProxyUploadTotal = running.proxyTraffic.Upload()
 		snapshot.ProxyDownloadTotal = running.proxyTraffic.Download()
@@ -141,28 +233,24 @@ func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
 	return result, nil
 }
 
-func computeTopApps(conns []rawConnection) []AppUsage {
-	if len(conns) == 0 {
-		return nil
+type topAppAccumulator map[string]AppUsage
+
+func (a topAppAccumulator) add(connection rawConnection) {
+	name := strings.TrimSpace(connection.Metadata.ProcessPath)
+	if name != "" {
+		name = filepath.Base(name)
 	}
-	byName := make(map[string]*AppUsage, min(len(conns), 32))
-	for _, c := range conns {
-		name := ""
-		if p := strings.TrimSpace(c.Metadata.ProcessPath); p != "" {
-			name = filepath.Base(p)
-		}
-		bytes := max(int64(0), c.Upload) + max(int64(0), c.Download)
-		entry := byName[name]
-		if entry == nil {
-			byName[name] = &AppUsage{Name: name, TotalBytes: bytes, Conns: 1}
-		} else {
-			entry.TotalBytes += bytes
-			entry.Conns++
-		}
-	}
-	list := make([]AppUsage, 0, len(byName))
-	for _, v := range byName {
-		list = append(list, *v)
+	usage := a[name]
+	usage.Name = name
+	usage.TotalBytes += max(int64(0), connection.Upload) + max(int64(0), connection.Download)
+	usage.Conns++
+	a[name] = usage
+}
+
+func (a topAppAccumulator) result() []AppUsage {
+	list := make([]AppUsage, 0, len(a))
+	for _, usage := range a {
+		list = append(list, usage)
 	}
 	slices.SortFunc(list, func(a, b AppUsage) int {
 		if a.TotalBytes != b.TotalBytes {
@@ -176,10 +264,15 @@ func computeTopApps(conns []rawConnection) []AppUsage {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
-	if len(list) > 5 {
-		list = list[:5]
+	return list[:min(len(list), 5)]
+}
+
+func computeTopApps(conns []rawConnection) []AppUsage {
+	apps := make(topAppAccumulator, min(len(conns), 32))
+	for _, connection := range conns {
+		apps.add(connection)
 	}
-	return list
+	return apps.result()
 }
 
 func (h *Host) updateTraffic(snapshot connectionSnapshot) {
@@ -199,8 +292,6 @@ func (h *Host) updateTrafficAt(snapshot connectionSnapshot, now time.Time) {
 		h.traffic.Up = max(0, int64(float64(snapshot.UploadTotal-h.rateUpload)/seconds))
 		h.traffic.Down = max(0, int64(float64(snapshot.DownloadTotal-h.rateDownload)/seconds))
 		bins := int(now.Unix() - h.sampledAt.Unix())
-		// Two seconds is the regular unfocused cadence. After a gap beyond its scheduling
-		// tolerance, cumulative counters cannot describe the recent per-second history.
 		if elapsed > 3*time.Second {
 			bins = 0
 			h.traffic.Up, h.traffic.Down = 0, 0

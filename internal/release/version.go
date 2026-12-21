@@ -3,7 +3,7 @@ package release
 import "strings"
 
 // Version is injected at build time via -ldflags "-X ferry/internal/release.Version=...".
-var Version = "1.1.0"
+var Version = "1.2.0"
 
 // ChannelForVersion derives the default update channel from a SemVer string.
 // Alpha prereleases map to "alpha", beta/rc prereleases map to "beta", and

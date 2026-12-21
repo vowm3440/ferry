@@ -2,37 +2,45 @@ package host
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	include "ferry/internal/core/boxinclude"
 	"ferry/internal/core/compile"
 	"ferry/internal/spec"
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/trafficcontrol"
+	"github.com/sagernet/sing-box/common/urltest"
+	"github.com/sagernet/sing-box/experimental/clashmode"
 	"github.com/sagernet/sing-box/option"
 	F "github.com/sagernet/sing/common/format"
 	"github.com/sagernet/sing/service"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
-const maxControllerStartAttempts = 3
+type modeController interface {
+	Mode() string
+	SetMode(string)
+}
+
+type networkResetter interface {
+	ResetNetwork(context.Context)
+}
 
 type instance struct {
 	box *box.Box
 	*auxiliaryBridges
 	cancel          context.CancelFunc
-	address         string
-	secret          string
 	mixedPort       uint16
 	defaultProxyTag string
 	resolvers       include.ProbeResolvers
-	client          *http.Client
+	traffic         trafficController
+	mode            modeController
+	history         *urltest.HistoryStorage
+	network         networkResetter
+	probeLatency    func(context.Context, string) (uint16, error)
 	groups          map[string]map[string]bool
 	nodes           map[string]bool
 	ruleLookup      map[string]compile.RuleMeta
@@ -48,131 +56,81 @@ type instanceConfig struct {
 	startupDigest string
 }
 
-func newInstance(config instanceConfig, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, error) {
+func newInstance(config *instanceConfig, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, error) {
 	logs.configure(s.Log.Level, config.nodes, config.bridgeSecrets...)
-	inst, err := startWithControllerRetry(func() (*instance, string, error) {
-		return startInstanceOnce(config, s, logs, cachePath)
-	})
-	if err != nil {
-		if strings.Contains(err.Error(), "bind") || errors.Is(err, syscall.EADDRINUSE) {
-			return nil, userError("内核启动失败，请检查代理端口是否被占用及节点参数")
-		}
-		return nil, err
-	}
-	return inst, nil
+	return startInstanceOnce(config, s, logs, cachePath)
 }
 
-func startWithControllerRetry(startOnce func() (*instance, string, error)) (*instance, error) {
-	var lastErr error
-	for range maxControllerStartAttempts {
-		inst, addr, err := startOnce()
-		if err == nil {
-			return inst, nil
-		}
-		lastErr = err
-		if !isControllerBindError(err, addr) {
-			break
-		}
-	}
-	return nil, lastErr
-}
-
-func isControllerBindError(err error, addr string) bool {
-	if err == nil || addr == "" {
-		return false
-	}
-	msg := err.Error()
-	if !strings.Contains(msg, addr) {
-		return false
-	}
-	lower := strings.ToLower(msg)
-	return errors.Is(err, syscall.EADDRINUSE) ||
-		strings.Contains(lower, "address already in use") ||
-		strings.Contains(lower, "only one usage of each socket address") ||
-		strings.Contains(lower, "bind:")
-}
-
-func startInstanceOnce(config instanceConfig, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, string, error) {
-	address, secret, err := controllerCredentials()
-	if err != nil {
-		return nil, "", err
-	}
+func startInstanceOnce(config *instanceConfig, s spec.RunSpec, logs *logBuffer, cachePath string) (*instance, error) {
 	options := config.options
-	options.Experimental = &option.ExperimentalOptions{
-		ClashAPI: &option.ClashAPIOptions{
-			ExternalController: address, Secret: secret, DefaultMode: s.Mode,
-			AccessControlAllowOrigin: []string{"http://ferry.invalid"},
-		},
-		CacheFile: buildCacheFileOptions(cachePath),
-	}
+	options.Experimental = &option.ExperimentalOptions{ClashAPI: &option.ClashAPIOptions{DefaultMode: s.Mode},
+		CacheFile: buildCacheFileOptions(cachePath, s.DNS.Mode == "fakeip")}
 	resolvers := include.ProbeResolvers{Remote: s.DNS.Remote, Bootstrap: s.DNS.Direct}
 	ctx, cancel := context.WithCancel(include.WithProbeResolvers(service.ExtendContext(include.Context(context.Background())), resolvers))
 	core, err := box.New(box.Options{Context: ctx, Options: options})
-	options = option.Options{} // Release raw InlineOptions rule-sets immediately after router build.
 	if err != nil {
 		cancel()
-		return nil, address, userError("内核配置初始化失败，请检查节点参数")
+		return nil, userError("\u5185\u6838\u914d\u7f6e\u521d\u59cb\u5316\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u8282\u70b9\u53c2\u6570")
 	}
-	// Passing PlatformLogWriter to box.New implicitly enables sing-box's
-	// cache.db. Attach after construction to preserve Ferry's own state source.
+	if config.options.Route != nil {
+		config.options.Route.RuleSet = nil
+	}
+	config.options = option.Options{}
+	options = option.Options{} // Release inline rule sets once the router has built them.
 	core.LogFactory().AttachPlatformWriter(logs)
+	traffic := service.PtrFromContext[trafficcontrol.Manager](ctx)
+	mode := service.PtrFromContext[clashmode.Manager](ctx)
+	history := service.PtrFromContext[urltest.HistoryStorage](ctx)
+	network := service.FromContext[adapter.NetworkManager](ctx)
+	if traffic == nil || mode == nil || history == nil || network == nil {
+		cancel()
+		_ = core.Close()
+		return nil, errors.New("missing in-process Clash services")
+	}
 	proxyTraffic := &proxyTrafficTracker{}
 	if core.Router() != nil {
 		core.Router().AppendTracker(proxyTraffic)
 	}
 	if err := core.Start(); err != nil {
-		cancel() // sing-box Start closes partial instances on failure.
-		if isControllerBindError(err, address) {
-			return nil, address, err
-		}
-		return nil, address, userError("内核启动失败，请检查代理端口是否被占用及节点参数")
+		cancel()
+		return nil, userError("\u5185\u6838\u542f\u52a8\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u8282\u70b9\u53c2\u6570")
 	}
-	inst := &instance{box: core, cancel: cancel, address: address, secret: secret, mixedPort: s.Inbound.MixedPort,
-		defaultProxyTag: compile.DefaultProxy(s), resolvers: resolvers,
-		client: &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}},
-		groups: selectionGroups(s), nodes: nodeSet(s), ruleLookup: buildRuleLookup(core, config.ruleMeta),
-		proxyTraffic: proxyTraffic, started: time.Now(),
+	inst := &instance{box: core, cancel: cancel, mixedPort: s.Inbound.MixedPort,
+		defaultProxyTag: compile.DefaultProxy(s), resolvers: resolvers, traffic: traffic,
+		mode: mode, history: history, network: network, groups: selectionGroups(s), nodes: nodeSet(s),
+		ruleLookup: buildRuleLookup(core, config.ruleMeta), proxyTraffic: proxyTraffic, started: time.Now(),
 	}
-	if err := inst.finishStart(ctx, s, cachePath); err != nil {
-		return nil, address, err
+	if err := inst.finishStart(ctx, s); err != nil {
+		return nil, err
 	}
-	return inst, address, nil
+	return inst, nil
 }
 
-func (i *instance) finishStart(ctx context.Context, s spec.RunSpec, cachePath string) error {
-	if cachePath != "" {
-		syncCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		err := i.request(syncCtx, http.MethodPatch, "/configs", map[string]string{"mode": s.Mode}, nil)
-		cancel()
-		if err != nil {
-			if closeErr := i.close(); closeErr != nil {
-				return userError("内核模式同步及关闭失败，请退出应用后重试")
-			}
-			return userError("内核模式同步失败，请重试")
+func (i *instance) finishStart(ctx context.Context, s spec.RunSpec) error {
+	if i.mode != nil && !strings.EqualFold(i.mode.Mode(), s.Mode) {
+		i.mode.SetMode(s.Mode)
+		if !strings.EqualFold(i.mode.Mode(), s.Mode) {
+			_ = i.close()
+			return errors.New("failed to synchronize cached runtime mode")
 		}
 	}
 	startFallbackSupervisors(ctx, i, s.Groups)
 	return nil
 }
 
-func buildCacheFileOptions(cachePath string) *option.CacheFileOptions {
-	if cachePath == "" || !filepath.IsAbs(cachePath) {
+func buildCacheFileOptions(cachePath string, storeFakeIP bool) *option.CacheFileOptions {
+	if !storeFakeIP || cachePath == "" || !filepath.IsAbs(cachePath) {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o700); err != nil {
 		return nil
 	}
-	return &option.CacheFileOptions{
-		Enabled:     true,
-		Path:        cachePath,
-		StoreFakeIP: true,
-		StoreDNS:    true,
-	}
+	return &option.CacheFileOptions{Enabled: true, Path: cachePath, StoreFakeIP: true}
 }
 
 func buildRuleLookup(core *box.Box, meta []compile.RuleMeta) map[string]compile.RuleMeta {
 	lookup := map[string]compile.RuleMeta{
-		"final": {RuleID: spec.BuiltinDefaultRuleID, RuleName: "默认规则", Kind: "rule"},
+		"final": {RuleID: spec.BuiltinDefaultRuleID, RuleName: "\u9ed8\u8ba4\u89c4\u5219", Kind: "rule"},
 	}
 	if core == nil || core.Router() == nil {
 		return lookup
@@ -198,22 +156,6 @@ func nodeSet(s spec.RunSpec) map[string]bool {
 	return nodes
 }
 
-func controllerCredentials() (string, string, error) {
-	var secret [32]byte
-	if _, err := rand.Read(secret[:]); err != nil {
-		return "", "", errors.New("无法生成内核控制凭据")
-	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return "", "", errors.New("无法分配本机内核控制端口")
-	}
-	address := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		return "", "", errors.New("无法准备本机内核控制端口")
-	}
-	return address, base64.RawURLEncoding.EncodeToString(secret[:]), nil
-}
-
 func selectionGroups(s spec.RunSpec) map[string]map[string]bool {
 	groups := make(map[string]map[string]bool)
 	if len(s.Groups) == 0 {
@@ -236,10 +178,9 @@ func selectionGroups(s spec.RunSpec) map[string]map[string]bool {
 
 func (i *instance) close() error {
 	i.cancel()
-	i.client.CloseIdleConnections()
 	bridgeErr := i.auxiliaryBridges.Close()
 	if err := i.box.Close(); err != nil {
-		return errors.Join(errors.New("内核关闭失败，请退出应用后重试"), bridgeErr)
+		return errors.Join(errors.New("\u5185\u6838\u5173\u95ed\u5931\u8d25\uff0c\u8bf7\u9000\u51fa\u5e94\u7528\u540e\u91cd\u8bd5"), bridgeErr)
 	}
 	return bridgeErr
 }

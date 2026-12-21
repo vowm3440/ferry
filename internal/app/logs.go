@@ -54,8 +54,10 @@ func (s *Session) AppendAppLog(level, message string) {
 
 func (i *inspectionState) trimLogs() {
 	if discard := len(i.logs) - telemetry.LogCapacity; discard > 0 {
-		clear(i.logs[:discard])
-		i.logs = i.logs[discard:]
+		kept := len(i.logs) - discard
+		copy(i.logs, i.logs[discard:])
+		clear(i.logs[kept:])
+		i.logs = i.logs[:kept]
 	}
 }
 

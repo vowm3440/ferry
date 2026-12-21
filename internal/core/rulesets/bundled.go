@@ -1,7 +1,9 @@
 package rulesets
 
 import (
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -118,18 +120,30 @@ func (m *Manager) inspectBundled(item Info) (string, int64, int64) {
 		return "missing", 0, 0
 	}
 	if data, err := m.readPackaged(item.ID); err == nil {
-		if _, err := m.checkedContents(item.ID, data, false); err == nil {
-			return "ready", int64(len(data)), 0
+		if status, size := m.inspectBundledData(item.ID, data, entry); status == "ready" {
+			return status, size, 0
 		}
 	}
 	data, err := bundledFiles.ReadFile("bundled/" + item.ID + ".srs")
 	if err != nil {
 		return "missing", 0, 0
 	}
-	if _, err := m.checkedContents(item.ID, data, false); err != nil {
-		return "invalid", 0, 0
+	if status, size := m.inspectBundledData(item.ID, data, entry); status != "" {
+		return status, size, 0
 	}
-	return "ready", int64(len(data)), 0
+	return "invalid", 0, 0
+}
+
+func (m *Manager) inspectBundledData(id string, data []byte, entry bundledEntry) (string, int64) {
+	digest := sha256.Sum256(data)
+	if hex.EncodeToString(digest[:]) == entry.SHA256 {
+		m.rememberValid(id, data)
+		return "ready", int64(len(data))
+	}
+	if _, err := m.checkedContents(id, data, false); err != nil {
+		return "invalid", 0
+	}
+	return "ready", int64(len(data))
 }
 
 func bundledIdentityMatches(item Info, entry bundledEntry) bool {

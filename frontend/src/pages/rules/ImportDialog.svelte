@@ -1,6 +1,6 @@
 <!--
   导入规则：选择来源格式，粘贴内容或选一个本机文件 → 后端解析出预览（此时什么都没写入）→
-  用户确认后逐条保存。遇到第一条失败就停下，并如实说明已经导入了几条。
+  用户确认后，普通规则通过 rulesSaveMany 批量保存，PPX 通过 commitPPXImport 按预览 token 原子提交所选项目。
   规则文档里可能带有节点凭据：内容只交给后端解析，拿到预览后立即从界面里清掉。
   由父组件用 {#if} 挂载。
 -->
@@ -11,11 +11,13 @@
   import Icon from '../../lib/components/Icon.svelte';
   import Segmented from '../../lib/components/Segmented.svelte';
   import { pickLocalFile, readFileText, utf8Length } from '../../lib/file-pick';
-  import { tr } from '../../lib/i18n/index.svelte';
+  import { i18n, tr } from '../../lib/i18n/index.svelte';
   import { IMPORT_KIND_LABELS, importOutcomeText } from '../../lib/rules-view';
+  import { detectPPXDependencyConflicts, initialPPXSelectedIDs, ppxCommitText } from '../../lib/ppx-view';
   import { rules } from '../../lib/stores/rules.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
   import ImportPreviewList from './ImportPreviewList.svelte';
+  import PPXPreviewPanel from './PPXPreviewPanel.svelte';
 
   interface Props {
     onclose: () => void;
@@ -40,8 +42,11 @@
   let preview = $state.raw<ImportPreview | null>(null);
   /** 这次要写入的规则：预览里的全部，去掉用户拿掉的。 */
   let pending = $state.raw<readonly Rule[]>([]);
+  let selectedPPXIDs = $state.raw<string[]>([]);
 
   const busy = $derived(parsing || saving);
+  const ppxConflicts = $derived(preview?.profile === undefined ? [] : detectPPXDependencyConflicts(preview.profile.items, selectedPPXIDs));
+  const ppxCanCommit = $derived(preview?.profile?.token !== undefined && preview.profile.token !== '' && selectedPPXIDs.length > 0 && ppxConflicts.length === 0);
 
   /** 换了一步之后原来的焦点元素已经不在了：把焦点交给新一步里标了 data-step-focus 的元素。 */
   async function focusStep(): Promise<void> {
@@ -95,8 +100,13 @@
       error = result.message;
       return;
     }
+    if (kind === 'ppx' && result.value.profile === undefined) {
+      error = tr('PPX 预览信息缺失，请重新解析', 'PPX preview details are missing; parse the profile again');
+      return;
+    }
     preview = result.value;
     pending = result.value.rules;
+    selectedPPXIDs = result.value.profile === undefined ? [] : initialPPXSelectedIDs(result.value.profile.items);
     content = '';
     fileName = '';
     void focusStep();
@@ -106,6 +116,7 @@
     if (busy) return;
     preview = null;
     pending = [];
+    selectedPPXIDs = [];
     error = '';
     void focusStep();
   }
@@ -124,9 +135,29 @@
   }
 
   async function confirm(): Promise<void> {
-    if (busy || preview === null || pending.length === 0) return;
+    if (busy || preview === null) return;
     error = '';
     saving = true;
+    if (kind === 'ppx') {
+      const profile = preview.profile;
+      if (profile?.token === undefined || profile.token === '' || selectedPPXIDs.length === 0 || ppxConflicts.length > 0) {
+        saving = false;
+        return;
+      }
+      const result = await rules.commitPPXImport(profile.token, selectedPPXIDs);
+      saving = false;
+      if (result.ok) {
+        toasts.ok(ppxCommitText(result.value, i18n.isEnglish ? 'en' : 'zh'));
+        onclose();
+        return;
+      }
+      error = result.message;
+      return;
+    }
+    if (pending.length === 0) {
+      saving = false;
+      return;
+    }
     const total = pending.length;
     const result = await rules.saveImported(pending);
     saving = false;
@@ -140,13 +171,18 @@
   }
 </script>
 
-<Dialog open title={tr('导入规则', 'Import Rules')} {busy} width={preview === null ? 560 : 720} backdropClose={false} onclose={close}>
+<Dialog open title={tr('导入规则', 'Import Rules')} {busy} width={preview === null ? 560 : kind === 'ppx' ? 960 : 720} backdropClose={false} onclose={close}>
   {#if preview === null}
     <form id="rules-import-form" class="form" novalidate onsubmit={(event) => void parse(event)}>
       <div class="field">
         <span class="label">{tr('来源格式', 'Source Format')}</span>
         <Segmented options={KIND_OPTIONS} value={kind} label={tr('来源格式', 'Source Format')} busy={parsing} onchange={(next) => (kind = next)} />
       </div>
+      {#if kind === 'ppx'}
+        <div class="ppx-note" role="note" aria-label={tr('PPX 导入范围', 'PPX import scope')}>
+          {tr('支持代理、简单代理链和规则；加密密码、复杂链与系统选项会跳过。先预览，确认后原子提交。', 'Proxies, simple chains and rules are supported; encrypted passwords, complex chains and system options are skipped. Preview first, then commit atomically.')}
+        </div>
+      {/if}
       <label class="field">
         <span class="label">{tr('规则内容', 'Rule Content')}</span>
         <textarea class="control mono" data-autofocus data-step-focus name="import-content" rows="9" spellcheck="false" placeholder={placeholders[kind]} bind:value={content} oninput={() => (fileName = '')}></textarea>
@@ -161,7 +197,11 @@
       {/if}
     </form>
   {:else}
-    <ImportPreviewList rules={pending} warnings={preview.warnings} total={preview.rules.length} busy={saving} onremove={(index) => void drop(index)} />
+    {#if kind === 'ppx' && preview.profile !== undefined}
+      <PPXPreviewPanel profile={preview.profile} warnings={preview.warnings} selectedIDs={selectedPPXIDs} conflicts={ppxConflicts} busy={saving} onselectionchange={(ids) => (selectedPPXIDs = ids)} />
+    {:else}
+      <ImportPreviewList rules={pending} warnings={preview.warnings} total={preview.rules.length} busy={saving} onremove={(index) => void drop(index)} />
+    {/if}
     {#if error !== ''}
       <div class="inline-error gap" role="alert"><Icon name="alert" /><span class="selectable">{error}</span></div>
     {/if}
@@ -173,11 +213,15 @@
       <button type="button" class="btn" aria-disabled={busy} onclick={close}>{tr('取消', 'Cancel')}</button>
       <button type="submit" class="btn primary" form="rules-import-form" aria-disabled={busy}>{parsing ? tr('解析中…', 'Parsing…') : tr('解析并预览', 'Parse & Preview')}</button>
     {:else}
-      <span class="muted foot-note">{tr('规则会加在「默认规则」之前；内核运行中会重启一次。', 'Rules are inserted before the final fallback rule; running core restarts once.')}</span>
+      <span class="muted foot-note">{kind === 'ppx' ? tr('所选代理、代理链和规则将作为一个事务提交。', 'Selected proxies, chains and rules are committed as one transaction.') : tr('规则会加在「默认规则」之前；内核运行中会重启一次。', 'Rules are inserted before the final fallback rule; running core restarts once.')}</span>
       <button type="button" class="btn" aria-disabled={busy} onclick={back}>{tr('上一步', 'Back')}</button>
-      <button type="button" class="btn" data-step-focus aria-disabled={busy} onclick={close}>{tr('取消', 'Cancel')}</button>
-      {#if pending.length > 0}
-        <button type="button" class="btn primary" aria-disabled={busy} onclick={() => void confirm()}>
+      <button type="button" class="btn" data-step-focus={kind !== 'ppx' && pending.length === 0 ? '' : undefined} aria-disabled={busy} onclick={close}>{tr('取消', 'Cancel')}</button>
+      {#if kind === 'ppx'}
+        <button type="button" class="btn primary" data-step-focus aria-disabled={busy || !ppxCanCommit} onclick={() => void confirm()}>
+          {saving ? tr('提交中…', 'Committing…') : tr('原子导入 PPX 项目', 'Commit PPX import')}
+        </button>
+      {:else if pending.length > 0}
+        <button type="button" class="btn primary" data-step-focus aria-disabled={busy} onclick={() => void confirm()}>
           {saving ? tr('导入中…', 'Importing…') : tr(`导入 ${pending.length} 条规则`, `Import ${pending.length} Rules`)}
         </button>
       {/if}
@@ -218,5 +262,15 @@
   .foot-note {
     margin-right: auto;
     font-size: 12px;
+  }
+
+  .ppx-note {
+    padding: 9px 11px;
+    border-left: 3px solid var(--accent);
+    border-radius: 0 6px 6px 0;
+    color: var(--text-2);
+    background: var(--accent-soft);
+    font-size: 12px;
+    line-height: 1.5;
   }
 </style>

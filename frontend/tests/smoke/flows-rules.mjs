@@ -31,6 +31,7 @@ fake.s.nodes = [
   { id: 'a', tag: '节点甲', outbound: { type: 'socks', server: '192.0.2.10', server_port: 1080 } },
   { id: 'b', tag: '节点乙', outbound: { type: 'socks', server: '192.0.2.11', server_port: 1080 } },
 ];
+fake.s.groups = [{ id: 'work-group', name: '工作策略', type: 'select', members: ['a', 'b'] }];
 
 const lastCall = (method) => fake.s.log.findLast((item) => item.method === method);
 const countCalls = (method) => fake.s.log.filter((item) => item.method === method).length;
@@ -255,12 +256,23 @@ async function importSection(page) {
 
   await page.clickText('导入', '.page-head button');
   await page.clickText('Proxifier (PPX)', `${DIALOG} [role="radiogroup"][aria-label="来源格式"] button`);
-  await typeInto(page, content, 'DOMAIN,b.example.invalid,REJECT\nIP-CIDR,198.51.100.0/24,DIRECT');
+  const ppxXml = '<ProxifierProfile version="101">SmokeCredentialSentinel</ProxifierProfile>';
+  const commits = countCalls('Rules.CommitPPXImport');
+  const ppxRules = countCalls('Rules.List');
+  const ppxNodes = countCalls('Nodes.List');
+  await typeInto(page, content, ppxXml);
   await page.clickText('解析并预览', FOOT);
-  await summaryHas('解析出 2 条规则');
-  await page.clickText('导入 2 条规则', FOOT);
-  check('R7 全部成功时提示条数并关闭', (await toastHas(page, '已导入 2 条规则')) && (await gone(page, DIALOG)));
-  check('R7 来源格式如实传给后端', lastCall('Rules.Import')?.args[0] === 'ppx' && countCalls('Rules.SaveMany') === batches + 3 && countCalls('Rules.Save') === saves);
+  check('R7 PPX 返回独立结构预览与四区段支持矩阵', (await page.waitFor(`document.querySelectorAll('[data-ppx-section]').length === 4`)) && (await has(page, '[data-ppx-summary]', '总计')) && (await has(page, '[aria-label="PPX 导入项目"]', 'Office relay')));
+  check('R7 PPX 项目仅展示脱敏摘要，不显示原始凭据', !(await page.text(DIALOG)).includes('SmokeCredentialSentinel') && (await has(page, '[aria-label="PPX 导入项目"]', '含认证')));
+  check('R7 PPX 预览阶段只调用 Import，不保存规则或节点', same(lastCall('Rules.Import')?.args, ['ppx', ppxXml]) && countCalls('Rules.CommitPPXImport') === commits && countCalls('Rules.SaveMany') === batches + 2 && fake.s.nodes.length === 2);
+  await page.click(`${DIALOG} input[aria-label="导入「Office SOCKS5」"]`);
+  check('R7 取消依赖代理时高亮具体代理链并阻止提交', (await has(page, `${DIALOG} [role="alert"][aria-label="依赖冲突"]`, 'Office relay')) && (await page.eval(`document.querySelector('[data-ppx-item="chain:200"]')?.classList.contains('conflict') === true`)) && (await page.eval(`document.querySelector('[data-ppx-summary]')?.closest('[role="dialog"]')?.querySelector('button[aria-disabled="true"]') !== null`)) && countCalls('Rules.CommitPPXImport') === commits);
+  await page.click(`${DIALOG} input[aria-label="导入「Office SOCKS5」"]`);
+  check('R7 恢复代理后依赖冲突清除', await gone(page, `${DIALOG} [role="alert"][aria-label="依赖冲突"]`));
+  await page.clickText('原子导入 PPX 项目', FOOT);
+  check('R7 PPX 一次事务写入节点、链和规则并刷新列表', (await toastHas(page, '已导入 4 个节点、1 条代理链、1 条规则')) && (await gone(page, DIALOG)) && fake.s.nodes.length === 6 && fake.s.rules.some((rule) => rule.name === 'Imported application route') && countCalls('Rules.CommitPPXImport') === commits + 1 && countCalls('Rules.SaveMany') === batches + 2 && countCalls('Rules.List') > ppxRules && countCalls('Nodes.List') > ppxNodes);
+  check('R7 PPX 导入规则的目标指向新链节点', fake.s.rules.find((rule) => rule.name === 'Imported application route')?.targetId?.startsWith('ppx-chain-') === true);
+  check('R7 来源格式与 PPX 专用提交入口如实传给后端', lastCall('Rules.Import')?.args[0] === 'ppx' && lastCall('Rules.CommitPPXImport')?.args[0].startsWith('smoke-ppx-') === true && countCalls('Rules.Save') === saves);
 }
 
 async function groupsSection(page) {
@@ -364,6 +376,86 @@ async function removeSection(page, tick) {
   await page.viewport(1180, 780);
 }
 
+async function applicationPickerSection(page, tick) {
+  console.log('\n== R10 按应用快速绑定 ==');
+  await page.click('[data-tab="rules"]');
+  await page.click('[data-quick-app-rule]');
+  await page.waitFor(`document.querySelector(${q(DIALOG)}) !== null`);
+  const search = `${DIALOG} input[type="search"]`;
+  check('R10 大型运行应用列表使用虚拟滚动并将焦点放入搜索框', (await page.eval(`document.activeElement === document.querySelector(${q(search)})`)) && (await page.eval(`document.querySelectorAll('${DIALOG} .app-row').length < 70`)) && (await has(page, `${DIALOG} .list-head`, '70')));
+  await page.key('Tab', { code: 'Tab', vk: 9 });
+  check('R10 Tab 键焦点留在应用选择对话框', await page.eval(`document.querySelector(${q(DIALOG)})?.contains(document.activeElement) === true`));
+  await page.clickText('取消', FOOT);
+  await gone(page, DIALOG);
+
+  async function saveFor(query, processName, action, targetID = '') {
+    await page.click('[data-quick-app-rule]');
+    await page.waitFor(`document.querySelector(${q(DIALOG)}) !== null`);
+    await typeInto(page, search, query);
+    await page.waitFor(`document.querySelectorAll('${DIALOG} .app-row').length > 0`);
+    const clicked = await page.eval(`(() => { const row = [...document.querySelectorAll(${q(`${DIALOG} .app-row`)})].find((item) => item.querySelector('.app-name')?.innerText.trim().toLowerCase() === ${q(processName.toLowerCase())}); if (!row) return false; row.click(); return true; })()`);
+    if (!clicked) throw new Error(`找不到应用：${processName}`);
+    if (action !== 'default') await page.eval(`(() => { const el = document.querySelector(${q(`${DIALOG} .binding select`)}); el.value = ${q(action)}; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    if (action === 'group' || action === 'node') {
+      check(`R10 ${action} 目标用 optgroup 区分策略组和单节点`, await page.eval(`(() => { const labels = [...document.querySelectorAll(${q(`${DIALOG} .binding select optgroup`)})].map((item) => item.label); return labels.includes('策略分组') && labels.includes('单个节点'); })()`));
+      if (targetID !== '') await page.eval(`(() => { const el = [...document.querySelectorAll(${q(`${DIALOG} .binding select`)})][1]; el.value = ${q(targetID)}; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    }
+    await page.click(`${DIALOG} [data-app-save]`);
+    await gone(page, DIALOG);
+    return lastCall('Rules.Save')?.args[0];
+  }
+
+  const defaultRule = await saveFor('chrome.exe', 'chrome.exe', 'default');
+  check('R10 默认代理绑定创建精确应用条件', defaultRule?.action === 'proxy' && defaultRule.targetId === 'proxy' && defaultRule.apps?.length === 1 && defaultRule.apps[0].endsWith('chrome.exe'));
+  const groupRule = await saveFor('cursor.exe', 'cursor.exe', 'group', 'work-group');
+  check('R10 指定策略组绑定', groupRule?.action === 'proxy' && groupRule.targetId === 'work-group' && groupRule.apps?.length === 1);
+  const nodeRule = await saveFor('chrome.exe', 'chrome.exe', 'node', 'a');
+  check('R10 指定单节点绑定', nodeRule?.action === 'proxy' && nodeRule.targetId === 'a' && nodeRule.apps?.length === 1);
+  const directRule = await saveFor('cursor.exe', 'cursor.exe', 'direct');
+  check('R10 直连动作不携带代理目标', directRule?.action === 'direct' && directRule.targetId === undefined && directRule.apps?.length === 1);
+  const blockRule = await saveFor('chrome.exe', 'chrome.exe', 'block');
+  check('R10 拦截动作不携带代理目标', blockRule?.action === 'block' && blockRule.targetId === undefined && blockRule.apps?.length === 1);
+
+  goPage(page, 7);
+  await page.waitFor(`${H1} === '设置'`);
+  await page.waitFor(`document.querySelector('[aria-label="语言"] [role="radio"]:nth-child(2)') !== null`);
+  await page.click('[aria-label="语言"] [role="radio"]:nth-child(2)');
+  await page.waitFor(`${H1} === 'Settings'`);
+  goPage(page, 4);
+  await page.click('[data-quick-app-rule]');
+  await page.waitFor(`document.querySelector(${q(DIALOG)}) !== null`);
+  check('R10 英文界面应用选择器同步翻译并聚焦搜索框', (await has(page, DIALOG, 'Add Rule by Application')) && (await page.eval(`document.activeElement === document.querySelector('${DIALOG} input[type="search"]')`)), await page.text(DIALOG));
+  await page.key('Tab', { code: 'Tab', vk: 9 });
+  check('R10 英文界面键盘焦点仍位于 Dialog 内', await page.eval(`document.querySelector(${q(DIALOG)})?.contains(document.activeElement) === true`));
+  await page.key('Escape', { code: 'Escape', vk: 27 });
+  await gone(page, DIALOG);
+  goPage(page, 7);
+  await page.waitFor(`${H1} === 'Settings'`);
+  await page.waitFor(`document.querySelector('[aria-label="Language"] [role="radio"]:nth-child(1)') !== null`);
+  await page.click('[aria-label="Language"] [role="radio"]:nth-child(1)');
+  await page.waitFor(`${H1} === '设置'`);
+
+  goPage(page, 1);
+  await page.click('[aria-label="启动内核"]');
+  await page.waitFor(`document.querySelector('[aria-label="停止内核"]') !== null`);
+  await tick();
+  const topAppButton = 'button[aria-label="为 code.exe 按应用添加规则"]';
+  await page.waitFor(`document.querySelector(${q(topAppButton)}) !== null`);
+  await page.click(topAppButton);
+  await page.waitFor(`document.querySelector(${q(DIALOG)}) !== null`);
+  await page.waitFor(`document.querySelectorAll('${DIALOG} .app-row').length === 2 || document.querySelector('${DIALOG} .empty') !== null`);
+  const topPickerState = await page.eval(`(() => ({ query: document.querySelector('${DIALOG} input[type="search"]')?.value ?? '', rows: document.querySelectorAll('${DIALOG} .app-row').length, selected: document.querySelectorAll('${DIALOG} .app-row[aria-selected="true"]').length, alert: document.querySelector('${DIALOG} [role="alert"]')?.innerText ?? '' }))()`);
+  check('R10 Top Apps 将应用名作为初始查询且不自动选择同名路径', topPickerState.query === 'code.exe' && topPickerState.rows === 2 && topPickerState.selected === 0 && topPickerState.alert.includes('2 个不同路径'), JSON.stringify({ topPickerState, listCalls: fake.s.log.filter((item) => item.method === 'System.ListRunningApps').slice(-4) }));
+  const pickedPath = 'D:\\Tools\\Code\\code.exe';
+  await page.eval(`(() => { const rows = document.querySelectorAll(${q(`${DIALOG} .app-row`)}); rows[1]?.click(); })()`);
+  await page.waitFor(`document.querySelector('${DIALOG} .selection code')?.innerText === ${q(pickedPath)}`);
+  const savesBeforeTop = countCalls('Rules.Save');
+  await page.click(`${DIALOG} [data-app-save]`);
+  await page.waitFor(`document.querySelector(${q(DIALOG)}) === null`);
+  const topRule = lastCall('Rules.Save')?.args[0];
+  check('R10 Top Apps 同名应用需要人工选择具体完整路径后才绑定', countCalls('Rules.Save') === savesBeforeTop + 1 && topRule?.apps?.[0] === pickedPath && topRule.apps.length === 1, JSON.stringify({ topRule, lastCall: lastCall('Rules.Save') }));
+}
+
 /** 另起一个只公布部分能力的后端，确认没有公布的部分既不渲染也不调用。 */
 async function capsRun(browser, capabilities, title, body) {
   const other = createFakeBackend({ capabilities, extra: [fakeRules] });
@@ -433,6 +525,7 @@ try {
   await groupsSection(page);
   await setsSection(page);
   await removeSection(page, tick);
+  await applicationPickerSection(page, tick);
 
   const known = fake.methodNames();
   const banned = ['System.InstallService', 'System.UninstallService', 'System.RepairService', 'System.SetTun'];

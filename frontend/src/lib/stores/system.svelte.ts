@@ -40,12 +40,14 @@ class SystemStore {
   /** 维护服务与切换 TUN 均可能重启内核，所有入口使用同一互斥条件。 */
   serviceBusy = $derived(this.serviceAction !== '' || this.tunBusy || core.pending !== null || core.transitioning);
   deepLinkRegistered = $state(false);
+  deepLinkLoaded = $state(false);
   deepLinkBusy = $state(false);
   task = $state<SystemTask>('');
 
   #backend: Backend | null = null;
   #stopWatch: (() => void) | null = null;
   #reads = 0;
+  #deepLinkReads = 0;
 
   get attached(): boolean {
     return this.#backend !== null;
@@ -59,9 +61,8 @@ class SystemStore {
         const hasProxy = caps.has(CAP_SYS_PROXY);
         const hasService = caps.has(CAP_SERVICE);
         const hasTun = caps.has(CAP_TUN);
-        const hasDeepLinkReg = caps.has(CAP_DEEPLINK_REGISTER);
         void core.state?.status;
-        if (hasProxy || hasService || hasTun || hasDeepLinkReg) untrack(() => void this.refresh());
+        if (hasProxy || hasService || hasTun) untrack(() => void this.refresh());
       });
     });
   }
@@ -114,19 +115,21 @@ class SystemStore {
           }),
       );
     }
-    if (caps.has(CAP_DEEPLINK_REGISTER)) {
-      tasks.push(
-        backend
-          .deepLinkStatus()
-          .then((registered) => {
-            if (this.#backend === backend && read === this.#reads) this.deepLinkRegistered = registered;
-          })
-          .catch(() => {
-            if (this.#backend === backend && read === this.#reads) this.deepLinkRegistered = false;
-          }),
-      );
-    }
     await Promise.all(tasks);
+  }
+
+  async refreshDeepLinkStatus(): Promise<void> {
+    const backend = this.#backend;
+    if (backend === null || !caps.has(CAP_DEEPLINK_REGISTER)) return;
+    const read = ++this.#deepLinkReads;
+    try {
+      const registered = await backend.deepLinkStatus();
+      if (this.#backend === backend && read === this.#deepLinkReads) this.deepLinkRegistered = registered;
+    } catch {
+      if (this.#backend === backend && read === this.#deepLinkReads) this.deepLinkRegistered = false;
+    } finally {
+      if (this.#backend === backend && read === this.#deepLinkReads) this.deepLinkLoaded = true;
+    }
   }
 
   async setSysProxy(on: boolean): Promise<ActionResult> {
@@ -196,7 +199,7 @@ class SystemStore {
       result = failure(error);
     }
     if (this.#backend !== backend) return result;
-    await this.refresh();
+    await Promise.all([this.refresh(), this.refreshDeepLinkStatus()]);
     if (this.#backend === backend) this.deepLinkBusy = false;
     return result;
   }
@@ -226,6 +229,7 @@ class SystemStore {
     this.#stopWatch = null;
     this.#backend = null;
     this.#reads += 1;
+    this.#deepLinkReads += 1;
     this.proxy = null;
     this.proxyError = '';
     this.proxyBusy = false;
@@ -234,6 +238,7 @@ class SystemStore {
     this.tun = null;
     this.tunBusy = false;
     this.deepLinkRegistered = false;
+    this.deepLinkLoaded = false;
     this.deepLinkBusy = false;
     this.task = '';
   }

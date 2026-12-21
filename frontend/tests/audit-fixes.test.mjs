@@ -2,7 +2,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
-import { estimateLogRowHeight, variableVirtualRange, virtualRange } from '../src/lib/virtual.ts';
+import { buildVariableOffsets, estimateLogRowHeight, variableVirtualRange, virtualRange } from '../src/lib/virtual.ts';
 import { buildGroupViews, regionCode } from '../src/lib/nodes-view.ts';
 import { actionLabel } from '../src/lib/rules-view.ts';
 import { parseCoreState, parseGroup, parseNode, parsePruneResult, parseSettings, parseSubscription, parseTraffic } from '../src/lib/api/parse.ts';
@@ -12,6 +12,9 @@ import { sortConnections } from '../src/lib/conns-view.ts';
 import { isValidMtu, sameSettings } from '../src/lib/settings-view.ts';
 import { createDefaultSettings } from '../src/lib/api/defaults.ts';
 import { mergeEntries } from '../src/lib/logs-view.ts';
+
+const logListSource = readFileSync(new URL('../src/pages/logs/LogList.svelte', import.meta.url), 'utf8');
+const virtualSource = readFileSync(new URL('../src/lib/virtual.ts', import.meta.url), 'utf8');
 
 function relLuminance(hex) {
   const n = Number.parseInt(hex.slice(1), 16);
@@ -71,10 +74,32 @@ test('WCAG AA contrast targets for shipped primary, hover, and muted text in bot
 
 test('virtualRange windows large lists accurately and bypasses small lists', () => {
   assert.deepEqual(virtualRange(30, 0, 400, 40, 5, 60), { start: 0, end: 30, topPx: 0, bottomPx: 0 });
+  assert.ok(virtualRange(51, 0, 400, 40).end < 51);
   const mid = virtualRange(500, 2000, 400, 40, 5, 60);
   // first = 50, visible = 10 -> [45, 65)
   assert.deepEqual(mid, { start: 45, end: 65, topPx: 45 * 40, bottomPx: 435 * 40 });
   assert.deepEqual(virtualRange(0, 0, 400, 40), { start: 0, end: 0, topPx: 0, bottomPx: 0 });
+});
+
+test('variable offsets are reusable and log height counting handles empty and trailing lines', () => {
+  const heights = Array.from({ length: 160 }, (_, index) => (index % 7) + 18);
+  const offsets = buildVariableOffsets(heights);
+  assert.equal(offsets.length, heights.length + 1);
+  assert.equal(offsets[0], 0);
+  assert.equal(offsets[heights.length], heights.reduce((sum, height) => sum + height, 0));
+  assert.deepEqual(
+    variableVirtualRange(heights, 730, 260, 8, 120, offsets),
+    variableVirtualRange(heights, 730, 260, 8, 120),
+  );
+  assert.equal(estimateLogRowHeight('', 80), 22);
+  assert.equal(estimateLogRowHeight('a\n', 80), 44);
+  assert.equal(estimateLogRowHeight('a\n\nb', 80), 66);
+});
+
+test('LogList derives reusable offsets outside the scroll range calculation', () => {
+  assert.match(logListSource, /const rowOffsets = \$derived\(buildVariableOffsets\(rowHeights\)\)/);
+  assert.match(logListSource, /variableVirtualRange\(rowHeights, scrollTop, viewHeight, 18, 50, rowOffsets\)/);
+  assert.doesNotMatch(virtualSource, /message\.split\('\n'\)/);
 });
 
 test('regionCode detects Chinese, English, ISO, and emoji flags', () => {

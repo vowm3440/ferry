@@ -148,11 +148,6 @@ func TestBridgeRuntimeLogRedactsLocalCredentialsAndExecutablePins(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer group.Close()
-	inst, err := newInstance(cfg, s, h.logs, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer inst.close()
 	secrets := []string{s.XrayBridge.SHA256, strings.ToUpper(s.OMHYBridge.SHA256)}
 	for _, out := range cfg.options.Outbounds {
 		if ep, ok := out.Options.(*option.SOCKSOutboundOptions); ok {
@@ -161,6 +156,14 @@ func TestBridgeRuntimeLogRedactsLocalCredentialsAndExecutablePins(t *testing.T) 
 	}
 	if len(secrets) != 6 {
 		t.Fatal("expected two authenticated loopback endpoints")
+	}
+	inst, err := newInstance(&cfg, s, h.logs, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.close()
+	if len(cfg.options.Outbounds) != 0 {
+		t.Fatal("expected newInstance to release cfg.options after box.New")
 	}
 	h.logs.bridgeReporter("Xray")("diagnostic "+strings.Join(secrets, " "), false)
 	for _, entry := range h.logs.snapshot(0, 100) {

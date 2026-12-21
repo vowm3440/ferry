@@ -28,6 +28,7 @@ type Session struct {
 	mu              sync.Mutex
 	remote          Remote
 	config          spec.RunSpec
+	ppxPreviews     *ppxPreviewStore
 	settings        SettingsValue
 	favorites       map[string]bool
 	selected        map[string]string

@@ -1,4 +1,4 @@
-// Package host owns an embedded sing-box instance and its private controller.
+// Package host owns an embedded sing-box instance and its in-process services.
 package host
 
 type State struct {

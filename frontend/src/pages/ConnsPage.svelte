@@ -83,6 +83,7 @@
   </CapGate>
 </section>
 
+{#if confirmingCloseAll}
 <ConfirmDialog
   open={confirmingCloseAll}
   title={tr('关闭全部连接', 'Close All Connections')}
@@ -97,6 +98,7 @@
   onconfirm={() => void closeAll()}
   oncancel={() => (confirmingCloseAll = false)}
 />
+{/if}
 
 <style>
   .search {

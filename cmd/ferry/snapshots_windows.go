@@ -16,35 +16,53 @@ type snapshotCadence struct {
 	healthAt time.Time
 	view     windowView
 	page     string
+	activity snapshotActivity
 }
 
-func sampleInterval(phase windowPhase, page string) time.Duration {
+type snapshotActivity struct {
+	connsActive bool
+	logsActive  bool
+}
+
+func snapshotDemand(activity []snapshotActivity) snapshotActivity {
+	if len(activity) > 0 {
+		return activity[0]
+	}
+	return snapshotActivity{}
+}
+
+func sampleInterval(phase windowPhase, page string, activity ...snapshotActivity) time.Duration {
+	demand := snapshotDemand(activity)
+	if page != "" && page != "overview" && !demand.connsActive && !demand.logsActive {
+		return 3 * time.Second
+	}
 	if phase == windowUnfocused && (page == "" || page == "overview") {
 		return 2 * time.Second
 	}
 	return time.Second
 }
 
-func (s *snapshotCadence) due(v windowView, page string, now time.Time) bool {
+func (s *snapshotCadence) due(v windowView, page string, now time.Time, activity ...snapshotActivity) bool {
+	demand := snapshotDemand(activity)
 	prev := s.view
 	s.view = v
 	if !v.phase.visible() {
 		return false
 	}
-	force := !prev.phase.visible() || v.generation != prev.generation || v.phase == windowFocused && v.epoch != prev.epoch || page != s.page
-	if !force && now.Sub(s.last) < sampleInterval(v.phase, page) {
+	force := !prev.phase.visible() || v.generation != prev.generation || v.phase == windowFocused && v.epoch != prev.epoch || page != s.page || demand != s.activity
+	if !force && now.Sub(s.last) < sampleInterval(v.phase, page, demand) {
 		return false
 	}
-	s.last, s.page = now, page
+	s.last, s.page, s.activity = now, page, demand
 	return true
 }
 
-func (s *snapshotCadence) delay(v windowView, page string) time.Duration {
+func (s *snapshotCadence) delay(v windowView, page string, activity ...snapshotActivity) time.Duration {
 	// Reconcile HWND even if the framework lost a notification.
 	if !v.phase.visible() {
 		return time.Second
 	}
-	return min(time.Second, max(time.Millisecond, time.Until(s.last.Add(sampleInterval(v.phase, page)))))
+	return min(time.Second, max(time.Millisecond, time.Until(s.last.Add(sampleInterval(v.phase, page, activity...)))))
 }
 
 type desktopSnapshots struct {
@@ -76,11 +94,15 @@ func emitSnapshots(ctx context.Context, desktop *application.App, core *app.Core
 func (d *desktopSnapshots) step(ctx context.Context, cadence *snapshotCadence, now time.Time) time.Duration {
 	v := d.controller.snapshot()
 	page := d.session.ActivePage()
+	activity := d.throttle.Activity()
 	old := cadence.view
-	if v.phase.visible() && (v.generation != old.generation || v.epoch != old.epoch && (v.phase == windowFocused || !old.phase.visible())) {
+	windowChanged := v.generation != old.generation
+	focusChanged := v.epoch != old.epoch && (v.phase == windowFocused || !old.phase.visible())
+	activityChanged := activity != cadence.activity
+	if v.phase.visible() && (windowChanged || focusChanged || activityChanged) {
 		d.throttle.ForceNext()
 	}
-	if cadence.due(v, page, now) {
+	if cadence.due(v, page, now, activity) {
 		cadence.healthAt = now
 		state := d.health(ctx)
 		d.poll(ctx, v, page, state)
@@ -88,7 +110,7 @@ func (d *desktopSnapshots) step(ctx context.Context, cadence *snapshotCadence, n
 		cadence.healthAt = now
 		d.health(ctx)
 	}
-	return cadence.delay(v, page)
+	return cadence.delay(v, page, activity)
 }
 
 func (d *desktopSnapshots) health(ctx context.Context) ipc.State {

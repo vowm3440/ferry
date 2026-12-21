@@ -96,3 +96,22 @@ func TestBridgeLogsHideShortAuthenticationFields(t *testing.T) {
 		t.Fatal("short auth value exposed or unrelated text damaged")
 	}
 }
+
+func TestLogRedactorRebuildsConfiguredReplacer(t *testing.T) {
+	buf := newLogBuffer()
+	buf.configure("debug", []spec.ParsedNode{{Fields: map[string]any{
+		"password": "shared-secret",
+		"token":    "shared-secret-long",
+	}}})
+	buf.WriteMessage(log.LevelInfo, "shared-secret-long shared-secret")
+	buf.configure("debug", []spec.ParsedNode{{Fields: map[string]any{"password": "fresh-secret"}}})
+	buf.WriteMessage(log.LevelInfo, "shared-secret fresh-secret")
+
+	entries := buf.snapshot(0, 10)
+	if len(entries) != 2 || strings.Contains(entries[0].Message, "shared-secret") {
+		t.Fatal("overlapping configured secrets were not redacted")
+	}
+	if !strings.Contains(entries[1].Message, "shared-secret") || strings.Contains(entries[1].Message, "fresh-secret") {
+		t.Fatal("reconfiguration did not refresh the secret replacer")
+	}
+}

@@ -210,9 +210,11 @@
     <button type="button" class="btn primary" disabled={busy} onclick={() => void submit()}>{committing ? tr('保存中…', 'Saving…') : tr('保存并应用', 'Save & Apply')}</button>
   {/snippet}
 </Dialog>
+{#if confirmDisable}
 <ConfirmDialog open={confirmDisable} title={tr('禁用 OMHY 桥接？', 'Disable the OMHY bridge?')}
   message={tr('保存后 OMHY 节点将无法连接。原生 Hysteria2 不受影响。', 'Once saved, OMHY nodes will be unavailable. Native Hysteria2 is unaffected.')}
   confirmLabel={tr('确认禁用', 'Disable bridge')} danger {busy} onconfirm={apply} oncancel={() => (confirmDisable = false)} />
+{/if}
 
 <style>
   .bridge, .details { display: grid; gap: 12px; min-width: 0; }

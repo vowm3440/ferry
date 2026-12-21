@@ -10,9 +10,12 @@ import (
 	"ferry/internal/spec"
 )
 
+const MaxImportBytes = 1 << 20
+
 type ImportPreview struct {
-	Rules    []spec.Rule `json:"rules"`
-	Warnings []string    `json:"warnings"`
+	Rules    []spec.Rule       `json:"rules"`
+	Warnings []string          `json:"warnings"`
+	Profile  *PPXImportPreview `json:"profile,omitempty"`
 }
 
 type importedRule struct {
@@ -25,7 +28,7 @@ type importedRule struct {
 // skip the entire source rule, with a warning that never echoes raw input.
 func Import(kind, content string, s spec.RunSpec) (ImportPreview, error) {
 	preview := ImportPreview{Rules: []spec.Rule{}, Warnings: []string{}}
-	if len(content) > spec.MaxBytes {
+	if len(content) > MaxImportBytes {
 		return preview, errors.New("规则内容超过 1 MiB 限制")
 	}
 	content = strings.TrimSpace(strings.TrimPrefix(content, "\ufeff"))
@@ -40,7 +43,7 @@ func Import(kind, content string, s spec.RunSpec) (ImportPreview, error) {
 	case "singbox":
 		items, preview.Warnings, err = importSingbox(content, s)
 	case "ppx":
-		items, preview.Warnings, err = importPPX(content, s)
+		return importPPXPreview(preview, content, s)
 	default:
 		return preview, errors.New("规则导入格式不受支持")
 	}
@@ -68,6 +71,20 @@ func Import(kind, content string, s spec.RunSpec) (ImportPreview, error) {
 			preview.Warnings = append(preview.Warnings, fmt.Sprintf("第 %d 条规则：%s", i+1, item.notice))
 		}
 		preview.Rules = append(preview.Rules, r)
+	}
+	return preview, nil
+}
+
+func importPPXPreview(preview ImportPreview, content string, source spec.RunSpec) (ImportPreview, error) {
+	bundle, err := ParsePPXBundle(content, source)
+	if err != nil {
+		return ImportPreview{}, err
+	}
+	preview.Warnings, preview.Profile = bundle.Warnings, &bundle.Profile
+	for _, item := range bundle.Profile.Items {
+		if rule, ok := bundle.Rules[item.ID]; ok {
+			preview.Rules = append(preview.Rules, rule)
+		}
 	}
 	return preview, nil
 }

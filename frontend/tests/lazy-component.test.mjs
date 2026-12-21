@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as resource from '../src/lib/lazy-component.ts';
+
+const topApps = readFileSync(new URL('../src/pages/overview/TopAppsCard.svelte', import.meta.url), 'utf8');
+const lazyView = readFileSync(new URL('../src/lib/components/LazyView.svelte', import.meta.url), 'utf8');
 
 test('a lazy component shares an in-flight import, retries failure, and reuses the loaded component', async () => {
   let attempts = 0;
@@ -19,4 +23,14 @@ test('a lazy component shares an in-flight import, retries failure, and reuses t
   assert.equal(await load(), component);
   assert.equal(load(), component);
   assert.equal(attempts, 2);
+});
+
+test('overview app picker and lazy dialog fallback stay off the static dialog path', () => {
+  assert.match(topApps, /lazyComponent\(\(\) => import\('\.\.\/rules\/ApplicationPickerDialog\.svelte'\)\)/);
+  assert.doesNotMatch(topApps, /import\s+ApplicationPickerDialog\s+from/);
+  assert.doesNotMatch(lazyView, /import\s+Dialog\s+from/);
+  assert.match(lazyView, /Could not load \$\{title\}/);
+  assert.match(lazyView, /modal\.push\(\)/);
+  assert.match(lazyView, /event\.key === 'Escape'/);
+  assert.match(lazyView, /event\.key !== 'Tab'/);
 });

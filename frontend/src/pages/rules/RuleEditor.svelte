@@ -5,18 +5,21 @@
 -->
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { APP_GROUP_PREFIX, CAP_APP_GROUPS, CAP_RULE_SETS, CUSTOM_RULE_SET_PREFIX, DEFAULT_TARGET_ID } from '../../lib/api';
+  import { APP_GROUP_PREFIX, CAP_APP_GROUPS, CAP_RULE_SETS, CUSTOM_RULE_SET_PREFIX, DEFAULT_TARGET_ID, messageOfError } from '../../lib/api';
   import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import Segmented from '../../lib/components/Segmented.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import { i18n, tr } from '../../lib/i18n/index.svelte';
   import { ruleSetRefs } from '../../lib/rules-validate';
+  import { proxyTargetOptions } from '../../lib/app-picker';
+  import { hasFileDialogs, normalizeDirectoryGlob, pickDirectory, pickOpenFile } from '../../lib/api';
   import { actionOptions, addLine, hasProblems, networkOptions, ruleFromForm, validateRuleForm, type RuleForm, type RuleFormProblems } from '../../lib/rules-view';
   import { caps } from '../../lib/stores/caps.svelte';
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { rules } from '../../lib/stores/rules.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
+  import ApplicationPickerDialog from './ApplicationPickerDialog.svelte';
 
   interface Props {
     /** 打开时的内容；id 为空表示新建。 */
@@ -33,6 +36,7 @@
   let problems = $state.raw<RuleFormProblems>(NO_PROBLEMS);
   let error = $state('');
   let saving = $state(false);
+  let appPickerOpen = $state(false);
 
   const creating = $derived(form.id === '');
   const netOpts = $derived((void i18n.locale, networkOptions()));
@@ -44,6 +48,7 @@
     ...customSets.map((item) => ({ ref: CUSTOM_RULE_SET_PREFIX + item.id, id: item.id, label: item.name })),
   ]);
   const targetIds = $derived([...nodes.list.groups.map((group) => group.id), ...nodes.list.nodes.map((node) => node.id), ...(initial.id ? [initial.targetId] : [])]);
+  const singleNodeOptions = $derived(proxyTargetOptions(nodes.list).nodes);
 
   onMount(() => {
     if (caps.has(CAP_RULE_SETS) && !rules.setsLoaded && !rules.setsLoading) void rules.loadSets(false);
@@ -57,13 +62,12 @@
       { value: DEFAULT_TARGET_ID, label: fallback === undefined ? tr('默认代理', 'Default Proxy') : fallback.name },
       ...groups.filter((group) => group.id !== DEFAULT_TARGET_ID).map((group) => ({ value: group.id, label: group.name })),
     ];
-    if (form.targetId === '' || options.some((option) => option.value === form.targetId)) return options;
-    const node = nodes.list.nodes.find((item) => item.id === form.targetId);
+    if (form.targetId === '' || options.some((option) => option.value === form.targetId) || nodes.list.nodes.some((item) => item.id === form.targetId)) return options;
     return [
       ...options,
       {
         value: form.targetId,
-        label: node === undefined ? tr(`${form.targetId}（暂不可用，已拦截）`, `${form.targetId} (unavailable, blocked)`) : tr(`节点：${node.name}`, `Node: ${node.name}`),
+        label: tr(`${form.targetId}（暂不可用，已拦截）`, `${form.targetId} (unavailable, blocked)`),
       },
     ];
   });
@@ -80,6 +84,24 @@
   function insertGroup(select: HTMLSelectElement): void {
     if (select.value !== '') patch({ appsText: addLine(form.appsText, APP_GROUP_PREFIX + select.value) });
     select.value = '';
+  }
+
+  async function browseExecutable(): Promise<void> {
+    try {
+      const path = await pickOpenFile({ title: tr('选择应用程序', 'Select Application'), kinds: [{ name: tr('可执行文件', 'Executable files'), pattern: '*.exe' }] });
+      if (path !== null) patch({ appsText: addLine(form.appsText, path.replaceAll('/', '\\')) });
+    } catch (cause: unknown) {
+      error = messageOfError(cause);
+    }
+  }
+
+  async function browseAppDirectory(): Promise<void> {
+    try {
+      const path = await pickDirectory({ title: tr('选择应用目录', 'Select Application Directory') });
+      if (path !== null) patch({ appsText: addLine(form.appsText, normalizeDirectoryGlob(path)) });
+    } catch (cause: unknown) {
+      error = messageOfError(cause);
+    }
   }
 
   async function submit(event?: SubmitEvent): Promise<void> {
@@ -122,6 +144,11 @@
       <textarea class="control mono" name="rule-apps" rows="3" spellcheck="false" placeholder={tr('每行一个：进程名（chrome.exe）、完整路径或目录通配符（D:\\SteamLibrary\\*）；留空表示任意', 'One per line: process name (chrome.exe), full path, or folder glob (D:\\SteamLibrary\\*); blank for any')} aria-invalid={problems.apps !== ''} value={form.appsText} oninput={(event) => patch({ appsText: event.currentTarget.value })}></textarea>
       {#if problems.apps !== ''}<span class="hint err" role="alert">{problems.apps}</span>{/if}
     </label>
+    <div class="app-tools" role="group" aria-label={tr('选择应用程序', 'Select applications')}>
+      <button type="button" class="btn sm" onclick={() => (appPickerOpen = true)}><Icon name="search" />{tr('选择运行应用', 'Choose Running App')}</button>
+      <button type="button" class="btn sm" disabled={!hasFileDialogs()} title={!hasFileDialogs() ? tr('文件浏览只在桌面版可用', 'File browsing is available in the desktop app only') : undefined} onclick={() => void browseExecutable()}><Icon name="file" />{tr('浏览 .exe', 'Browse .exe')}</button>
+      <button type="button" class="btn sm" disabled={!hasFileDialogs()} title={!hasFileDialogs() ? tr('目录浏览只在桌面版可用', 'Folder browsing is available in the desktop app only') : undefined} onclick={() => void browseAppDirectory()}><Icon name="folder" />{tr('浏览目录', 'Browse Folder')}</button>
+    </div>
     {#if caps.has(CAP_APP_GROUPS) && rules.groups.length > 0}
       <div class="shortcuts">
         <select class="select" aria-label={tr('插入应用分组', 'Insert app group')} onchange={(event) => insertGroup(event.currentTarget)}>
@@ -170,9 +197,12 @@
         <label class="field grow">
           <span class="label">{tr('代理目标', 'Proxy Target')}</span>
           <select class="select target" name="rule-target" aria-invalid={problems.target !== ''} value={form.targetId === '' ? DEFAULT_TARGET_ID : form.targetId} onchange={(event) => patch({ targetId: event.currentTarget.value })}>
-            {#each targetOptions as option (option.value)}
-              <option value={option.value}>{option.label}</option>
-            {/each}
+            <optgroup label={tr('策略分组', 'Policy Groups')}>
+              {#each targetOptions as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+            </optgroup>
+            <optgroup label={tr('单个节点', 'Individual Nodes')}>
+              {#each singleNodeOptions as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+            </optgroup>
           </select>
           {#if problems.target !== ''}<span class="hint err" role="alert">{problems.target}</span>{/if}
         </label>
@@ -191,6 +221,9 @@
       <div class="inline-error" role="alert"><Icon name="alert" /><span class="selectable">{error}</span></div>
     {/if}
   </form>
+  {#if appPickerOpen}
+    <ApplicationPickerDialog mode="pick" onpick={(value) => patch({ appsText: addLine(form.appsText, value) })} onclose={() => (appPickerOpen = false)} />
+  {/if}
 
   {#snippet footer()}
     <span class="muted foot-note">{tr('保存后立即生效；内核运行中会短暂重启。', 'Applies immediately; running core will briefly restart.')}</span>
@@ -235,6 +268,8 @@
     margin-top: -6px;
     font-size: 12px;
   }
+
+  .app-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -6px; }
 
   .select {
     max-width: 100%;

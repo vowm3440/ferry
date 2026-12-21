@@ -2,40 +2,37 @@ package host
 
 import (
 	"context"
-	"fmt"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
 	"ferry/internal/spec"
+	"github.com/gofrs/uuid/v5"
+	"github.com/sagernet/sing-box/common/trafficcontrol"
+	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/log"
 )
 
-func TestInspectionUsesPrivateControllerAndKnownNodes(t *testing.T) {
-	var closed bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer test-secret" {
-			t.Error("missing controller authorization")
-		}
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/delay"):
-			fmt.Fprint(w, `{"delay":42}`)
-		case r.Method == "DELETE":
-			closed = true
-		case r.URL.Path == "/connections":
-			fmt.Fprint(w, `{"connections":[{"id":"11111111-2222-4333-8444-555555555555","metadata":{"host":"example.com","destinationPort":"443","processPath":"C:\\Apps\\test.exe"},"upload":12,"download":34,"start":"2026-01-01T00:00:00Z","chains":["test"],"rule":"final"}]}`)
-		}
-	}))
-	defer server.Close()
+type testNetworkReset struct{ calls int }
+
+func (f *testNetworkReset) ResetNetwork(context.Context) { f.calls++ }
+
+func TestInspectionUsesInProcessServicesAndKnownNodes(t *testing.T) {
+	metadata := testConnectionMetadata(t, "11111111-2222-4333-8444-555555555555", 12, 34)
+	tracker := &testTrafficTracker{metadata: metadata}
+	traffic := &testTrafficController{metadata: []*trafficcontrol.TrackerMetadata{metadata}, trackers: map[uuid.UUID]trafficcontrol.Tracker{metadata.ID: tracker}}
+	network, history := &testNetworkReset{}, urltest.NewHistoryStorage()
+	running := &instance{traffic: traffic, network: network, history: history, nodes: map[string]bool{"test": true}, probeLatency: func(context.Context, string) (uint16, error) { return 42, nil }}
 	h := New()
-	h.current = &instance{address: strings.TrimPrefix(server.URL, "http://"), secret: "test-secret", client: server.Client(), nodes: map[string]bool{"test": true}}
+	h.current = running
 	ctx := context.Background()
 	delays, err := h.LatencyTest(ctx, []string{"test"})
 	if err != nil || delays["test"] != 42 {
 		t.Fatalf("latency: %v %v", delays, err)
+	}
+	if saved := history.LoadURLTestHistory("test"); saved == nil || saved.Delay != 42 {
+		t.Fatalf("latency history was not recorded: %+v", saved)
 	}
 	if _, err := h.LatencyTest(ctx, []string{"../configs"}); err == nil {
 		t.Fatal("unknown proxy identifier accepted")
@@ -44,11 +41,17 @@ func TestInspectionUsesPrivateControllerAndKnownNodes(t *testing.T) {
 	if err != nil || len(connections) != 1 || connections[0].Port != 443 || connections[0].Up != 12 || connections[0].Process != "test.exe" {
 		t.Fatalf("connections: %+v %v", connections, err)
 	}
-	if err := h.CloseConnection(ctx, connections[0].ID); err != nil || !closed {
+	if err := h.CloseConnection(ctx, connections[0].ID); err != nil {
 		t.Fatal("connection was not closed")
 	}
 	if err := h.CloseConnection(ctx, "../configs"); err == nil {
 		t.Fatal("unsafe connection identifier accepted")
+	}
+	if tracker.closed.Load() != 1 {
+		t.Fatalf("single tracker closed %d times", tracker.closed.Load())
+	}
+	if err := h.CloseConnection(ctx, ""); err != nil || traffic.closed != 1 || network.calls != 1 {
+		t.Fatalf("close all did not reset network: closes=%d resets=%d err=%v", traffic.closed, network.calls, err)
 	}
 }
 
@@ -58,7 +61,7 @@ func TestLogCaptureDoesNotEnablePersistentCoreCache(t *testing.T) {
 	}
 	t.Chdir(t.TempDir())
 	s := spec.Default()
-	s.Nodes = []spec.Node{{ID: "test", Tag: "test", Outbound: []byte(`{"type":"socks","server":"127.0.0.1","server_port":1080}`)}}
+	s.Nodes = []spec.Node{{ID: "test", Tag: "test", Outbound: []byte("{\"type\":\"socks\",\"server\":\"127.0.0.1\",\"server_port\":1080}")}}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +82,7 @@ func TestLogCaptureDoesNotEnablePersistentCoreCache(t *testing.T) {
 
 func TestLogBufferRedactsCredentialsAndBoundsHistory(t *testing.T) {
 	s := spec.Default()
-	s.Nodes = []spec.Node{{ID: "test", Tag: "test", Outbound: []byte(`{"type":"trojan","server":"example.com","server_port":443,"password":"synthetic-password","tls":{"enabled":true}}`)}}
+	s.Nodes = []spec.Node{{ID: "test", Tag: "test", Outbound: []byte("{\"type\":\"trojan\",\"server\":\"example.com\",\"server_port\":443,\"password\":\"synthetic-password\",\"tls\":{\"enabled\":true}}")}}
 	buffer := newLogBuffer()
 	parsed, err := s.ValidateAndParse()
 	if err != nil {

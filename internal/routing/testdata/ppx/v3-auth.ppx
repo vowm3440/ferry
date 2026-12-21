@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ProxifierProfile version="101" platform="Windows" product_id="0" product_minver="3.0" product_maxver="4.99">
+  <Options><NameResolution><Resolve mode="proxy"/></NameResolution><HandleDirectConnections enabled="true"/></Options>
+  <ProxyList>
+    <Proxy id="100" type="SOCKS5"><Address>proxy1.example.com</Address><Port>1080</Port><Label>SOCKS example</Label><Authentication enabled="true"><Username>placeholder-user</Username><Password>placeholder-password==</Password></Authentication></Proxy>
+    <Proxy id="101" type="HTTP"><Address>192.0.2.10</Address><Port>8080</Port><Authentication enabled="true"><Username>placeholder-user</Username><Password>placeholder-password==</Password></Authentication></Proxy>
+    <Proxy id="102" type="HTTPS"><Address>proxy2.example.net</Address><Port>443</Port><Authentication enabled="true"><Username>placeholder-user</Username><Password>placeholder-password==</Password></Authentication></Proxy>
+    <Proxy id="103" type="SOCKS5"><Address>encrypted.example.com</Address><Port>1080</Port><Authentication enabled="true"><Username>placeholder-user</Username><Password encrypted="true">placeholder-encrypted</Password></Authentication></Proxy>
+    <Proxy id="104" type="HTTP"><Address>ntlm.example.com</Address><Port>8080</Port><Authentication enabled="true" type="NTLM"><Username>placeholder-user</Username><Password>placeholder-ntlm</Password></Authentication></Proxy>
+    <Proxy id="105" type="SOCKS4"><Address>legacy.example.org</Address><Port>1080</Port></Proxy>
+    <Proxy id="106" type="SOCKS5"><Address>127.0.0.1</Address><Port>1080</Port></Proxy>
+    <Proxy id="107" type="SOCKS5"><Address>invalid..example</Address><Port>0</Port></Proxy>
+  </ProxyList>
+  <RuleList>
+    <Rule enabled="true"><Name>Localhost</Name><Comment>Ignored placeholder comment</Comment><Targets>127.0.0.1;10.0.0.0/8</Targets><Action type="Direct"/></Rule>
+    <Rule enabled="true"><Name>Default</Name><Applications>Any</Applications><Targets>*</Targets><Action type="Proxy">100</Action></Rule>
+    <Comment>Standalone placeholder note</Comment>
+    <Rule><Name>Unsupported placeholder</Name><Options>unsupported</Options><Action type="Direct"/></Rule>
+  </RuleList>
+</ProxifierProfile>

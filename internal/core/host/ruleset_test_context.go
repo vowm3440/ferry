@@ -16,37 +16,63 @@ import (
 )
 
 type ruleSetContextKey struct{}
-type testRuleSets map[string][]adapter.HeadlessRule
 
-func (h *Host) ruleTestContext(ctx context.Context, s spec.RunSpec) (context.Context, error) {
-	if h.ruleSets != nil && len(s.RuleSets) > 0 {
-		if err := h.ruleSets.SyncCustom(s.RuleSets); err != nil {
-			return nil, err
-		}
-	}
-	sets := testRuleSets{}
-	for _, id := range s.ReferencedRuleSets() {
-		if h.ruleSets == nil {
-			return nil, errors.New("规则集尚未安装")
-		}
-		plain, err := h.ruleSets.Load(id)
-		if err != nil {
-			return nil, errors.New("规则测试需要的离线资源缺失或无效，请先下载规则集")
-		}
-		for _, option := range plain.Rules {
-			rule, err := sbrule.NewHeadlessRule(ctx, option)
-			if err != nil {
-				return nil, errors.New("规则集无法用于测试")
-			}
-			sets[id] = append(sets[id], rule)
-		}
-	}
-	return context.WithValue(ctx, ruleSetContextKey{}, sets), nil
+type testRuleContext struct {
+	host       *Host
+	sets       map[string][]adapter.HeadlessRule
+	metadata   *adapter.InboundContext
+	addressErr error
 }
 
-// Evaluate each set with the core's headless matcher, then replace just that
-// condition by its truth value. This preserves outer OR/AND/invert semantics
-// without requiring a live router or any network activity during simulation.
+func (h *Host) ruleTestContext(ctx context.Context, s spec.RunSpec, input telemetry.RuleTestRequest) (context.Context, *testRuleContext, error) {
+	if h.ruleSets != nil && len(s.RuleSets) > 0 {
+		if err := h.ruleSets.SyncCustom(s.RuleSets); err != nil {
+			return nil, nil, err
+		}
+	}
+	addr, addressErr := netip.ParseAddr(input.Host)
+	metadata := newTestRuleMetadata(s, input, addr, addressErr)
+	state := &testRuleContext{host: h, sets: map[string][]adapter.HeadlessRule{}, metadata: metadata, addressErr: addressErr}
+	return context.WithValue(ctx, ruleSetContextKey{}, state), state, nil
+}
+
+func (s *testRuleContext) Close() error {
+	failed := false
+	for _, rules := range s.sets {
+		for _, rule := range rules {
+			if closer, ok := rule.(interface{ Close() error }); ok && closer.Close() != nil {
+				failed = true
+			}
+		}
+	}
+	if failed {
+		return errors.New("rule test cleanup failed")
+	}
+	return nil
+}
+
+func testRuleMetadata(ctx context.Context, input telemetry.RuleTestRequest) *adapter.InboundContext {
+	if state, ok := ctx.Value(ruleSetContextKey{}).(*testRuleContext); ok {
+		state.metadata.ResetRuleCache()
+		return state.metadata
+	}
+	address, err := netip.ParseAddr(input.Host)
+	return newTestRuleMetadata(input.Config, input, address, err)
+}
+
+func newTestRuleMetadata(s spec.RunSpec, input telemetry.RuleTestRequest, address netip.Addr, addressErr error) *adapter.InboundContext {
+	metadata := &adapter.InboundContext{Inbound: ruleTestInbound(s), Network: input.Network, Destination: M.ParseSocksaddr(net.JoinHostPort(input.Host, strconv.Itoa(input.Port))), ProcessInfo: &adapter.ConnectionOwner{ProcessPath: input.App}}
+	if addressErr != nil {
+		metadata.Domain = input.Host
+	} else if address.Unmap().Is4() {
+		metadata.IPVersion = 4
+	} else {
+		metadata.IPVersion = 6
+	}
+	return metadata
+}
+
+// Replace each rule_set condition with its offline matcher result.
 func resolveTestSets(ctx context.Context, value map[string]any, input telemetry.RuleTestRequest) error {
 	if ids, ok := value["rule_set"].([]string); ok {
 		matched, err := matchTestSets(ctx, ids, input)
@@ -69,25 +95,56 @@ func resolveTestSets(ctx context.Context, value map[string]any, input telemetry.
 }
 
 func matchTestSets(ctx context.Context, ids []string, input telemetry.RuleTestRequest) (bool, error) {
-	sets, _ := ctx.Value(ruleSetContextKey{}).(testRuleSets)
-	_, addressErr := netip.ParseAddr(input.Host)
+	state, _ := ctx.Value(ruleSetContextKey{}).(*testRuleContext)
+	if state == nil {
+		return false, errors.New("offline rule set unavailable for rule test")
+	}
 	for _, id := range ids {
-		rules, ok := sets[id]
-		if !ok {
-			return false, errors.New("规则测试缺少离线规则集")
+		rules, err := state.load(ctx, id)
+		if err != nil {
+			return false, err
 		}
-		if strings.HasPrefix(id, "geoip-") && addressErr != nil {
+		if strings.HasPrefix(id, "geoip-") && state.addressErr != nil {
 			continue
 		}
 		for _, rule := range rules {
-			metadata := &adapter.InboundContext{Network: input.Network, Destination: M.ParseSocksaddr(net.JoinHostPort(input.Host, strconv.Itoa(input.Port)))}
-			if addressErr != nil {
-				metadata.Domain = input.Host
-			}
-			if rule.Match(metadata) && metadata.DeferredIPCIDRMatchGroups == 0 {
+			state.metadata.ResetRuleCache()
+			if rule.Match(state.metadata) && state.metadata.DeferredIPCIDRMatchGroups == 0 {
 				return true, nil
 			}
 		}
 	}
 	return false, nil
+}
+
+func (s *testRuleContext) load(ctx context.Context, id string) ([]adapter.HeadlessRule, error) {
+	if rules, ok := s.sets[id]; ok {
+		return rules, nil
+	}
+	if s.host.ruleSets == nil {
+		return nil, errors.New("rule set not installed")
+	}
+	plain, err := s.host.ruleSets.Load(id)
+	if err != nil {
+		return nil, errors.New("offline rule set missing or invalid")
+	}
+	rules := make([]adapter.HeadlessRule, 0, len(plain.Rules))
+	for _, option := range plain.Rules {
+		rule, err := sbrule.NewHeadlessRule(ctx, option)
+		if err != nil {
+			closeHeadlessRules(rules)
+			return nil, errors.New("rule set cannot be used for testing")
+		}
+		rules = append(rules, rule)
+	}
+	s.sets[id] = rules
+	return rules, nil
+}
+
+func closeHeadlessRules(rules []adapter.HeadlessRule) {
+	for _, rule := range rules {
+		if closer, ok := rule.(interface{ Close() error }); ok {
+			_ = closer.Close()
+		}
+	}
 }

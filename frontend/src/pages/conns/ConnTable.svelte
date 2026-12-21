@@ -7,7 +7,6 @@
   import type { Connection } from '../../lib/api';
   import { formatBytes } from '../../lib/format';
   import { i18n, tr } from '../../lib/i18n/index.svelte';
-  import { ruleNumber } from '../../lib/rules-view';
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { rules } from '../../lib/stores/rules.svelte';
   import { virtualRange } from '../../lib/virtual';
@@ -71,8 +70,9 @@
   let viewHeight = $state(520);
   let hasRightShadow = $state(false);
 
-  const range = $derived(virtualRange(rows.length, scrollTop, viewHeight, ROW_PX, 12, 80));
+  const range = $derived(virtualRange(rows.length, scrollTop, viewHeight, ROW_PX, 12, 50));
   const visibleRows = $derived(rows.slice(range.start, range.end));
+  const ruleNumbers = $derived(new Map(rules.list.map((rule, index) => [rule.id, index + 1] as const)));
 
   function updateScroll(): void {
     if (wrapEl === null) return;
@@ -111,7 +111,7 @@
 
 <div
   class="tbl-wrap conn-wrap"
-  class:virtualized={rows.length > 80}
+  class:virtualized={rows.length > 50}
   class:right-shadow={hasRightShadow}
   bind:this={wrapEl}
   onscroll={updateScroll}
@@ -164,7 +164,7 @@
         {@const outbound = outboundText(conn, outboundNames)}
         {@const rate = rates.get(conn.id)}
         {@const busy = closing.has(conn.id)}
-        {@const hitNo = conn.ruleId ? ruleNumber(rules.list, conn.ruleId) : 0}
+        {@const hitNo = conn.ruleId ? (ruleNumbers.get(conn.ruleId) ?? 0) : 0}
         <tr>
           <td>
             <div class="app" title={conn.processPath || name}>

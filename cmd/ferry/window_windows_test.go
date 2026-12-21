@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"ferry/internal/ipc"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 type fakeManagedWindow struct {
@@ -82,6 +83,19 @@ func TestLightweightWindowControllerLifecycle(t *testing.T) {
 	lastWin.CloseWin()
 	if lastWin.closed != 1 {
 		t.Fatalf("expected quitting to allow real close, closed=%d", lastWin.closed)
+	}
+}
+
+func TestWindowThemeUsesExplicitBootPreference(t *testing.T) {
+	for _, tc := range []struct {
+		preference string
+		want       application.Theme
+	}{
+		{"light", application.Light}, {"dark", application.Dark}, {"system", application.Dark}, {"invalid", application.Dark},
+	} {
+		if got := windowThemeForBootPreference(tc.preference); got != tc.want {
+			t.Fatalf("theme for %q = %v, want %v", tc.preference, got, tc.want)
+		}
 	}
 }
 

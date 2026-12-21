@@ -322,6 +322,7 @@
   {/snippet}
 </Dialog>
 
+{#if confirmDiscard}
 <ConfirmDialog
   open={confirmDiscard}
   title={tr('返回向导表单？', 'Return to the wizard?')}
@@ -332,7 +333,9 @@
   onconfirm={() => { confirmDiscard = false; tab = 'form'; }}
   oncancel={() => (confirmDiscard = false)}
 />
+{/if}
 
+{#if confirmDelete && target !== null}
 <ConfirmDialog
   open={confirmDelete && target !== null}
   title={tr('删除节点', 'Delete Node')}
@@ -343,6 +346,7 @@
   onconfirm={() => void remove()}
   oncancel={() => (confirmDelete = false)}
 />
+{/if}
 
 <style>
   .form {

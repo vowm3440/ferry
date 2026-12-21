@@ -20,6 +20,7 @@ import type {
   LeakReport,
   LogEntry,
   NetworkFingerprint,
+  RunningApp,
   SceneStatus,
   ServiceStatus,
   SysProxyStatus,
@@ -30,7 +31,7 @@ import type {
   VirtualAdapter,
   XrayBinaryInfo,
 } from './types-inspect';
-import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackExportOptions, PackExportReview, PackImportResult, PackPreview, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
+import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackExportOptions, PackExportReview, PackImportResult, PackPreview, PPXCommitResult, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
 import type { ConnectionStreamApi } from './stream';
 
 export type BackendKind = 'wails' | 'demo';
@@ -145,6 +146,8 @@ export interface RulesApi {
   rulesCreateFromConnection(connectionId: string): Promise<Rule>;
   /** 解析外部规则，只返回预览，不写入。kind：clash | singbox | ppx。 */
   rulesImport(kind: string, content: string): Promise<ImportPreview>;
+  /** 原子提交 PPX 预览中的所选项目；校验所有依赖后消费一次性 token。 */
+  rulesCommitPPXImport(token: string, selectedItemIDs: readonly string[]): Promise<PPXCommitResult>;
   /** network 只能是 tcp 或 udp。 */
   rulesTest(application: string, host: string, port: number, network: string): Promise<RuleTestResult>;
   rulesDefaultLazyPreset(): Promise<LazyPresetOptions>;
@@ -202,6 +205,7 @@ export interface SystemApi {
   defaultFakeIpFilter(): Promise<string[]>;
   inspectLeaks(): Promise<LeakReport>;
   listUwpApps(): Promise<UWPApp[]>;
+  listRunningApps(query: string): Promise<RunningApp[]>;
   setUwpLoopback(sids: string[]): Promise<void>;
   inspectXrayBinary(path: string): Promise<XrayBinaryInfo>;
   dhcpIntranetInfo(): Promise<DHCPIntranetInfo[]>;

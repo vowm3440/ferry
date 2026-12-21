@@ -3,13 +3,15 @@
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
-  import type { AppGroup } from '../../lib/api';
+  import { messageOfError, type AppGroup } from '../../lib/api';
   import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import { tr } from '../../lib/i18n/index.svelte';
-  import { parseLines, validateAppGroupForm, type AppGroupProblems } from '../../lib/rules-view';
+  import { hasFileDialogs, normalizeDirectoryGlob, pickDirectory, pickOpenFile } from '../../lib/api';
+  import { addLine, parseLines, validateAppGroupForm, type AppGroupProblems } from '../../lib/rules-view';
   import { rules } from '../../lib/stores/rules.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
+  import ApplicationPickerDialog from './ApplicationPickerDialog.svelte';
 
   interface Props {
     group: AppGroup;
@@ -26,9 +28,28 @@
   let problems = $state.raw<AppGroupProblems>({ name: '', apps: '' });
   let error = $state('');
   let saving = $state(false);
+  let appPickerOpen = $state(false);
 
   function close(): void {
     if (!saving) onclose();
+  }
+
+  async function browseExecutable(): Promise<void> {
+    try {
+      const path = await pickOpenFile({ title: tr('选择应用程序', 'Select Application'), kinds: [{ name: tr('可执行文件', 'Executable files'), pattern: '*.exe' }] });
+      if (path !== null) appsText = addLine(appsText, path.replaceAll('/', '\\'));
+    } catch (cause: unknown) {
+      error = messageOfError(cause);
+    }
+  }
+
+  async function browseAppDirectory(): Promise<void> {
+    try {
+      const path = await pickDirectory({ title: tr('选择应用目录', 'Select Application Directory') });
+      if (path !== null) appsText = addLine(appsText, normalizeDirectoryGlob(path));
+    } catch (cause: unknown) {
+      error = messageOfError(cause);
+    }
   }
 
   async function submit(event: SubmitEvent): Promise<void> {
@@ -66,10 +87,18 @@
         <span class="hint">{tr('最多 256 个；不能引用其它分组。', 'Up to 256 entries; cannot reference other groups.')}</span>
       {/if}
     </label>
+    <div class="app-tools" role="group" aria-label={tr('选择应用程序', 'Select applications')}>
+      <button type="button" class="btn sm" onclick={() => (appPickerOpen = true)}><Icon name="search" />{tr('选择运行应用', 'Choose Running App')}</button>
+      <button type="button" class="btn sm" disabled={!hasFileDialogs()} title={!hasFileDialogs() ? tr('文件浏览只在桌面版可用', 'File browsing is available in the desktop app only') : undefined} onclick={() => void browseExecutable()}><Icon name="file" />{tr('浏览 .exe', 'Browse .exe')}</button>
+      <button type="button" class="btn sm" disabled={!hasFileDialogs()} title={!hasFileDialogs() ? tr('目录浏览只在桌面版可用', 'Folder browsing is available in the desktop app only') : undefined} onclick={() => void browseAppDirectory()}><Icon name="folder" />{tr('浏览目录', 'Browse Folder')}</button>
+    </div>
     {#if error !== ''}
       <div class="inline-error" role="alert"><Icon name="alert" /><span class="selectable">{error}</span></div>
     {/if}
   </form>
+  {#if appPickerOpen}
+    <ApplicationPickerDialog mode="pick" onpick={(value) => (appsText = addLine(appsText, value))} onclose={() => (appPickerOpen = false)} />
+  {/if}
 
   {#snippet footer()}
     <span class="muted foot-note">{tr('保存后立即生效；内核运行中会短暂重启。', 'Applies immediately; running core will briefly restart.')}</span>
@@ -88,6 +117,8 @@
     min-height: 120px;
     font-size: 12.5px;
   }
+
+  .app-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -6px; }
 
   .foot-note {
     margin-right: auto;

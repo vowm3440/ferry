@@ -12,14 +12,11 @@
   import { lazyComponent, type ComponentLoader } from './lib/lazy-component';
   import { caps } from './lib/stores/caps.svelte';
   import { connection } from './lib/stores/connection.svelte';
-  import { conns } from './lib/stores/conns.svelte';
   import { core } from './lib/stores/core.svelte';
   import { deepLink } from './lib/stores/deeplink.svelte';
-  import { logs } from './lib/stores/logs.svelte';
   import { modal } from './lib/stores/modal.svelte';
   import { nav, PAGES, pageTitle, type PageId } from './lib/stores/nav.svelte';
   import { nodes } from './lib/stores/nodes.svelte';
-  import { rules } from './lib/stores/rules.svelte';
   import { scenes } from './lib/stores/scenes.svelte';
   import { settings } from './lib/stores/settings.svelte';
   import { shareRequest } from './lib/stores/share-request.svelte';
@@ -45,6 +42,8 @@
   // 仅用于比较「上一次的值」，不参与渲染，所以不做成响应式状态。
   let lastPage: PageId | null = null;
   let lastStatus: string | null = null;
+  let attachedRulesStore: typeof import('./lib/stores/rules.svelte').rules | null = null;
+  let rulesStoreBackend: typeof connection.backend = null;
 
   const ready = $derived(connection.phase === 'ready');
 
@@ -70,9 +69,6 @@
       void nodes.attach(backend);
       void settings.attach(backend);
       void subs.attach(backend);
-      void rules.attach(backend);
-      void conns.attach(backend);
-      void logs.attach(backend);
       void system.attach(backend);
       scenes.attach(backend);
       deepLink.attach(backend);
@@ -86,10 +82,71 @@
       nodes.detach();
       settings.detach();
       subs.detach();
-      rules.detach();
-      conns.detach();
-      logs.detach();
       system.detach();
+    };
+  });
+
+  $effect(() => {
+    const backend = connection.backend;
+    if (backend === null) return;
+    return () => {
+      if (rulesStoreBackend !== backend) return;
+      attachedRulesStore?.detach();
+      attachedRulesStore = null;
+      rulesStoreBackend = null;
+    };
+  });
+
+  // Page-only stores are imported and attached only while their consumer is mounted.
+  $effect(() => {
+    const backend = connection.backend;
+    const page = nav.current;
+    if (backend === null || (page !== 'rules' && page !== 'conns')) return;
+    let active = true;
+    void import('./lib/stores/rules.svelte').then(({ rules }) => {
+      if (!active || connection.backend !== backend || nav.current !== page) return;
+      if (rulesStoreBackend !== backend) {
+        if (rules.attached) rules.detach();
+        rulesStoreBackend = backend;
+        attachedRulesStore = rules;
+        void rules.attach(backend);
+      }
+      rules.ensureLoaded();
+    });
+    return () => {
+      active = false;
+    };
+  });
+
+  $effect(() => {
+    const backend = connection.backend;
+    if (backend === null || nav.current !== 'conns') return;
+    let active = true;
+    let attachedStore: typeof import('./lib/stores/conns.svelte').conns | null = null;
+    void import('./lib/stores/conns.svelte').then(({ conns }) => {
+      if (!active || connection.backend !== backend || nav.current !== 'conns') return;
+      attachedStore = conns;
+      void conns.attach(backend);
+    });
+    return () => {
+      active = false;
+      attachedStore?.detach();
+    };
+  });
+
+  $effect(() => {
+    const backend = connection.backend;
+    if (backend === null || nav.current !== 'logs') return;
+    let active = true;
+    let attachedStore: typeof import('./lib/stores/logs.svelte').logs | null = null;
+    void import('./lib/stores/logs.svelte').then(({ logs }) => {
+      if (!active || connection.backend !== backend || nav.current !== 'logs') return;
+      attachedStore = logs;
+      void logs.attach(backend);
+    });
+    return () => {
+      active = false;
+      attachedStore?.detach();
     };
   });
 

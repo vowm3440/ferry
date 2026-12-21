@@ -2,10 +2,32 @@
     [string]$ExpectedVersion = '',
     [string]$BinDir = 'bin',
     [switch]$CheckTunIdle,
+    [switch]$CheckTunExitClean,
+    [string]$BaselineJson = '',
+    [string]$AfterJson = '',
+    [switch]$IsolatedVmConfirmed,
+    [switch]$TestOwnedRuntime,
+    [switch]$ReadOnlyHostCheck,
     [switch]$ArtifactOnly
 )
 $ErrorActionPreference = 'Stop'
-if ($CheckTunIdle -and $ArtifactOnly) { throw 'Choose either TUN idle observation or artifact verification.' }
+if (($CheckTunIdle -and $ArtifactOnly) -or ($CheckTunExitClean -and ($CheckTunIdle -or $ArtifactOnly))) { throw 'Choose one machine verification mode.' }
+if ($CheckTunExitClean) {
+    Write-Host '== [Release Gate 3/3] TUN Exit Residual-State Check =='
+    $gateArgs = @{ CheckTunExitClean = $true }
+    if ($BaselineJson) { $gateArgs.BaselineJson = $BaselineJson }
+    if ($AfterJson) { $gateArgs.AfterJson = $AfterJson }
+    if ($IsolatedVmConfirmed) { $gateArgs.IsolatedVmConfirmed = $true }
+    if ($TestOwnedRuntime) { $gateArgs.TestOwnedRuntime = $true }
+    if ($ReadOnlyHostCheck) { $gateArgs.ReadOnlyHostCheck = $true }
+    $gateResult = & (Join-Path $PSScriptRoot 'tun-exit-clean.ps1') @gateArgs
+    if ($gateResult.Status -eq 'PASS') {
+        Write-Host '[PASS] TUN snapshots contain no new runtime residual state.'
+    } else {
+        Write-Host (('[NOT_RUN] Snapshot operation status: {0}' -f $gateResult.Status))
+    }
+    return
+}
 if ($CheckTunIdle) {
     . (Join-Path $PSScriptRoot 'tun-idle.ps1')
     Invoke-TunIdleGate

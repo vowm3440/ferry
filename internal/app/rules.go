@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"slices"
 
@@ -64,11 +62,11 @@ func (r *Rules) Save(ctx context.Context, rule spec.Rule) (spec.Rule, error) {
 		return spec.Rule{}, errors.New("固定规则不可编辑")
 	}
 	if rule.ID == "" {
-		var id [12]byte
-		if _, err := rand.Read(id[:]); err != nil {
-			return spec.Rule{}, errors.New("无法创建规则标识")
+		id, err := newRuleID()
+		if err != nil {
+			return spec.Rule{}, err
 		}
-		rule.ID = "r-" + hex.EncodeToString(id[:])
+		rule.ID = id
 	}
 	err := r.mutate(ctx, func(current []spec.Rule) ([]spec.Rule, error) {
 		for i, v := range current {

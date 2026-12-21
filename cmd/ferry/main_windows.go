@@ -126,7 +126,7 @@ func newDesktopApplication(session *app.Session, profile webViewProfile, shutdow
 			application.NewService(session.RuleSets()), application.NewService(session.Window()),
 			application.NewService(session.Update()), application.NewService(session.Scenes()),
 		},
-		Assets:     application.AssetOptions{Handler: receiver.assets(wrapBootAssets(application.AssetFileServerFS(ui.Assets()), session, profile.legacy))},
+		Assets:     application.AssetOptions{Handler: receiver.assets(wrapBootAssets(application.AssetFileServerFS(ui.Assets()), session, profile.legacy)), DisableLogging: true},
 		Windows:    devToolsOptions(profile.path),
 		OnShutdown: shutdownAll,
 	})
@@ -155,8 +155,9 @@ func runDesktop(session *app.Session, router *ipc.Router, lock *instance.Lock, e
 	session.SetEmitter(func(name string, value any) { desktop.Event.Emit(name, value) })
 	cfg, _ := settings.Get(ctx)
 	startMinimized := opts.serviceHandoff || cfg.StartMinimized && !opts.afterServiceInstall
-	winCtrl = newDesktopWindowController(desktop, startMinimized, cfg.Lightweight && !opts.serviceHandoff, session.SetTelemetryWindow)
-	session.SetViewStateHook(func(page string, _, _ bool) {
+	winCtrl = newDesktopWindowController(desktop, session, startMinimized, cfg.Lightweight && !opts.serviceHandoff, session.SetTelemetryWindow)
+	session.SetViewStateHook(func(page string, connsActive, logsActive bool) {
+		throttle.SetActivity(snapshotActivity{connsActive: connsActive, logsActive: logsActive})
 		if page == "overview" {
 			throttle.ForceNext()
 		}

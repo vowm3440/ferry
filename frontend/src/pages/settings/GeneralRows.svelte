@@ -22,6 +22,10 @@
   const canAutomate = $derived(caps.has(CAP_AUTOMATION));
   const canDeepLinkReg = $derived(caps.has(CAP_DEEPLINK_REGISTER));
 
+  $effect(() => {
+    if (canDeepLinkReg && !system.deepLinkLoaded) void system.refreshDeepLinkStatus();
+  });
+
   function update(patch: Partial<SettingsValue>): void {
     onChange?.({ ...value, ...patch });
   }

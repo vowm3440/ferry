@@ -93,7 +93,7 @@ func TestClashXHTTPWithOptsImportsForXrayBridge(t *testing.T) {
 		"    server: cdn.example.com",
 		"    port: 443",
 		"    uuid: 11111111-1111-1111-1111-111111111111",
-		"    encryption: mlkem768x25519plus.native.0rtt.example",
+		"    encryption: mlkem768x25519plus.native.0rtt.example.com",
 		"    tls: true",
 		"    network: xhttp",
 		"    xhttp-opts:",
@@ -115,7 +115,7 @@ func TestClashXHTTPWithOptsImportsForXrayBridge(t *testing.T) {
 	var ob map[string]any
 	_ = json.Unmarshal(res.Nodes[0].Outbound, &ob)
 	tr, _ := ob["transport"].(map[string]any)
-	if tr["type"] != "xhttp" || tr["path"] != "/xhttp" || tr["host"] != "edge.example.com" || ob["encryption"] != "mlkem768x25519plus.native.0rtt.example" {
+	if tr["type"] != "xhttp" || tr["path"] != "/xhttp" || tr["host"] != "edge.example.com" || ob["encryption"] != "mlkem768x25519plus.native.0rtt.example.com" {
 		t.Fatalf("unexpected XHTTP outbound: %+v", ob)
 	}
 	exported, err := Export(res.Nodes[:1], nil, "clash")
@@ -133,7 +133,7 @@ func TestV060ShadowTLSAndSnellClashImportAndExport(t *testing.T) {
 		"    port: 443",
 		"    version: 3",
 		"    password: stls-password",
-		"    sni: www.bing.com",
+		"    sni: sni.example.com",
 		"  - name: Snell-v4",
 		"    type: snell",
 		"    server: snell.example.com",
@@ -142,7 +142,7 @@ func TestV060ShadowTLSAndSnellClashImportAndExport(t *testing.T) {
 		"    psk: snell-psk",
 		"    obfs-opts:",
 		"      mode: http",
-		"      host: bing.com",
+		"      host: cdn.example.com",
 	}, "\n")
 	res, err := ParseText(yamlText)
 	if err != nil {

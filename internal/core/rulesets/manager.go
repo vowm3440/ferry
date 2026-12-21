@@ -223,6 +223,12 @@ func (m *Manager) checkedContents(id string, data []byte, decode bool) (option.P
 	return rules, err
 }
 
+func (m *Manager) rememberValid(id string, data []byte) {
+	m.mu.Lock()
+	m.metaCache[id] = srsMetaCache{digest: sha256.Sum256(data), version: srsValidationVersion, valid: true}
+	m.mu.Unlock()
+}
+
 // Resolve verifies a local resource and returns its core-owned path without downloading.
 func (m *Manager) Resolve(id string) (string, error) {
 	_, info, err := m.load(id)

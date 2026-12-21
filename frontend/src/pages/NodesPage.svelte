@@ -383,6 +383,7 @@
   </LazyView>
 {/if}
 
+{#if confirmPrune}
 <ConfirmDialog
   open={confirmPrune}
   title={tr('清理超时失效节点', 'Prune Timed-Out Nodes')}
@@ -393,6 +394,7 @@
   onconfirm={() => void pruneTimedOut()}
   oncancel={() => (confirmPrune = false)}
 />
+{/if}
 
 <style>
   .gap {
@@ -434,13 +436,4 @@
     gap: 12px;
   }
 
-  .spin :global(svg.i) {
-    animation: spin 0.9s linear infinite;
-  }
-
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
 </style>

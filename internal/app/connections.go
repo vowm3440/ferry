@@ -22,12 +22,6 @@ func (c *Connections) Pause(_ context.Context, on bool) error {
 	return nil
 }
 
-// ReleaseHiddenCaches drops transient telemetry caches when the GUI hides to tray.
-func (s *Session) ReleaseHiddenCaches() {
-	s.inspection.mu.Lock()
-	s.inspection.previous = nil
-	s.inspection.mu.Unlock()
-}
 func (c *Connections) Snapshot(ctx context.Context) ([]telemetry.Connection, error) {
 	inspector, err := c.session.inspector()
 	if err != nil {
