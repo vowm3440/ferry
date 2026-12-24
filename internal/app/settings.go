@@ -23,7 +23,8 @@ func (v *SettingsValue) UnmarshalJSON(data []byte) error {
 	type plain SettingsValue
 	wire := struct {
 		*plain
-		OMHY *spec.XrayBridgeConfig `json:"omhyBridge"`
+		OMHY        *spec.XrayBridgeConfig `json:"omhyBridge"`
+		AdFiltering json.RawMessage        `json:"adFiltering"`
 	}{plain: (*plain)(v)}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -31,6 +32,14 @@ func (v *SettingsValue) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	v.omhyBridgeOmitted = wire.OMHY == nil
+	v.adFilteringOmitted = wire.AdFiltering == nil
+	if wire.AdFiltering != nil {
+		adDecoder := json.NewDecoder(bytes.NewReader(wire.AdFiltering))
+		adDecoder.DisallowUnknownFields()
+		if err := adDecoder.Decode(&v.AdFiltering); err != nil {
+			return err
+		}
+	}
 	if wire.OMHY != nil {
 		v.OMHYBridge = *wire.OMHY
 	}
@@ -103,6 +112,7 @@ func fromSpec(v SettingsValue, s spec.RunSpec) SettingsValue {
 		Hosts: cloneDNSHosts(s.DNS.Hosts), FakeIPFilter: cloneStrings(s.DNS.FakeIPFilter),
 		AutoDHCPDNS: s.DNS.AutoDHCPDNS,
 	}
+	v.AdFiltering = cloneAdFiltering(s.AdFiltering)
 	v.BlockQUIC = s.Route.BlockQUIC
 	v.BlockWebRTC = s.Route.BlockWebRTC
 	v.DefaultInterface = s.Route.DefaultInterface
@@ -136,6 +146,7 @@ func (s *Settings) Get(context.Context) (SettingsValue, error) {
 	v.DNS.Rules = cloneDNSRules(v.DNS.Rules)
 	v.DNS.Hosts = cloneDNSHosts(v.DNS.Hosts)
 	v.DNS.FakeIPFilter = cloneStrings(v.DNS.FakeIPFilter)
+	v.AdFiltering = cloneAdFiltering(v.AdFiltering)
 	if v.RuleSetUpdateHours == 0 {
 		v.RuleSetUpdateHours = 24
 	}
@@ -196,6 +207,10 @@ func (s *Settings) Set(ctx context.Context, v SettingsValue) error {
 	if v.omhyBridgeOmitted {
 		v.OMHYBridge = next.Config.OMHYBridge
 		v.omhyBridgeOmitted = false
+	}
+	if v.adFilteringOmitted {
+		v.AdFiltering = cloneAdFiltering(next.Config.AdFiltering)
+		v.adFilteringOmitted = false
 	}
 	if v.Theme != next.Settings.Theme {
 		next.BootPreferences.ThemeChosen = true
@@ -277,6 +292,7 @@ func normalizeSettingsInput(v SettingsValue) SettingsValue {
 	v.DNS.Rules = cloneDNSRules(v.DNS.Rules)
 	v.DNS.Hosts = cloneDNSHosts(v.DNS.Hosts)
 	v.DNS.FakeIPFilter = cloneStrings(v.DNS.FakeIPFilter)
+	v.AdFiltering = cloneAdFiltering(v.AdFiltering)
 	v.DefaultInterface = strings.TrimSpace(v.DefaultInterface)
 	for _, bridge := range []*spec.XrayBridgeConfig{&v.XrayBridge, &v.OMHYBridge} {
 		bridge.BinaryPath = strings.TrimSpace(bridge.BinaryPath)
@@ -322,8 +338,21 @@ func applySettingsToConfig(config spec.RunSpec, v SettingsValue) spec.RunSpec {
 		dns.Mode = "fakeip"
 	}
 	config.DNS = dns
+	config.AdFiltering = cloneAdFiltering(v.AdFiltering)
 	config.Log.Level = v.LogLevel
 	return config
+}
+
+func cloneAdFiltering(value *spec.AdFilteringConfig) *spec.AdFilteringConfig {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	copy.Categories = slices.Clone(value.Categories)
+	copy.AllowDomains = slices.Clone(value.AllowDomains)
+	copy.CustomBlockDomains = slices.Clone(value.CustomBlockDomains)
+	copy.CustomLists = slices.Clone(value.CustomLists)
+	return &copy
 }
 
 func (s *Settings) commitSettingsWithAutoStart(next savedSession, autoStart bool) error {

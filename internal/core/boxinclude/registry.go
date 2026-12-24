@@ -55,6 +55,7 @@ func OutboundRegistry() *outbound.Registry {
 	registry := outbound.NewRegistry()
 	direct.RegisterOutbound(registry)
 	block.RegisterOutbound(registry)
+	registerAdBlockRejectOutbound(registry)
 	group.RegisterSelector(registry)
 	registerPublicURLTest(registry)
 	socks.RegisterOutbound(registry)
@@ -86,5 +87,6 @@ func DNSTransportRegistry() *dns.TransportRegistry {
 	hosts.RegisterTransport(registry)
 	local.RegisterTransport(registry)
 	fakeip.RegisterTransport(registry)
+	registerAdBlockDNSTransport(registry)
 	return registry
 }

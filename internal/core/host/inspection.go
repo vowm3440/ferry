@@ -2,11 +2,11 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -15,6 +15,7 @@ import (
 	"ferry/internal/telemetry"
 	"github.com/gofrs/uuid/v5"
 	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/protocol/group"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -164,17 +165,17 @@ type rawConnection struct {
 		Network         string `json:"network"`
 		Host            string `json:"host"`
 		DestinationIP   string `json:"destinationIP"`
-		DestinationPort string `json:"destinationPort"`
+		DestinationPort uint16 `json:"destinationPort"`
 		ProcessPath     string `json:"processPath"`
 		InboundName     string `json:"inboundName"`
 		SourceInbound   string `json:"sourceInbound"`
 		Type            string `json:"type"`
 	} `json:"metadata"`
-	Upload   int64     `json:"upload"`
-	Download int64     `json:"download"`
-	Start    time.Time `json:"start"`
-	Chains   []string  `json:"chains"`
-	Rule     string    `json:"rule"`
+	Upload   int64        `json:"upload"`
+	Download int64        `json:"download"`
+	Start    time.Time    `json:"start"`
+	Chains   []string     `json:"chains"`
+	Rule     adapter.Rule `json:"-"`
 }
 
 func (h *Host) Connections(ctx context.Context) ([]telemetry.Connection, error) {
@@ -186,36 +187,92 @@ func (h *Host) Connections(ctx context.Context) ([]telemetry.Connection, error) 
 	if err != nil {
 		return nil, err
 	}
-	if len(payload.Connections) > 10000 {
+	if payload.active > 10000 {
 		return nil, userError("连接数量超过显示限制")
 	}
-	result := make([]telemetry.Connection, 0, len(payload.Connections))
-	for _, c := range payload.Connections {
-		item, err := mapRawConnection(c, i.ruleLookup)
-		if err != nil {
-			return nil, err
+	return payload.projectedConnections(i.ruleLookup)
+}
+
+type connectionProjection struct {
+	once       sync.Once
+	jsonOnce   sync.Once
+	items      []telemetry.Connection
+	chainArena []string
+	jsonBytes  []byte
+	err        error
+	jsonErr    error
+}
+
+func (payload *rawConnectionsPayload) projectedConnections(lookup map[adapter.Rule]compile.RuleMeta) ([]telemetry.Connection, error) {
+	projection := payload.ensureProjection(lookup)
+	if projection.err != nil {
+		return nil, projection.err
+	}
+	result := slices.Clone(projection.items)
+	chainArena := slices.Clone(projection.chainArena)
+	chainIndex := 0
+	for index := range result {
+		chainLen := len(result[index].Chain)
+		if chainLen == 0 {
+			result[index].Chain = []string{}
+			continue
 		}
-		result = append(result, item)
+		result[index].Chain = chainArena[chainIndex : chainIndex+chainLen : chainIndex+chainLen]
+		chainIndex += chainLen
 	}
 	return result, nil
 }
 
-func mapRawConnection(c rawConnection, lookup map[string]compile.RuleMeta) (telemetry.Connection, error) {
-	port, err := strconv.Atoi(c.Metadata.DestinationPort)
-	if err != nil || port < 0 || port > 65535 {
-		return telemetry.Connection{}, errors.New("连接端口无效")
+func (payload *rawConnectionsPayload) ensureProjection(lookup map[adapter.Rule]compile.RuleMeta) *connectionProjection {
+	projection := payload.projection
+	projection.once.Do(func() {
+		projection.items, projection.chainArena, projection.err = payload.mapConnections(lookup)
+	})
+	return projection
+}
+
+func (payload *rawConnectionsPayload) mapConnections(lookup map[adapter.Rule]compile.RuleMeta) ([]telemetry.Connection, []string, error) {
+	chainCount := 0
+	for _, connection := range payload.connections {
+		if connection.metadata != nil && connection.metadata.OutboundType != C.TypeDNS {
+			chainCount += len(connection.metadata.Chain)
+		}
 	}
+	result := make([]telemetry.Connection, 0, payload.active)
+	chainArena := make([]string, 0, chainCount)
+	for _, connection := range payload.connections {
+		if connection.metadata == nil || connection.metadata.OutboundType == C.TypeDNS {
+			continue
+		}
+		chainStart := len(chainArena)
+		chainArena = append(chainArena, connection.metadata.Chain...)
+		item, err := mapRawConnectionWithChain(rawConnectionFromTracker(connection.metadata, connection.upload, connection.download), lookup, chainArena[chainStart:])
+		if err != nil {
+			return nil, nil, err
+		}
+		result = append(result, item)
+	}
+	return result, chainArena, nil
+}
+
+func mapRawConnection(c rawConnection, lookup map[adapter.Rule]compile.RuleMeta) (telemetry.Connection, error) {
+	return mapRawConnectionWithChain(c, lookup, slices.Clone(c.Chains))
+}
+
+func mapRawConnectionWithChain(c rawConnection, lookup map[adapter.Rule]compile.RuleMeta, chain []string) (telemetry.Connection, error) {
+	port := int(c.Metadata.DestinationPort)
 	inbound := c.Metadata.InboundName
 	if inbound == "" {
 		inbound = c.Metadata.SourceInbound
 	}
+	ruleDetail := trackerRule(c.Rule)
 	item := telemetry.Connection{
 		ID: c.ID, ProcessPath: c.Metadata.ProcessPath, Host: c.Metadata.Host, Port: port,
-		Network: c.Metadata.Network, Inbound: inbound, RuleName: c.Rule, Action: "proxy",
-		Chain: slices.Clone(c.Chains), Up: c.Upload, Down: c.Download, StartAt: c.Start.UnixMilli(),
+		Network: c.Metadata.Network, Inbound: inbound, RuleName: ruleDetail, Action: "proxy",
+		Chain: chain, Up: c.Upload, Down: c.Download, StartAt: c.Start.UnixMilli(),
 	}
 	if attr, ok := lookup[c.Rule]; ok {
-		item.RuleID, item.RuleName, item.RuleDetail = attr.RuleID, attr.RuleName, c.Rule
+		item.RuleID, item.RuleName, item.RuleDetail = attr.RuleID, attr.RuleName, ruleDetail
 	}
 	if item.ProcessPath != "" {
 		item.Process = filepath.Base(item.ProcessPath)
@@ -236,6 +293,29 @@ func mapRawConnection(c rawConnection, lookup map[string]compile.RuleMeta) (tele
 		item.Action = "block"
 	}
 	return item, nil
+}
+
+func (h *Host) ConnectionsJSON(ctx context.Context) ([]byte, error) {
+	i := h.active()
+	if i == nil {
+		return []byte("[]"), nil
+	}
+	payload, err := h.fetchRawConnections(ctx, i)
+	if err != nil {
+		return nil, err
+	}
+	if payload.active > 10000 {
+		return nil, userError("连接数量超过显示限制")
+	}
+	projection := payload.ensureProjection(i.ruleLookup)
+	if projection.err != nil {
+		return nil, projection.err
+	}
+	projection.jsonOnce.Do(func() { projection.jsonBytes, projection.jsonErr = json.Marshal(projection.items) })
+	if projection.jsonErr != nil {
+		return nil, projection.jsonErr
+	}
+	return slices.Clone(projection.jsonBytes), nil
 }
 
 func (h *Host) CloseConnection(ctx context.Context, id string) error {

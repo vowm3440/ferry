@@ -13,6 +13,15 @@ SagerNet/sing-geoip, and MetaCubeX/meta-rules-dat. Their source project and
 license are recorded per asset in internal/core/rulesets/bundled/manifest.json.
 The bundled rule data is distributed under the listed upstream license terms.
 
+The ad-filter domain lists ads-privacy.srs and ads-malware.srs are compiled
+from uBlockOrigin/uAssets privacy.txt and badware.txt. ads-annoyances.srs is
+compiled from hagezi/dns-blocklists native.winoffice.txt, and ads-cn.srs is
+compiled from AdguardTeam/AdGuardFilters filter_224_Chinese/filter.txt. These
+uBlockOrigin/uAssets and AdguardTeam/AdGuardFilters distribute their relevant
+data under GPL-3.0. hagezi/dns-blocklists is distributed under MIT. Source URLs,
+project names, licenses, hashes and packaged sizes are listed in the bundled
+rule-set manifest.
+
 Bundled oh-my-hysteria (v1.4.1, optional companion binary) is an upstream
 auxiliary Hysteria2-extension client licensed under MIT-0 / MIT. Ferry is an
 independent project and is not affiliated with oh-my-hysteria.

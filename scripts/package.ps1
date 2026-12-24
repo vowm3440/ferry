@@ -1,4 +1,4 @@
-param([string]$Version = '1.2.0', [string]$BinDir = 'bin', [string]$OutDir = 'dist', [switch]$SkipBuild, [switch]$SkipSmoke, [switch]$Force)
+param([string]$Version = '1.3.0', [string]$BinDir = 'bin', [string]$OutDir = 'dist', [switch]$SkipBuild, [switch]$SkipSmoke, [switch]$Force)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid package version.' }
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -26,11 +26,21 @@ try {
     $guiExe = Join-Path $resolvedBin 'Ferry.exe'
     $coreExe = Join-Path $resolvedBin 'ferry-core.exe'
     $ruleSetTarget = Join-Path $resolvedBin 'rulesets'
+    $bundledRuleSets = Join-Path $projectRoot 'internal\core\rulesets\bundled'
+    $manifestPath = Join-Path $bundledRuleSets 'manifest.json'
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $expectedRuleSetIDs = @($manifest.ruleSets | ForEach-Object { [string]$_.id })
+    if ($expectedRuleSetIDs.Count -eq 0 -or @($expectedRuleSetIDs | Sort-Object -Unique).Count -ne $expectedRuleSetIDs.Count) {
+        throw 'Bundled rule-set manifest must contain unique IDs.'
+    }
+    function Test-RuleSetFilesMatchManifest($files, $expectedIDs) {
+        $actualIDs = @($files | ForEach-Object { $_.BaseName })
+        return $actualIDs.Count -eq $expectedIDs.Count -and @($expectedIDs | Where-Object { $_ -notin $actualIDs }).Count -eq 0
+    }
     $packagedRuleSets = @(Get-ChildItem -LiteralPath $ruleSetTarget -Filter '*.srs' -File -ErrorAction SilentlyContinue)
-    if ($packagedRuleSets.Count -ne 14) {
-        $bundledRuleSets = Join-Path $projectRoot 'internal\core\rulesets\bundled'
+    if (-not (Test-RuleSetFilesMatchManifest $packagedRuleSets $expectedRuleSetIDs)) {
         $sourceRuleSets = @(Get-ChildItem -LiteralPath $bundledRuleSets -Filter '*.srs' -File -ErrorAction SilentlyContinue)
-        if ($sourceRuleSets.Count -eq 14) {
+        if (Test-RuleSetFilesMatchManifest $sourceRuleSets $expectedRuleSetIDs) {
             New-Item -ItemType Directory -Path $ruleSetTarget -Force | Out-Null
             foreach ($ruleSetFile in $sourceRuleSets) {
                 Copy-Item -LiteralPath $ruleSetFile.FullName -Destination $ruleSetTarget -Force
@@ -38,7 +48,9 @@ try {
             $packagedRuleSets = @(Get-ChildItem -LiteralPath $ruleSetTarget -Filter '*.srs' -File -ErrorAction SilentlyContinue)
         }
     }
-    if ($packagedRuleSets.Count -ne 14) { throw "Expected 14 packaged rule sets in $resolvedBin\rulesets." }
+    if (-not (Test-RuleSetFilesMatchManifest $packagedRuleSets $expectedRuleSetIDs)) {
+        throw "Packaged rule-set files do not match the manifest in $resolvedBin\rulesets."
+    }
     foreach ($required in @($guiExe,$coreExe,'LICENSE','NOTICE','README.md')) {
         if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Missing package input: $required" }
     }

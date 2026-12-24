@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -25,47 +26,55 @@ var (
 )
 
 type logBuffer struct {
+	redaction atomic.Pointer[logRedactor]
+	mu        sync.Mutex
+	source    string
+	entries   []telemetry.LogEntry
+	start     int
+	seq       int64
+}
+
+type logRedactor struct {
 	secretReplacer *strings.Replacer
-	mu             sync.Mutex
-	source         string
-	entries        []telemetry.LogEntry
-	start          int
-	seq            int64
 	secrets        []string
 	shortSecrets   map[string]bool
 	level          log.Level
 }
 
-func newLogBuffer() *logBuffer { return &logBuffer{level: log.LevelInfo, source: rand.Text()} }
-
-func (b *logBuffer) configure(levelName string, nodes []spec.ParsedNode, bridgeSecrets ...string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.secrets = nil
-	b.shortSecrets = nil
-	if level, err := log.ParseLevel(levelName); err == nil {
-		b.level = level
-	}
-	seen := make(map[string]bool)
-	for _, secret := range bridgeSecrets {
-		b.recordSecret(secret, seen)
-	}
-	for _, node := range nodes {
-		b.collectSecretsValue(node.Fields, seen)
-	}
-	sort.Slice(b.secrets, func(i, j int) bool { return len(b.secrets[i]) > len(b.secrets[j]) })
-	replacements := make([]string, 0, len(b.secrets)*2)
-	for _, secret := range b.secrets {
-		replacements = append(replacements, secret, "[凭据已隐藏]")
-	}
-	if len(b.secrets) == 0 {
-		b.secretReplacer = nil
-	} else {
-		b.secretReplacer = strings.NewReplacer(replacements...)
-	}
+func newLogBuffer() *logBuffer {
+	b := &logBuffer{source: rand.Text()}
+	b.redaction.Store(&logRedactor{level: log.LevelInfo})
+	return b
 }
 
-func (b *logBuffer) collectSecretsValue(v any, seen map[string]bool) {
+func (b *logBuffer) configure(levelName string, nodes []spec.ParsedNode, bridgeSecrets ...string) {
+	level, levelErr := log.ParseLevel(levelName)
+	next := &logRedactor{level: level}
+	seen := make(map[string]bool)
+	for _, secret := range bridgeSecrets {
+		next.recordSecret(secret, seen)
+	}
+	for _, node := range nodes {
+		next.collectSecretsValue(node.Fields, seen)
+	}
+	sort.Slice(next.secrets, func(i, j int) bool { return len(next.secrets[i]) > len(next.secrets[j]) })
+	replacements := make([]string, 0, len(next.secrets)*2)
+	for _, secret := range next.secrets {
+		replacements = append(replacements, secret, "[凭据已隐藏]")
+	}
+	if len(next.secrets) > 0 {
+		next.secretReplacer = strings.NewReplacer(replacements...)
+		next.secretReplacer.Replace("") // Build the immutable trie before publication.
+	}
+	b.mu.Lock()
+	if levelErr != nil {
+		next.level = b.redaction.Load().level
+	}
+	b.redaction.Store(next)
+	b.mu.Unlock()
+}
+
+func (b *logRedactor) collectSecretsValue(v any, seen map[string]bool) {
 	switch typed := v.(type) {
 	case map[string]any:
 		for key, value := range typed {
@@ -95,7 +104,7 @@ func isSecretField(key string) bool {
 	return false
 }
 
-func (b *logBuffer) recordSecret(secret string, seen map[string]bool) {
+func (b *logRedactor) recordSecret(secret string, seen map[string]bool) {
 	if secret == "" || seen[secret] {
 		return
 	}
@@ -110,7 +119,10 @@ func (b *logBuffer) recordSecret(secret string, seen map[string]bool) {
 	b.secrets = append(b.secrets, secret)
 }
 
-func (b *logBuffer) redactMessage(message string) string {
+func (b *logRedactor) redactMessage(message string) string {
+	if len(message) < 64 && b.secretReplacer == nil && len(b.shortSecrets) == 0 && !strings.Contains(message, "://") {
+		return message
+	}
 	if strings.Contains(message, "://") {
 		message = logURL.ReplaceAllString(message, "[地址已隐藏]")
 	}
@@ -149,17 +161,29 @@ func (b *logBuffer) bridgeReporter(name string) func(string, bool) {
 }
 
 func (b *logBuffer) WriteMessage(level log.Level, message string) {
+	for {
+		snapshot := b.redaction.Load()
+		if level > snapshot.level {
+			return
+		}
+		redacted := snapshot.redactMessage(message)
+		if len(redacted) > 1024 {
+			redacted = redacted[:1024]
+			for !utf8.ValidString(redacted) {
+				redacted = redacted[:len(redacted)-1]
+			}
+		}
+		if b.commitMessage(snapshot, level, redacted) {
+			return
+		}
+	}
+}
+
+func (b *logBuffer) commitMessage(snapshot *logRedactor, level log.Level, message string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if level > b.level {
-		return
-	}
-	message = b.redactMessage(message)
-	if len(message) > 1024 {
-		message = message[:1024]
-		for !utf8.ValidString(message) {
-			message = message[:len(message)-1]
-		}
+	if b.redaction.Load() != snapshot {
+		return false
 	}
 	b.seq++
 	entry := telemetry.LogEntry{Seq: b.seq, Time: time.Now().UnixMilli(), Level: log.FormatLevel(level), Message: message}
@@ -169,6 +193,15 @@ func (b *logBuffer) WriteMessage(level log.Level, message string) {
 		b.entries[b.start] = entry
 		b.start = (b.start + 1) % telemetry.LogCapacity
 	}
+	return true
+}
+
+func (b *logBuffer) setLevel(level log.Level) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	next := *b.redaction.Load()
+	next.level = level
+	b.redaction.Store(&next)
 }
 
 func (b *logBuffer) snapshot(after int64, limit int) []telemetry.LogEntry {
@@ -191,7 +224,12 @@ func (b *logBuffer) page(q telemetry.LogPageRequest) (telemetry.LogPage, error) 
 	} else if q.Source != "" && q.Source != b.source {
 		q.After = 0
 	}
-	for i := max(q.After-p.Oldest+1, 0); i < int64(len(b.entries)) && p.Oldest+i <= p.High && len(p.Entries) < q.Limit; i++ {
+	start := max(q.After-p.Oldest+1, 0)
+	count := max(int64(len(b.entries))-start, 0)
+	count = min(count, max(p.High-p.Oldest-start+1, 0))
+	count = min(count, int64(q.Limit))
+	p.Entries = make([]telemetry.LogEntry, 0, int(count))
+	for i := start; i < start+count; i++ {
 		p.Entries = append(p.Entries, b.entries[(b.start+int(i))%len(b.entries)])
 	}
 	return p, nil
@@ -225,9 +263,7 @@ func (h *Host) SetLogLevel(ctx context.Context, level string) error {
 			return errStopped
 		}
 		i.box.LogFactory().SetLevel(parsed)
-		h.logs.mu.Lock()
-		h.logs.level = parsed
-		h.logs.mu.Unlock()
+		h.logs.setLevel(parsed)
 		h.mu.Lock()
 		h.state.LogLevel = level
 		h.mu.Unlock()

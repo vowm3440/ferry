@@ -32,6 +32,7 @@ export {
 } from './parse-inspect';
 export { MAX_IMPORT_BYTES } from './defaults';
 export { parseImportPreview, parsePPXCommitResult } from './parse-rules';
+export { parseAdFilteringConfig, parseAdFilterSnapshot, parseAdListImportPreview, parseAdListImportCommitResult } from './parse-adfilter';
 export { loadWindowControls, type WindowControls } from './window';
 export {
   copyText,

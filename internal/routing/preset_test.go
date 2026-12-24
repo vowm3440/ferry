@@ -69,6 +69,37 @@ func TestBuildLazyPresetMergePreservesUserRules(t *testing.T) {
 	}
 }
 
+func TestLazyPresetMigratesOnlyUnmodifiedLegacyAdRule(t *testing.T) {
+	for _, legacy := range []spec.Rule{
+		{ID: "preset-ads-block", Name: "广告与跟踪拦截", Enabled: true, Apps: []string{}, Hosts: []string{"ruleset:ads"}, Ports: []string{}, Network: "any", Action: "block"},
+		{ID: "preset-ads-block", Name: "改过的广告规则", Enabled: true, Apps: []string{}, Hosts: []string{"ruleset:ads", "custom.example"}, Ports: []string{}, Network: "any", Action: "block"},
+	} {
+		base := spec.Default()
+		base.AdFiltering = &spec.AdFilteringConfig{Mode: "basic", AllowDomains: []string{"safe.example"}, CustomBlockDomains: []string{"custom.example"}, CustomLists: []spec.AdFilterList{{ID: "my-filter", Name: "Mine", URL: "https://example.com/filter.srs", Enabled: true}}}
+		base.Rules = append(spec.DefaultRules()[:1], legacy, spec.DefaultRules()[1])
+		next, err := BuildLazyPreset(base, DefaultLazyPresetOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next.AdFiltering == nil || next.AdFiltering.Mode != "optimal" || next.AdFiltering.AllowDomains[0] != "safe.example" || next.AdFiltering.CustomLists[0].ID != "my-filter" {
+			t.Fatalf("ad filter migration lost saved settings: %+v", next.AdFiltering)
+		}
+		count := 0
+		for _, rule := range next.Rules {
+			if rule.ID == "preset-ads-block" {
+				count++
+			}
+		}
+		want := 0
+		if legacy.Name != "广告与跟踪拦截" {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("legacy rule %q count = %d, want %d", legacy.Name, count, want)
+		}
+	}
+}
+
 func TestV070LazyPresetAIGroupAndExpandedAIRuleSets(t *testing.T) {
 	base := spec.Default()
 	opts := DefaultLazyPresetOptions()

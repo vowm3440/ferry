@@ -44,7 +44,7 @@ func (h *Host) start(ctx context.Context, s spec.RunSpec) error {
 	if ctx.Err() != nil {
 		err = errCanceled
 	} else if h.ruleSets != nil {
-		err = h.RuleSetSync(ctx, effective.RuleSets)
+		err = h.RuleSetSync(ctx, effective.RuleSetDefinitions())
 	}
 	if err == nil {
 		err = bridges.checkRunning()
@@ -120,6 +120,7 @@ func (h *Host) attachRunning(running *instance, s spec.RunSpec, digest string) {
 	defer h.mu.Unlock()
 	h.resetRuntimeLocked()
 	h.current, h.sampledAt = running, running.started
+	memctl.SetActivitySource(running.traffic)
 	h.traffic = Traffic{}
 	h.state.CoreInstanceID = rand.Text()
 	h.state.StartupDigest = digest
@@ -139,15 +140,21 @@ func (h *Host) attachRunning(running *instance, s spec.RunSpec, digest string) {
 	}
 }
 
-func (h *Host) stop() error {
+func (h *Host) stop(ctx context.Context) error {
 	h.suspendSubscriptions()
 	h.mu.RLock()
 	running := h.current
+	tunEnabled := h.state.TunEnabled
+	flushDNS := h.flushDNS
 	h.mu.RUnlock()
-	var err error
-	if running != nil {
-		err = running.close()
+	var closeConnections, closeCore func() error
+	if running != nil && running.traffic != nil {
+		closeConnections = func() error { return h.CloseConnection(ctx, "") }
 	}
+	if running != nil {
+		closeCore = running.close
+	}
+	err := closeRuntime(closeConnections, closeCore, tunEnabled, flushDNS)
 	h.detach()
 	if err != nil {
 		return h.fail(err)
@@ -159,10 +166,25 @@ func (h *Host) stop() error {
 	return nil
 }
 
+func closeRuntime(closeConnections, closeCore func() error, tunEnabled bool, flushDNS func()) error {
+	var connectionErr, coreErr error
+	if closeConnections != nil {
+		connectionErr = closeConnections()
+	}
+	if closeCore != nil {
+		coreErr = closeCore()
+	}
+	if tunEnabled && coreErr == nil && flushDNS != nil {
+		flushDNS()
+	}
+	return errors.Join(connectionErr, coreErr)
+}
+
 func (h *Host) detach() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.resetRuntimeLocked()
+	memctl.SetActivitySource(nil)
 	h.current = nil
 	h.state.CoreInstanceID = ""
 	h.state.StartupDigest, h.state.LogLevel = "", ""

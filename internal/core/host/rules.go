@@ -4,32 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/netip"
 	"strings"
 
-	"ferry/internal/core/compile"
 	"ferry/internal/memctl"
 	"ferry/internal/routing"
 	"ferry/internal/spec"
 	"ferry/internal/spec/policy"
 	"ferry/internal/telemetry"
-	"github.com/sagernet/sing-box/log"
-	"github.com/sagernet/sing-box/option"
-	sbrule "github.com/sagernet/sing-box/route/rule"
-	corejson "github.com/sagernet/sing/common/json"
 )
 
 // TestRule is a simulation of rule mode. It does not dial destinations or make
 // DNS requests; unresolved addresses are explicitly reported as indeterminate.
 func (h *Host) TestRule(ctx context.Context, input telemetry.RuleTestRequest) (result telemetry.RuleTestResult, err error) {
-	if err := input.Config.Validate(); err != nil {
+	plan, err := h.testPlans.get(input.Config)
+	if err != nil {
 		return telemetry.RuleTestResult{}, err
 	}
 	if !policy.Host(input.Host) || input.Port < 1 || input.Port > 65535 || len(input.App) > 32768 || strings.ContainsAny(input.App, "\x00\r\n") || (input.Network != "tcp" && input.Network != "udp") {
 		return telemetry.RuleTestResult{}, errors.New("规则测试的应用、主机、端口或网络类型无效")
-	}
-	if guard, matched, err := matchPrivacyGuard(ctx, input); matched || err != nil {
-		return guard, err
 	}
 	if len(input.Config.ReferencedRuleSets()) > 0 {
 		defer memctl.ReclaimAsync()
@@ -44,22 +36,21 @@ func (h *Host) TestRule(ctx context.Context, input telemetry.RuleTestRequest) (r
 			err = closeErr
 		}
 	}()
-	defaults := spec.DefaultRules()
-	rules := []spec.Rule{defaults[0]}
-	for _, r := range input.Config.Rules {
-		if !r.Pinned {
-			rules = append(rules, r)
+	for _, guard := range plan.guards {
+		if matched, err := guard.template.match(ctx, input); matched || err != nil {
+			return rejectionResult("", guard.name), err
 		}
 	}
-	rules = append(rules, defaults[1])
-	for _, r := range rules {
+	if input.Config.Mode != "direct" && plan.adBlock.encoded != nil {
+		if matched, err := plan.adBlock.match(ctx, input); matched || err != nil {
+			return rejectionResult("adfilter", "广告与跟踪拦截"), err
+		}
+	}
+	for i := range plan.rules {
 		if ctx.Err() != nil {
 			return telemetry.RuleTestResult{}, errCanceled
 		}
-		if !r.Enabled {
-			continue
-		}
-		result, matched, err := evaluateRule(ctx, input, r)
+		result, matched, err := plan.rules[i].evaluate(ctx, input.Config, input)
 		if err != nil {
 			return telemetry.RuleTestResult{}, err
 		}
@@ -70,66 +61,8 @@ func (h *Host) TestRule(ctx context.Context, input telemetry.RuleTestRequest) (r
 	return telemetry.RuleTestResult{}, errors.New("规则测试未找到默认规则")
 }
 
-func matchPrivacyGuard(ctx context.Context, input telemetry.RuleTestRequest) (telemetry.RuleTestResult, bool, error) {
-	for _, guard := range compile.PrivacyGuards(input.Config) {
-		matched, err := matchOptions(ctx, guard.Rule, input)
-		if err != nil {
-			return telemetry.RuleTestResult{}, false, err
-		}
-		if matched {
-			return rejectionResult("", guard.Name), true, nil
-		}
-	}
-	return telemetry.RuleTestResult{}, false, nil
-}
-
 func rejectionResult(id, name string) telemetry.RuleTestResult {
 	return telemetry.RuleTestResult{MatchedRuleID: id, MatchedRuleName: name, Action: "block", OutboundTag: "REJECT", Chain: []string{"REJECT"}, Stage: "matched"}
-}
-
-func evaluateRule(ctx context.Context, input telemetry.RuleTestRequest, r spec.Rule) (telemetry.RuleTestResult, bool, error) {
-	apps, err := input.Config.ExpandApps(r.Apps)
-	if err != nil {
-		return telemetry.RuleTestResult{}, false, err
-	}
-	reject := routing.BuildRejectQUICValidated(input.Config, r, apps)
-	if reject != nil {
-		matched, err := matchOptions(ctx, reject, input)
-		if err != nil {
-			return telemetry.RuleTestResult{}, false, err
-		}
-		if matched {
-			return rejectionResult(r.ID, r.Name+" (屏蔽 QUIC)"), true, nil
-		}
-	}
-	value := routing.BuildValidated(input.Config, r, apps)
-	matched := r.ID == "builtin-default"
-	if !matched {
-		matched, err = matchOptions(ctx, value, input)
-	}
-	if err != nil {
-		return telemetry.RuleTestResult{}, false, err
-	}
-	if matched {
-		return ruleResult(input.Config, r), true, nil
-	}
-	if _, err := netip.ParseAddr(input.Host); err != nil && routing.NeedsResolve(r) {
-		resolve := routing.BuildResolveValidated(input.Config, r, apps)
-		if resolve != nil {
-			delete(resolve, "server")
-			delete(resolve, "strategy")
-			resolve["action"] = "route"
-			resolve["outbound"] = "__direct"
-			uncertain, err := matchOptions(ctx, resolve, input)
-			if err != nil {
-				return telemetry.RuleTestResult{}, false, err
-			}
-			if uncertain {
-				return telemetry.RuleTestResult{MatchedRuleID: r.ID, MatchedRuleName: r.Name, Chain: []string{}, Stage: "dns-required"}, true, nil
-			}
-		}
-	}
-	return telemetry.RuleTestResult{}, false, nil
 }
 
 func matchOptions(ctx context.Context, value map[string]any, input telemetry.RuleTestRequest) (bool, error) {
@@ -144,15 +77,19 @@ func matchOptions(ctx context.Context, value map[string]any, input telemetry.Rul
 	if err != nil {
 		return false, errors.New("规则无法编码")
 	}
-	var options option.Rule
-	if corejson.UnmarshalContext(ctx, data, &options) != nil {
-		return false, errors.New("内核不支持此规则")
-	}
-	rule, err := sbrule.NewRule(ctx, log.NewNOPFactory().NewLogger("rule-test"), options, false)
-	if err != nil {
-		return false, errors.New("内核无法构造测试规则")
-	}
 	metadata := testRuleMetadata(ctx, input)
+	if state, ok := ctx.Value(ruleSetContextKey{}).(*testRuleContext); ok && state.host.ruleCache != nil {
+		lease, err := state.host.ruleCache.acquire(ctx, data)
+		if err != nil {
+			return false, err
+		}
+		defer lease.Release()
+		return lease.match(metadata), nil
+	}
+	rule, err := compileTestRule(ctx, data)
+	if err != nil {
+		return false, err
+	}
 	matched := rule.Match(metadata)
 	if err := rule.Close(); err != nil {
 		return false, errors.New("规则测试清理失败")

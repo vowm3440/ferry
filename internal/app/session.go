@@ -27,6 +27,7 @@ type Session struct {
 	declarations    referenceDeclarations
 	mu              sync.Mutex
 	remote          Remote
+	tunHealing      bool
 	config          spec.RunSpec
 	ppxPreviews     *ppxPreviewStore
 	settings        SettingsValue

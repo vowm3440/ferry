@@ -6,6 +6,7 @@ import (
 )
 
 func (v SettingsValue) clone() SettingsValue {
+	v.AdFiltering = cloneAdFiltering(v.AdFiltering)
 	v.ExtraInbounds = slices.Clone(v.ExtraInbounds)
 	v.Tun.Excludes = slices.Clone(v.Tun.Excludes)
 	d := spec.DNS{Servers: v.DNS.Servers, Rules: v.DNS.Rules, Hosts: v.DNS.Hosts, FakeIPFilter: v.DNS.FakeIPFilter}.Clone()

@@ -36,6 +36,7 @@ func Decode(data []byte) (RunSpec, error) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return RunSpec{}, errors.New("配置包含未知字段或字段类型不正确")
 	}
+	s.NormalizeAdFiltering()
 	if s.Rules == nil {
 		s.Rules = DefaultRules()
 	}
@@ -62,6 +63,8 @@ func (v *ValidatedSpec) ExpandedRuleApps(ruleID string) []string {
 }
 
 func (s RunSpec) ValidateAndParse() (*ValidatedSpec, error) {
+	s = s.Clone()
+	s.NormalizeAdFiltering()
 	result := &ValidatedSpec{canonical: s}
 	if err := s.validate(MaxNodes, result); err != nil {
 		return nil, err
@@ -85,6 +88,9 @@ func (s RunSpec) validate(dynamicMemberLimit int, result *ValidatedSpec) error {
 		return errors.New("节点或分组数量超过限制")
 	}
 	if err := s.validateSettings(); err != nil {
+		return err
+	}
+	if err := s.validateAdFiltering(); err != nil {
 		return err
 	}
 	ids := map[string]bool{"__direct": true, "__block": true}

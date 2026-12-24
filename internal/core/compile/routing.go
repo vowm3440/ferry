@@ -1,11 +1,16 @@
 package compile
 
 import (
-	"ferry/internal/routing"
-	"ferry/internal/spec"
+	"encoding/json"
+	"errors"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"ferry/internal/routing"
+	"ferry/internal/spec"
+
+	"github.com/sagernet/sing-box/option"
 )
 
 // RuleMeta aligns 1-to-1 with the compiled route.rules slice for hit attribution.
@@ -30,18 +35,34 @@ func (t *routeTable) system(rule map[string]any, name string) {
 	t.add(rule, RuleMeta{Kind: "system", RuleName: name})
 }
 
-func compileRouteWithApps(s spec.RunSpec, bridges []bridgeBypass, expanded map[string][]string) (map[string]any, []RuleMeta, error) {
+func compileRouteWithApps(s spec.RunSpec, bridges []bridgeBypass, expanded map[string][]string) (option.RouteOptions, []byte, []RuleMeta, error) {
 	table, err := buildRouteTableWithApps(s, bridges, expanded)
 	if err != nil {
-		return nil, nil, err
+		return option.RouteOptions{}, nil, nil, err
 	}
-	route := map[string]any{"final": DefaultProxy(s), "default_domain_resolver": "__dns_direct", "rules": table.rules}
+	rules, err := typedRouteRules(table.rules)
+	if err != nil {
+		return option.RouteOptions{}, nil, nil, err
+	}
+	rawRoute := map[string]any{
+		"final": DefaultProxy(s), "default_domain_resolver": "__dns_direct", "rules": table.rules,
+	}
+	route := option.RouteOptions{
+		Final: DefaultProxy(s), Rules: rules,
+		DefaultDomainResolver: &option.DomainResolveOptions{Server: "__dns_direct"},
+	}
 	if s.Route.DefaultInterface != "" {
-		route["default_interface"] = s.Route.DefaultInterface
+		route.DefaultInterface = s.Route.DefaultInterface
+		rawRoute["default_interface"] = s.Route.DefaultInterface
 	} else if s.Inbound.Tun.Enabled {
-		route["auto_detect_interface"] = true
+		route.AutoDetectInterface = true
+		rawRoute["auto_detect_interface"] = true
 	}
-	return route, table.meta, nil
+	rawRouteData, err := json.Marshal(rawRoute)
+	if err != nil {
+		return option.RouteOptions{}, nil, nil, errors.New("无法生成内核路由配置")
+	}
+	return route, rawRouteData, table.meta, nil
 }
 
 func buildRouteTable(s spec.RunSpec, bridges []bridgeBypass) (routeTable, error) {
@@ -51,7 +72,7 @@ func buildRouteTable(s spec.RunSpec, bridges []bridgeBypass) (routeTable, error)
 func buildRouteTableWithApps(s spec.RunSpec, bridges []bridgeBypass, expanded map[string][]string) (routeTable, error) {
 	var t routeTable
 	t.addBindings(s, true)
-	t.system(map[string]any{"action": "sniff", "timeout": "300ms"}, "协议探测")
+	t.system(map[string]any{"action": "sniff", "timeout": "100ms"}, "协议探测")
 	t.system(dnsHijackRule(s, bridges), "DNS 劫持")
 	t.addGuards(ipv6Guards(s))
 	for _, b := range bridges {
@@ -60,6 +81,9 @@ func buildRouteTableWithApps(s spec.RunSpec, bridges []bridgeBypass, expanded ma
 	t.addGuards(udpGuards(s))
 	t.addBindings(s, false)
 	t.add(map[string]any{"clash_mode": "direct", "action": "route", "outbound": "__direct"}, RuleMeta{Kind: "mode", RuleName: "直连模式"})
+	if rule := adFilterRouteRule(s); rule != nil {
+		t.add(rule, RuleMeta{Kind: "guard", RuleName: "广告与跟踪拦截"})
+	}
 	if guard, ok := youtubeQUICGuard(s); ok {
 		t.add(guard.Rule, RuleMeta{Kind: "guard", RuleName: guard.Name})
 	}

@@ -9,6 +9,8 @@
  */
 
 import type { Backend, EventHandler, Unsubscribe } from './backend';
+import { parseAdFilteringConfig, parseAdFilterSnapshot, parseAdListImportPreview, parseAdListImportCommitResult } from './parse-adfilter';
+import type { AdFilteringConfig } from './types-rules';
 import { toBackendError } from './errors';
 import {
   parseCoreState,
@@ -101,6 +103,7 @@ export const METHODS = {
   coreSetMode: method('Core.SetMode'),
   coreSelectNode: method('Core.SelectNode'),
   coreSnapshot: method('Core.Snapshot'),
+  coreAdFilterSnapshot: method('Core.AdFilterSnapshot'),
   coreConfigure: method('Core.Configure'),
   coreLatencyTest: method('Core.LatencyTest'),
   coreLatencyTestWithMode: method('Core.LatencyTestWithMode'),
@@ -151,6 +154,12 @@ export const METHODS = {
   logsSetLevel: method('Logs.SetLevel'),
   logsExport: method('Logs.Export'),
   rulesList: method('Rules.List'),
+  rulesGetAdFiltering: method('Rules.GetAdFiltering'),
+  rulesSaveAdFiltering: method('Rules.SaveAdFiltering'),
+  rulesAllowAdDomain: method('Rules.AllowAdDomain'),
+  rulesRemoveAllowAdDomain: method('Rules.RemoveAllowAdDomain'),
+  rulesPreviewAdList: method('Rules.PreviewAdList'),
+  rulesImportAdList: method('Rules.ImportAdList'),
   rulesSave: method('Rules.Save'),
   rulesSaveMany: method('Rules.SaveMany'),
   rulesRemove: method('Rules.Remove'),
@@ -240,6 +249,13 @@ function asText(value: unknown): string {
 }
 
 class WailsBackend implements Backend {
+  async coreAdFilterSnapshot() { return parseAdFilterSnapshot(await this.#invoke(METHODS.coreAdFilterSnapshot)); }
+  async rulesGetAdFiltering() { return parseAdFilteringConfig(await this.#invoke(METHODS.rulesGetAdFiltering)); }
+  async rulesSaveAdFiltering(config: AdFilteringConfig) { return parseAdFilteringConfig(await this.#invoke(METHODS.rulesSaveAdFiltering, config)); }
+  async rulesAllowAdDomain(domain: string) { return parseAdFilteringConfig(await this.#invoke(METHODS.rulesAllowAdDomain, domain)); }
+  async rulesRemoveAllowAdDomain(domain: string) { return parseAdFilteringConfig(await this.#invoke(METHODS.rulesRemoveAllowAdDomain, domain)); }
+  async rulesPreviewAdList(text: string) { return parseAdListImportPreview(await this.#invoke(METHODS.rulesPreviewAdList, text)); }
+  async rulesImportAdList(text: string, replace: boolean) { return parseAdListImportCommitResult(await this.#invoke(METHODS.rulesImportAdList, text, replace)); }
   readonly kind = 'wails' as const;
   readonly #runtime: WailsRuntime;
   readonly connectionStream: ConnectionStreamApi = {

@@ -82,6 +82,9 @@ type serviceRunner struct {
 	buildHandler func(*host.Host) http.Handler
 }
 
+const serviceShutdownStepTimeout = 5 * time.Second
+const serviceStopWaitHint = 10 * time.Second
+
 func (r *serviceRunner) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	const accepted = svc.AcceptStop | svc.AcceptShutdown
 	status <- svc.Status{State: svc.StartPending}
@@ -99,7 +102,7 @@ func (r *serviceRunner) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 	go func() { errCh <- server.Serve(listener) }()
 	status <- svc.Status{State: svc.Running, Accepts: accepted}
 	plannedStop, serveErr := waitControl(requests, status, errCh)
-	status <- svc.Status{State: svc.StopPending, WaitHint: 7000}
+	status <- svc.Status{State: svc.StopPending, WaitHint: uint32(serviceStopWaitHint / time.Millisecond)}
 	return shutdownService(plannedStop, serveErr, server.Shutdown, coreHost.Stop)
 }
 
@@ -143,9 +146,14 @@ func shutdownService(plannedStop bool, serveErr error, shutdown, stop func(conte
 	return code != 0, code
 }
 
-func runShutdownStep(step func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func runShutdownStep(step func(context.Context) error) (err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), serviceShutdownStepTimeout)
 	defer cancel()
+	defer func() {
+		if recover() != nil {
+			err = errors.New("service shutdown step panicked")
+		}
+	}()
 	return step(ctx)
 }
 

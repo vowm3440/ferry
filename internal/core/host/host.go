@@ -23,11 +23,15 @@ type Host struct {
 	totalUpload   int64
 	totalDownload int64
 	logs          *logBuffer
+	ruleCache     *compiledTestRuleCache
+	headlessCache *compiledTestRuleCache
+	testPlans     testPlanCache
 	ruleSets      *rulesets.Manager
 	cachePath     string
 	serviceMode   bool
 	hasIPv6       func() bool
 	resolveOMHY   func(spec.XrayBridgeConfig) (spec.XrayBridgeConfig, bool)
+	flushDNS      func()
 	connCacheAt   time.Time
 	connCache     *rawConnectionsPayload
 	connCacheGen  uint64
@@ -47,9 +51,12 @@ var errStopped = userError("内核尚未运行")
 
 func New() *Host {
 	return &Host{
-		operation: make(chan struct{}, 1),
-		state:     State{Status: "stopped", Mode: "rule", Version: release.Version, CoreVersion: release.CoreVersion()},
-		logs:      newLogBuffer(),
+		operation:     make(chan struct{}, 1),
+		state:         State{Status: "stopped", Mode: "rule", Version: release.Version, CoreVersion: release.CoreVersion()},
+		logs:          newLogBuffer(),
+		ruleCache:     newCompiledTestRuleCache(maxCompiledTestRules),
+		headlessCache: newCompiledTestRuleCache(64),
+		flushDNS:      flushDNSResolverCache,
 	}
 }
 
@@ -156,7 +163,7 @@ func (h *Host) CancelStart(ctx context.Context, claim string) error {
 			h.reservedStart = ""
 		}
 		if h.runningClaim == claim {
-			return h.stop()
+			return h.stop(ctx)
 		}
 		return nil
 	})
@@ -173,10 +180,10 @@ func (h *Host) StopInstance(ctx context.Context, expected string) error {
 		if st.Status == "stopped" {
 			return nil
 		}
-		return h.stop()
+		return h.stop(ctx)
 	})
 }
 
 func (h *Host) Stop(ctx context.Context) error {
-	return h.operate(ctx, h.stop)
+	return h.operate(ctx, func() error { return h.stop(ctx) })
 }

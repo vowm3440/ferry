@@ -19,6 +19,9 @@ func (s *Session) reconfigure(ctx context.Context, next savedSession) error {
 }
 
 func (s *Session) applyConfig(ctx context.Context, next savedSession, reloadRuleSets bool) error {
+	if s.tunHealing {
+		return errTunRecoveryInProgress
+	}
 	if ctx.Err() != nil {
 		return errors.New("配置更改已取消")
 	}
@@ -90,6 +93,11 @@ func (s *Session) replaceRunning(ctx context.Context, next savedSession, candida
 	}
 	if err := ctx.Err(); err != nil {
 		return s.rollbackRunning(previous, err)
+	}
+	if previous.config.Inbound.MixedPort != candidate.Inbound.MixedPort {
+		if err := s.moveOwnedProxy(candidate.Inbound.MixedPort); err != nil {
+			return s.rollbackRunning(previous, err)
+		}
 	}
 	if err := s.commit(next); err != nil {
 		return s.rollbackRunning(previous, err)
@@ -192,7 +200,36 @@ func (s *Session) startPrevious(ctx context.Context, old liveConfiguration) erro
 }
 
 func (s *Session) rollbackRunning(old liveConfiguration, cause error) error {
-	return errors.Join(cause, s.restartPrevious(old))
+	rollbackErr := s.restartPrevious(old)
+	if !s.recovery.proxyWanted || s.proxy == nil {
+		return errors.Join(cause, rollbackErr)
+	}
+	if rollbackErr != nil {
+		disableErr := s.proxy.Disable()
+		if disableErr == nil {
+			s.recovery.proxyWanted = false
+		}
+		return errors.Join(cause, rollbackErr, disableErr)
+	}
+	if err := s.proxy.Enable(int(old.config.Inbound.MixedPort)); err != nil {
+		disableErr := s.proxy.Disable()
+		if disableErr == nil {
+			s.recovery.proxyWanted = false
+		}
+		return errors.Join(cause, err, disableErr)
+	}
+	return cause
+}
+
+func (s *Session) moveOwnedProxy(port uint16) error {
+	if !s.recovery.proxyWanted || s.proxy == nil {
+		return nil
+	}
+	on, _, err := s.proxy.Status()
+	if err != nil || !on {
+		return err
+	}
+	return s.proxy.Enable(int(port))
 }
 
 // A lost reply may follow a successful selection. Compensate every attempted
@@ -300,8 +337,12 @@ func (s *Session) suspendOwnedProxy() (func() error, error) {
 }
 
 func (s *Session) restoreSelections(ctx context.Context, cfg spec.RunSpec, selected map[string]string) error {
+	return restoreSelectionsOn(ctx, s.remote, cfg, selected)
+}
+
+func restoreSelectionsOn(ctx context.Context, remote Remote, cfg spec.RunSpec, selected map[string]string) error {
 	for group, node := range desiredSelections(cfg, selected) {
-		if err := s.remote.SelectNode(ctx, group, node); err != nil {
+		if err := remote.SelectNode(ctx, group, node); err != nil {
 			return errors.New("无法恢复节点选择")
 		}
 	}

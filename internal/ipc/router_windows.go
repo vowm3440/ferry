@@ -349,6 +349,17 @@ func (r *Router) Connections(ctx context.Context) ([]telemetry.Connection, error
 	return r.process.Connections(ctx)
 }
 
+func (r *Router) ConnectionsJSON(ctx context.Context) ([]byte, error) {
+	if svc := r.serviceClient(false); svc != nil {
+		v, err := svc.ConnectionsJSON(ctx)
+		if err != nil {
+			r.invalidateServiceCheck()
+		}
+		return v, err
+	}
+	return r.process.ConnectionsJSON(ctx)
+}
+
 func (r *Router) CloseConnection(ctx context.Context, id string) error {
 	if svc := r.serviceClient(false); svc != nil {
 		err := svc.CloseConnection(ctx, id)
@@ -379,6 +390,20 @@ func (r *Router) TestRule(ctx context.Context, input telemetry.RuleTestRequest) 
 		return svc.TestRule(ctx, input)
 	}
 	return r.process.TestRule(ctx, input)
+}
+
+func (r *Router) AdFilterSnapshot(ctx context.Context) (telemetry.AdFilterSnapshot, error) {
+	if svc := r.serviceClient(false); svc != nil {
+		return svc.AdFilterSnapshot(ctx)
+	}
+	return r.process.AdFilterSnapshot(ctx)
+}
+
+func (r *Router) PreviewAdList(ctx context.Context, content string) (telemetry.AdListImportPreview, error) {
+	if svc := r.serviceClient(false); svc != nil {
+		return svc.PreviewAdList(ctx, content)
+	}
+	return r.process.PreviewAdList(ctx, content)
 }
 
 func (r *Router) RuleSetList(ctx context.Context) ([]telemetry.RuleSetInfo, error) {

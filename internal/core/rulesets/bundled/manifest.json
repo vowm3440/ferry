@@ -11,6 +11,38 @@
                          "sizeBytes":  7482
                      },
                      {
+                         "id":  "ads-annoyances",
+                         "url":  "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.winoffice.txt",
+                         "sourceProject":  "hagezi/dns-blocklists",
+                         "sourceLicense":  "MIT",
+                         "sha256":  "9b48403af8c59df59fa3ff232747e62b9c6d40e4a485affd81a5bf1bd11b8a1b",
+                         "sizeBytes":  3451
+                     },
+                     {
+                         "id":  "ads-cn",
+                         "url":  "https://raw.githubusercontent.com/AdguardTeam/FiltersRegistry/master/filters/filter_224_Chinese/filter.txt",
+                         "sourceProject":  "AdguardTeam/AdGuardFilters",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "641f2f165b81f15c5939e9dd1b6ca415504b375ba0efdc84482e5bc6b6e8e465",
+                         "sizeBytes":  38729
+                     },
+                     {
+                         "id":  "ads-malware",
+                         "url":  "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/badware.txt",
+                         "sourceProject":  "uBlockOrigin/uAssets",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "8658b3ab435e3e2531749d8368ea4066e44536428d097ce627b354d3576eab9c",
+                         "sizeBytes":  25753
+                     },
+                     {
+                         "id":  "ads-privacy",
+                         "url":  "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt",
+                         "sourceProject":  "uBlockOrigin/uAssets",
+                         "sourceLicense":  "GPL-3.0",
+                         "sha256":  "d8ee85d08e2b4da18b6d41fa8f77ba50a484790cd557de2cc869d5db769d4890",
+                         "sizeBytes":  1276
+                     },
+                     {
                          "id":  "anthropic",
                          "url":  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/anthropic.srs",
                          "sourceProject":  "MetaCubeX/meta-rules-dat",

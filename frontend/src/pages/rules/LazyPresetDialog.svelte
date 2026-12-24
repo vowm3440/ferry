@@ -3,7 +3,7 @@
 -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { LazyPresetOptions } from '../../lib/api';
+  import { AD_FILTER_MODES, type AdFilterMode, type LazyPresetOptions } from '../../lib/api';
   import Dialog from '../../lib/components/Dialog.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import Switch from '../../lib/components/Switch.svelte';
@@ -13,6 +13,7 @@
   import { rules } from '../../lib/stores/rules.svelte';
   import { settings } from '../../lib/stores/settings.svelte';
   import { toasts } from '../../lib/stores/toasts.svelte';
+  import { adModeLabel } from '../../lib/ad-filter-view';
 
   interface Props {
     onclose: () => void;
@@ -24,6 +25,7 @@
 
   let replaceExisting = $state(true);
   let enableAds = $state(true);
+  let adMode = $state<AdFilterMode>('optimal');
   let enableAi = $state(true);
   let createAiGroup = $state(false);
   let enableAppleSteam = $state(true);
@@ -42,6 +44,7 @@
       const d = res.value;
       replaceExisting = d.replaceExisting;
       enableAds = d.enableAds;
+      adMode = d.adMode ?? (d.enableAds ? 'optimal' : 'off');
       enableAi = d.enableAi;
       createAiGroup = d.createAiGroup === true;
       enableAppleSteam = d.enableAppleSteam;
@@ -68,6 +71,7 @@
     const opts: LazyPresetOptions = {
       replaceExisting,
       enableAds,
+      adMode: enableAds ? adMode : 'off',
       enableAi,
       createAiGroup: enableAi && createAiGroup,
       enableAppleSteam,
@@ -124,7 +128,9 @@
     <div class="opts">
       <label class="opt">
         <Switch checked={enableAds} label={tr('去广告拦截', 'Ad & tracker blocking')} onchange={(v) => (enableAds = v)} />
-        <span><b>{tr('广告与跟踪拦截', 'Ad & Tracker Blocking')}</b><small class="muted">{tr('接入 community ads SRS，拦截常见广告域名', 'Blocks ads/trackers via ruleset:ads')}</small></span>
+        <span><b>{tr('广告与跟踪拦截', 'Ad & Tracker Blocking')}</b><small class="muted">{tr('配置多分类去广告策略，可在规则页继续管理', 'Configure ad-filter categories; manage details in Rules')}</small>
+          {#if enableAds}<select class="control mode" aria-label={tr('去广告模式', 'Ad-filter mode')} value={adMode} onchange={(event) => (adMode = event.currentTarget.value as AdFilterMode)}>{#each AD_FILTER_MODES.filter((item) => item !== 'off') as mode}<option value={mode}>{adModeLabel(mode)}</option>{/each}</select>{/if}
+        </span>
       </label>
       <label class="opt">
         <Switch checked={enableAi} label={tr('AI 与开发工具', 'AI & Dev Tools')} onchange={(v) => (enableAi = v)} />
@@ -237,6 +243,8 @@
     display: block;
     font-size: 12px;
   }
+
+  .mode { width: auto; margin-top: 5px; }
 
   .row {
     display: flex;

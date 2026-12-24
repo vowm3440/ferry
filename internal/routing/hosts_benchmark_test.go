@@ -2,6 +2,7 @@ package routing
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -38,10 +39,33 @@ func TestGlobPatternPreservesRegexpQuoting(t *testing.T) {
 	}
 }
 
+func TestProcessPatternMergePreservesCaseAndPathGlobSemantics(t *testing.T) {
+	apps := []string{"alpha.exe", "BETA.exe", `C:\Apps\Agent.exe`, `C:\Tools\*.exe`}
+	conditions := otherConditions(spec.Rule{Apps: apps})
+	merged, ok := conditions[0]["process_path_regex"].([]string)
+	if !ok || len(merged) != 3 {
+		t.Fatalf("process regex groups = %#v, want one basename group and two path patterns", conditions[0]["process_path_regex"])
+	}
+	before := compilePatterns(t, []string{
+		processPattern(apps[0]), processPattern(apps[1]), processPattern(apps[2]), processPattern(apps[3]),
+	})
+	after := compilePatterns(t, merged)
+	for _, path := range []string{
+		`C:\One\ALPHA.EXE`, `D:\BETA.EXE`, `C:\Apps\Agent.exe`, `C:\Tools\other.exe`,
+		`C:\Apps\Other.exe`, `C:\Tools\other.txt`, `C:\Apps\Agent.exe.bak`,
+	} {
+		if want, got := matchIndependent(before, path), matchIndependent(after, path); got != want {
+			t.Errorf("merged process patterns match %q = %v, want %v", path, got, want)
+		}
+	}
+}
+
 func BenchmarkExactProcessRegexStrategies(b *testing.B) {
 	patterns := make([]string, 16)
+	names := make([]string, len(patterns))
 	for index := range patterns {
-		patterns[index] = processPattern(fmt.Sprintf("application-%02d.exe", index))
+		names[index] = fmt.Sprintf("application-%02d.exe", index)
+		patterns[index] = processPattern(names[index])
 	}
 	mergedPattern := "(?i)(?:" + strings.Join(stripCasePrefix(patterns), "|") + ")"
 	candidates := []string{"C:\\Apps\\application-00.exe", "D:\\Tools\\application-15.exe", "C:\\Apps\\other.exe"}
@@ -85,7 +109,37 @@ func BenchmarkExactProcessRegexStrategies(b *testing.B) {
 			merged.MatchString(candidates[index%len(candidates)])
 		}
 	})
+	b.Run("match-basename-equal-fold", func(b *testing.B) {
+		b.ReportAllocs()
+		for index := 0; index < b.N; index++ {
+			candidate := filepath.Base(candidates[index%len(candidates)])
+			for _, name := range names {
+				if strings.EqualFold(candidate, name) {
+					break
+				}
+			}
+		}
+	})
 }
+
+func BenchmarkProcessConditionConstruction(b *testing.B) {
+	for _, count := range []int{2, 16, 128} {
+		apps := make([]string, count)
+		for index := range apps {
+			apps[index] = fmt.Sprintf("application-%03d.exe", index)
+		}
+		rule := spec.Rule{Apps: apps}
+		b.Run(fmt.Sprintf("basenames-%d", count), func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				benchmarkProcessConditions = otherConditions(rule)
+			}
+		})
+	}
+}
+
+var benchmarkProcessConditions []map[string]any
 
 func stripCasePrefix(patterns []string) []string {
 	result := make([]string, len(patterns))

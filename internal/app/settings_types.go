@@ -37,25 +37,27 @@ type NetworkScene struct {
 }
 
 type SettingsValue struct {
-	AutoStart               bool                  `json:"autoStart"`
-	AutoStartCore           bool                  `json:"autoStartCore,omitempty"`
-	StartMinimized          bool                  `json:"startMinimized"`
-	Lightweight             bool                  `json:"lightweight"`
-	Language                string                `json:"language"`
-	Theme                   string                `json:"theme"`
-	MixedPort               int                   `json:"mixedPort"`
-	AllowLAN                bool                  `json:"allowLan"`
-	ExtraInbounds           []spec.PortBinding    `json:"extraInbounds,omitempty"`
-	SysProxyOnStart         bool                  `json:"sysProxyOnStart"`
-	Tun                     TunSettings           `json:"tun"`
-	DNS                     DNSSettings           `json:"dns"`
-	BlockQUIC               bool                  `json:"blockQuic,omitempty"`
-	BlockWebRTC             bool                  `json:"blockWebRtc,omitempty"`
-	DefaultInterface        string                `json:"defaultInterface,omitempty"`
-	XrayBridge              spec.XrayBridgeConfig `json:"xrayBridge,omitempty"`
-	OMHYBridge              spec.XrayBridgeConfig `json:"omhyBridge,omitempty"`
-	OMHYBundledReady        bool                  `json:"omhyBundledReady,omitempty"`
+	AutoStart               bool                    `json:"autoStart"`
+	AutoStartCore           bool                    `json:"autoStartCore,omitempty"`
+	StartMinimized          bool                    `json:"startMinimized"`
+	Lightweight             bool                    `json:"lightweight"`
+	Language                string                  `json:"language"`
+	Theme                   string                  `json:"theme"`
+	MixedPort               int                     `json:"mixedPort"`
+	AllowLAN                bool                    `json:"allowLan"`
+	ExtraInbounds           []spec.PortBinding      `json:"extraInbounds,omitempty"`
+	SysProxyOnStart         bool                    `json:"sysProxyOnStart"`
+	Tun                     TunSettings             `json:"tun"`
+	DNS                     DNSSettings             `json:"dns"`
+	AdFiltering             *spec.AdFilteringConfig `json:"adFiltering,omitempty"`
+	BlockQUIC               bool                    `json:"blockQuic,omitempty"`
+	BlockWebRTC             bool                    `json:"blockWebRtc,omitempty"`
+	DefaultInterface        string                  `json:"defaultInterface,omitempty"`
+	XrayBridge              spec.XrayBridgeConfig   `json:"xrayBridge,omitempty"`
+	OMHYBridge              spec.XrayBridgeConfig   `json:"omhyBridge,omitempty"`
+	OMHYBundledReady        bool                    `json:"omhyBundledReady,omitempty"`
 	omhyBridgeOmitted       bool
+	adFilteringOmitted      bool
 	AutoSceneEnabled        bool           `json:"autoSceneEnabled,omitempty"`
 	Scenes                  []NetworkScene `json:"scenes,omitempty"`
 	RuleSetAutoUpdate       bool           `json:"ruleSetAutoUpdate"`

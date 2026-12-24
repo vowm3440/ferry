@@ -117,7 +117,7 @@ func TestCompileIPv4OnlyCapturesAndRejectsPublicIPv6AndOmitsFakeIPv6(t *testing.
 	_ = instance.Close()
 }
 
-func TestCompileDirectProcessBypassesFakeIPSniff300msAndInterruptSelector(t *testing.T) {
+func TestCompileDirectProcessBypassesFakeIPSniff100msAndInterruptSelector(t *testing.T) {
 	s := fixture()
 	s.DNS.Mode = "fakeip"
 	s.Rules = []spec.Rule{
@@ -153,8 +153,8 @@ func TestCompileDirectProcessBypassesFakeIPSniff300msAndInterruptSelector(t *tes
 	}
 	routeRules := parsed["route"].(map[string]any)["rules"].([]any)
 	sniff := routeRules[0].(map[string]any)
-	if sniff["action"] != "sniff" || sniff["timeout"] != "300ms" {
-		t.Fatalf("expected sniff timeout 300ms, got %v", sniff)
+	if sniff["action"] != "sniff" || sniff["timeout"] != "100ms" {
+		t.Fatalf("expected sniff timeout 100ms, got %v", sniff)
 	}
 	outbounds := parsed["outbounds"].([]any)
 	foundInterrupt := false

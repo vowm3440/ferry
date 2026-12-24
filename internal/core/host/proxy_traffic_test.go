@@ -8,6 +8,7 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
+	common "github.com/sagernet/sing/common"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -17,12 +18,16 @@ type stubOutbound struct {
 	tag string
 }
 
-func (s stubOutbound) Type() string                                                           { return s.typ }
-func (s stubOutbound) Tag() string                                                            { return s.tag }
-func (s stubOutbound) Network() []string                                                      { return []string{N.NetworkTCP, N.NetworkUDP} }
-func (s stubOutbound) Dependencies() []string                                                 { return nil }
-func (s stubOutbound) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error)     { return nil, nil }
-func (s stubOutbound) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error)      { return nil, nil }
+func (s stubOutbound) Type() string           { return s.typ }
+func (s stubOutbound) Tag() string            { return s.tag }
+func (s stubOutbound) Network() []string      { return []string{N.NetworkTCP, N.NetworkUDP} }
+func (s stubOutbound) Dependencies() []string { return nil }
+func (s stubOutbound) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error) {
+	return nil, nil
+}
+func (s stubOutbound) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
+	return nil, nil
+}
 
 func TestIsProxyOutboundFiltersDirectBlockAndDNS(t *testing.T) {
 	cases := []struct {
@@ -95,6 +100,18 @@ func TestProxyTrafficTrackerCountsOnlyProxyConnectionsAndFlows(t *testing.T) {
 	}
 	if got := tracker.Upload(); got != 128 {
 		t.Fatalf("unexpected proxy upload bytes: got %d, want 128", got)
+	}
+}
+
+func TestProxyCounterWrapperPreservesUpstreamConnection(t *testing.T) {
+	underlying, peer := net.Pipe()
+	defer underlying.Close()
+	defer peer.Close()
+	proxy := stubOutbound{typ: C.TypeSOCKS, tag: "node"}
+	tracker := &proxyTrafficTracker{}
+	wrapped := tracker.RoutedConnection(context.Background(), underlying, adapter.InboundContext{}, nil, proxy)
+	if got := common.Top(wrapped); got != underlying {
+		t.Fatalf("counter wrapper lost upstream connection: upstream=%v", got)
 	}
 }
 

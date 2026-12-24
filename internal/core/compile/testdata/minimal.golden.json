@@ -16,7 +16,7 @@
   ],
   "route":{
     "rules":[
-      {"action":"sniff","timeout":"300ms"},
+      {"action":"sniff","timeout":"100ms"},
       {"protocol":"dns","action":"hijack-dns"},
       {"clash_mode":"direct","outbound":"__direct"},
       {"clash_mode":"global","outbound":"proxy"},

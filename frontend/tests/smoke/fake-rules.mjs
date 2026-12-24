@@ -2,6 +2,8 @@
 // 数据全部是合成的（*.example.invalid、文档网段），不含任何真实凭据。
 // 导入解析与规则测试只是确定性的简化版，够页面走通流程即可；校验顺序与文案照 Go 的来。
 
+import { fakeAdFiltering } from './fake-adfilter.mjs';
+
 const MSG = {
   pinnedEdit: '固定规则不可编辑',
   pinnedRemove: '固定规则不可删除',
@@ -185,6 +187,7 @@ export function fakeRules({ s, Rejected }) {
   };
 
   return {
+    ...fakeAdFiltering({ s, Rejected }),
     'Rules.PreviewPackExport'() {
       return { revision: 'pack-1', ruleSets: [{ id: 'office', routeRules: 1, dnsRules: 1 }], probeGroups: [] };
     },

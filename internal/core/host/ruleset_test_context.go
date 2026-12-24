@@ -11,34 +11,40 @@ import (
 	"ferry/internal/spec"
 	"ferry/internal/telemetry"
 	"github.com/sagernet/sing-box/adapter"
-	sbrule "github.com/sagernet/sing-box/route/rule"
 	M "github.com/sagernet/sing/common/metadata"
 )
 
 type ruleSetContextKey struct{}
 
 type testRuleContext struct {
-	host       *Host
-	sets       map[string][]adapter.HeadlessRule
-	metadata   *adapter.InboundContext
-	addressErr error
+	host         *Host
+	sets         map[string][]adapter.HeadlessRule
+	leases       map[string]*compiledTestRuleLease
+	metadata     *adapter.InboundContext
+	addressErr   error
+	declaredSets []spec.RuleSet
 }
 
 func (h *Host) ruleTestContext(ctx context.Context, s spec.RunSpec, input telemetry.RuleTestRequest) (context.Context, *testRuleContext, error) {
-	if h.ruleSets != nil && len(s.RuleSets) > 0 {
-		if err := h.ruleSets.SyncCustom(s.RuleSets); err != nil {
+	sets := s.RuleSetDefinitions()
+	if h.ruleSets != nil && len(sets) > 0 {
+		if err := h.ruleSets.SyncCustom(sets); err != nil {
 			return nil, nil, err
 		}
 	}
 	addr, addressErr := netip.ParseAddr(input.Host)
 	metadata := newTestRuleMetadata(s, input, addr, addressErr)
-	state := &testRuleContext{host: h, sets: map[string][]adapter.HeadlessRule{}, metadata: metadata, addressErr: addressErr}
+	state := &testRuleContext{host: h, sets: map[string][]adapter.HeadlessRule{}, leases: map[string]*compiledTestRuleLease{}, metadata: metadata, addressErr: addressErr, declaredSets: sets}
 	return context.WithValue(ctx, ruleSetContextKey{}, state), state, nil
 }
 
 func (s *testRuleContext) Close() error {
 	failed := false
-	for _, rules := range s.sets {
+	for id, rules := range s.sets {
+		if lease := s.leases[id]; lease != nil {
+			lease.Release()
+			continue
+		}
 		for _, rule := range rules {
 			if closer, ok := rule.(interface{ Close() error }); ok && closer.Close() != nil {
 				failed = true
@@ -107,11 +113,12 @@ func matchTestSets(ctx context.Context, ids []string, input telemetry.RuleTestRe
 		if strings.HasPrefix(id, "geoip-") && state.addressErr != nil {
 			continue
 		}
-		for _, rule := range rules {
-			state.metadata.ResetRuleCache()
-			if rule.Match(state.metadata) && state.metadata.DeferredIPCIDRMatchGroups == 0 {
+		if lease := state.leases[id]; lease != nil {
+			if lease.match(state.metadata) {
 				return true, nil
 			}
+		} else if (&headlessRuleGroup{rules: rules}).Match(state.metadata) {
+			return true, nil
 		}
 	}
 	return false, nil
@@ -124,19 +131,25 @@ func (s *testRuleContext) load(ctx context.Context, id string) ([]adapter.Headle
 	if s.host.ruleSets == nil {
 		return nil, errors.New("rule set not installed")
 	}
-	plain, err := s.host.ruleSets.Load(id)
+	digest, err := s.host.ruleSets.Digest(id)
 	if err != nil {
 		return nil, errors.New("offline rule set missing or invalid")
 	}
-	rules := make([]adapter.HeadlessRule, 0, len(plain.Rules))
-	for _, option := range plain.Rules {
-		rule, err := sbrule.NewHeadlessRule(ctx, option)
-		if err != nil {
-			closeHeadlessRules(rules)
-			return nil, errors.New("rule set cannot be used for testing")
+	lease := s.host.headlessCache.cachedHeadless(id, digest)
+	if lease == nil {
+		plain, err := s.host.ruleSets.LoadForSpec(id, s.declaredSets)
+		verifiedDigest, digestErr := s.host.ruleSets.Digest(id)
+		loadErr := errors.Join(err, digestErr)
+		if loadErr != nil {
+			return nil, errors.New("offline rule set missing or invalid")
 		}
-		rules = append(rules, rule)
+		lease, err = s.host.headlessCache.acquireHeadless(ctx, id, verifiedDigest, plain)
+		if err != nil {
+			return nil, err
+		}
 	}
+	rules := lease.entry.rule.(*headlessRuleGroup).rules
+	s.leases[id] = lease
 	s.sets[id] = rules
 	return rules, nil
 }

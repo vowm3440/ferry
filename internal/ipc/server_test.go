@@ -16,17 +16,39 @@ type testBackend struct {
 	started bool
 	mode    string
 	fail    bool
+	panic   bool
 }
 
 func (b *testBackend) Status() State                                    { return State{Status: "stopped", Mode: b.mode} }
 func (b *testBackend) Start(_ context.Context, _ json.RawMessage) error { b.started = true; return nil }
 func (b *testBackend) Stop(context.Context) error                       { return nil }
 func (b *testBackend) SetMode(_ context.Context, mode string) error {
+	if b.panic {
+		panic("token=top-secret C:\\private\\config.json")
+	}
 	if b.fail {
 		return errors.New("C:\\secret\\password.json token=secret")
 	}
 	b.mode = mode
 	return nil
+}
+
+func TestHandlerRecoversBackendPanicWithRedactedJSON(t *testing.T) {
+	token := strings.Repeat("d", 64)
+	for name, handler := range map[string]http.Handler{
+		"user":    NewHandler(token, &testBackend{panic: true}),
+		"service": NewServiceHandler(&testBackend{panic: true}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := request(handler, "POST", "/v1/mode", token, `{"mode":"global"}`)
+			if w.Code != http.StatusInternalServerError || !json.Valid(w.Body.Bytes()) {
+				t.Fatalf("panic response status=%d body=%q", w.Code, w.Body.String())
+			}
+			if strings.Contains(w.Body.String(), "top-secret") || strings.Contains(w.Body.String(), "private") {
+				t.Fatalf("panic details leaked to IPC client: %s", w.Body.String())
+			}
+		})
+	}
 }
 func (b *testBackend) SelectNode(context.Context, string, string) error { return nil }
 func (b *testBackend) Snapshot(context.Context) (Traffic, error) {

@@ -29,6 +29,7 @@ func CommunityRuleSets() []spec.RuleSet {
 type LazyPresetOptions struct {
 	ReplaceExisting    bool     `json:"replaceExisting"`
 	EnableAds          bool     `json:"enableAds"`
+	AdMode             string   `json:"adMode,omitempty"`
 	EnableAI           bool     `json:"enableAi"`
 	CreateAIGroup      bool     `json:"createAiGroup,omitempty"`
 	EnableAppleSteam   bool     `json:"enableAppleSteam"`
@@ -43,6 +44,7 @@ func DefaultLazyPresetOptions() LazyPresetOptions {
 	return LazyPresetOptions{
 		ReplaceExisting:    true,
 		EnableAds:          true,
+		AdMode:             "optimal",
 		EnableAI:           true,
 		CreateAIGroup:      false,
 		EnableAppleSteam:   true,
@@ -74,9 +76,27 @@ func BuildDeclaredLazyPreset(base spec.RunSpec, opts LazyPresetOptions) (spec.Ru
 }
 
 func buildLazyPreset(base spec.RunSpec, opts LazyPresetOptions) spec.RunSpec {
+	if opts.AdMode == "" {
+		if opts.EnableAds {
+			opts.AdMode = "optimal"
+		} else {
+			opts.AdMode = "off"
+		}
+	}
 	next := base
 	next.RuleSets = mergeRuleSets(base.RuleSets, presetRuleSets(opts))
 	next.AppGroups = mergeAppGroups(base.AppGroups, presetAppGroups(opts))
+	if next.AdFiltering == nil {
+		next.AdFiltering = &spec.AdFilteringConfig{}
+	} else {
+		copy := *next.AdFiltering
+		copy.Categories = slices.Clone(copy.Categories)
+		copy.AllowDomains = slices.Clone(copy.AllowDomains)
+		copy.CustomBlockDomains = slices.Clone(copy.CustomBlockDomains)
+		copy.CustomLists = slices.Clone(copy.CustomLists)
+		next.AdFiltering = &copy
+	}
+	next.AdFiltering.Mode = opts.AdMode
 	proxyTarget := presetProxyTarget(base)
 	aiTarget := proxyTarget
 	if opts.EnableAI && opts.CreateAIGroup {
@@ -127,9 +147,6 @@ func presetRuleSets(opts LazyPresetOptions) []spec.RuleSet {
 		byID[rs.ID] = rs
 	}
 	var ids []string
-	if opts.EnableAds {
-		ids = append(ids, "ads")
-	}
 	if opts.EnableAI {
 		ids = append(ids, "openai", "anthropic", "gemini", "perplexity", "xai")
 	}
@@ -164,13 +181,6 @@ func presetAppGroups(opts LazyPresetOptions) []spec.AppGroup {
 
 func buildPresetRules(opts LazyPresetOptions, proxyTarget, aiTarget string) []spec.Rule {
 	var rules []spec.Rule
-	if opts.EnableAds {
-		rules = append(rules, spec.Rule{
-			ID: "preset-ads-block", Name: "广告与跟踪拦截", Enabled: true,
-			Apps: []string{}, Hosts: []string{"ruleset:ads"}, Ports: []string{},
-			Network: "any", Action: "block", ResolveBefore: false,
-		})
-	}
 	if domains := cleanDomains(opts.IntranetDomains); len(domains) > 0 {
 		rules = append(rules, spec.Rule{
 			ID: "preset-intranet-direct", Name: "公司内网 / 本地域名直连", Enabled: true,
@@ -281,19 +291,27 @@ func buildPresetDNS(base spec.DNS, opts LazyPresetOptions) spec.DNS {
 func assemblePresetRules(existing, preset []spec.Rule, replace bool) []spec.Rule {
 	defaults := spec.DefaultRules()
 	result := []spec.Rule{defaults[0]}
-	if !replace {
-		presetIDs := map[string]bool{}
-		for _, r := range preset {
-			presetIDs[r.ID] = true
+	presetIDs := map[string]bool{}
+	for _, r := range preset {
+		presetIDs[r.ID] = true
+	}
+	for _, r := range existing {
+		if exactLegacyAdsRule(r) {
+			continue
 		}
-		for _, r := range existing {
-			if !r.Pinned && r.ID != defaults[0].ID && r.ID != defaults[1].ID && !presetIDs[r.ID] {
-				result = append(result, r)
-			}
+		keepRevisedLegacyAdRule := r.ID == "preset-ads-block" && !exactLegacyAdsRule(r)
+		if keepRevisedLegacyAdRule || (!replace && !r.Pinned && r.ID != defaults[0].ID && r.ID != defaults[1].ID && !presetIDs[r.ID]) {
+			result = append(result, r)
 		}
 	}
 	result = append(result, preset...)
 	return append(result, defaults[1])
+}
+
+func exactLegacyAdsRule(rule spec.Rule) bool {
+	return rule.ID == "preset-ads-block" && rule.Name == "广告与跟踪拦截" && rule.Enabled &&
+		slices.Equal(rule.Apps, []string{}) && slices.Equal(rule.Hosts, []string{"ruleset:ads"}) && slices.Equal(rule.Ports, []string{}) &&
+		rule.Network == "any" && rule.Action == "block" && rule.TargetID == "" && !rule.ResolveBefore && !rule.Pinned
 }
 
 func mergeRuleSets(existing, additions []spec.RuleSet) []spec.RuleSet {

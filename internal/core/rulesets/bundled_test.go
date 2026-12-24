@@ -20,6 +20,7 @@ type testBundledManifest struct {
 		SHA256        string `json:"sha256"`
 		SizeBytes     int64  `json:"sizeBytes"`
 		SourceLicense string `json:"sourceLicense"`
+		SourceProject string `json:"sourceProject"`
 	} `json:"ruleSets"`
 }
 
@@ -32,12 +33,12 @@ func TestBundledManifestMatchesAndValidatesAllRuleSets(t *testing.T) {
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ads", "anthropic", "apple-cn", "gemini", "geoip-cn", "geoip-private", "geosite-cn", "geosite-non-cn", "github", "google", "openai", "perplexity", "steam-cn", "xai"}
+	want := []string{"ads", "ads-annoyances", "ads-cn", "ads-malware", "ads-privacy", "anthropic", "apple-cn", "gemini", "geoip-cn", "geoip-private", "geosite-cn", "geosite-non-cn", "github", "google", "openai", "perplexity", "steam-cn", "xai"}
 	if len(manifest.RuleSets) != len(want) {
 		t.Fatalf("manifest has %d rule sets, want %d", len(manifest.RuleSets), len(want))
 	}
 	for index, item := range manifest.RuleSets {
-		if item.ID != want[index] || item.URL == "" || item.SourceLicense == "" {
+		if item.ID != want[index] || item.URL == "" || item.SourceLicense == "" || item.SourceProject == "" {
 			t.Fatalf("manifest entry %d = %+v", index, item)
 		}
 		file, err := os.ReadFile(filepath.Join("bundled", item.ID+".srs"))

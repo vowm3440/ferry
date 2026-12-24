@@ -45,7 +45,7 @@ func TestCustomRuleSetSyncDownloadLoadAndDelete(t *testing.T) {
 		t.Fatalf("custom Load failed: %v", err)
 	}
 	list := m.List()
-	if len(list) != 5 || !list[4].Custom || list[4].Status != "ready" || list[4].UpdateHours != 12 {
+	if len(list) != 10 || !list[9].Custom || list[9].Status != "ready" || list[9].UpdateHours != 12 {
 		t.Fatalf("unexpected custom list entry: %+v", list)
 	}
 	if err := m.Delete("geosite-cn"); err == nil {

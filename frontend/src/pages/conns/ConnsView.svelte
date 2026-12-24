@@ -212,6 +212,11 @@
         onclose={(conn: Connection) => void closeOne(conn)}
         oncreaterule={(conn: Connection) => void createRule(conn)}
         onquickrule={(conn: Connection) => (quickConn = conn)}
+        onallowad={(conn: Connection) => {
+          if (conn.host) void rules.allowAdDomain(conn.host).then((result) => result.ok
+            ? toasts.ok(tr(`已放行 ${conn.host}`, `Allowed ${conn.host}`))
+            : toasts.error(result.message));
+        }}
         onjumprule={jumpToRule}
       />
     </div>

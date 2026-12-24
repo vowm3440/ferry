@@ -24,6 +24,7 @@ import {
   type Traffic,
 } from './types';
 import type { Connection } from './types-inspect';
+import type { AdFilteringConfig } from './types-rules';
 
 export const DEMO_GROUP_ID = 'proxy';
 export const DEMO_GROUP_NAME = '代理';
@@ -122,6 +123,7 @@ function subscribe<T>(listeners: Set<T>, listener: T): Unsubscribe {
 }
 
 export class DemoWorld {
+  adFiltering: AdFilteringConfig = { mode: 'off', categories: [], allowDomains: [], customBlockDomains: [], customLists: [] };
   #running = false;
   #mode = 'rule';
   #startedAt = 0;

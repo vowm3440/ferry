@@ -9,7 +9,8 @@
   import { i18n, tr } from '../../lib/i18n/index.svelte';
   import { nodes } from '../../lib/stores/nodes.svelte';
   import { rules } from '../../lib/stores/rules.svelte';
-  import { virtualRange } from '../../lib/virtual';
+import { virtualRange } from '../../lib/virtual';
+import { normalizeAdDomain, validAdDomain } from '../../lib/ad-filter';
   import {
     actionKind,
     actionLabel,
@@ -44,6 +45,7 @@
     onclose: (conn: Connection) => void;
     oncreaterule: (conn: Connection) => void;
     onquickrule?: (conn: Connection) => void;
+    onallowad?: (conn: Connection) => void;
     onjumprule?: (ruleId: string) => void;
   }
 
@@ -61,6 +63,7 @@
     onclose,
     oncreaterule,
     onquickrule,
+    onallowad,
     onjumprule,
   }: Props = $props();
 
@@ -205,6 +208,15 @@
           <td class="act">
             <div class="ops">
               {#if canCreateRule}
+                {#if onallowad && validAdDomain(normalizeAdDomain(conn.host))}
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    aria-label={tr(`放行广告域名：${conn.host}`, `Allow ad-filter domain: ${conn.host}`)}
+                    title={tr('将域名加入去广告放行名单', 'Add domain to ad-filter allowlist')}
+                    onclick={() => onallowad(conn)}
+                  ><Icon name="check" /></button>
+                {/if}
                 {#if onquickrule}
                   <button
                     type="button"

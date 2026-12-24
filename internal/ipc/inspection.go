@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 
 	"ferry/internal/telemetry"
@@ -17,6 +18,10 @@ type Inspector interface {
 
 type ExitInspector interface {
 	InspectExit(context.Context, string) (telemetry.ExitInfo, error)
+}
+
+type ConnectionsJSONInspector interface {
+	ConnectionsJSON(context.Context) ([]byte, error)
 }
 
 type latencyRequest struct {
@@ -46,14 +51,7 @@ func registerInspection(mux *http.ServeMux, backend Backend) {
 		}
 		writeJSON(w, 200, value)
 	})
-	mux.HandleFunc("GET /v1/connections", func(w http.ResponseWriter, r *http.Request) {
-		value, err := b.Connections(r.Context())
-		if err != nil {
-			failureErr(w, err)
-			return
-		}
-		writeJSON(w, 200, value)
-	})
+	registerConnectionsRoute(mux, backend, b)
 	mux.HandleFunc("POST /v1/connections/close", func(w http.ResponseWriter, r *http.Request) {
 		var input closeRequest
 		if readJSON(w, r, &input) {
@@ -77,6 +75,26 @@ func registerInspection(mux *http.ServeMux, backend Backend) {
 		if readJSON(w, r, &input) {
 			complete(w, b.SetLogLevel(r.Context(), input.Level))
 		}
+	})
+}
+
+func registerConnectionsRoute(mux *http.ServeMux, backend Backend, inspector Inspector) {
+	mux.HandleFunc("GET /v1/connections", func(w http.ResponseWriter, r *http.Request) {
+		if raw, ok := backend.(ConnectionsJSONInspector); ok {
+			data, err := raw.ConnectionsJSON(r.Context())
+			if err != nil {
+				failureErr(w, err)
+				return
+			}
+			writeJSONBytes(w, 200, data)
+			return
+		}
+		value, err := inspector.Connections(r.Context())
+		if err != nil {
+			failureErr(w, err)
+			return
+		}
+		writeJSON(w, 200, value)
 	})
 }
 
@@ -106,6 +124,11 @@ func (c *Client) LatencyTest(ctx context.Context, ids []string) (map[string]int,
 }
 func (c *Client) Connections(ctx context.Context) ([]telemetry.Connection, error) {
 	result := []telemetry.Connection{}
+	err := c.call(ctx, "GET", "/v1/connections", nil, &result)
+	return result, err
+}
+func (c *Client) ConnectionsJSON(ctx context.Context) ([]byte, error) {
+	var result json.RawMessage
 	err := c.call(ctx, "GET", "/v1/connections", nil, &result)
 	return result, err
 }

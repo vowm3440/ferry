@@ -246,7 +246,7 @@ func (s *Session) dueRuleSetsLocked(now time.Time) []string {
 	if s.settings.RuleSetAutoUpdate && isDue(s.lastRuleSetSync, globalHours, now) {
 		due = append(due, spec.RuleSetCatalogIDs()...)
 	}
-	for _, rs := range s.config.RuleSets {
+	for _, rs := range s.config.RuleSetDefinitions() {
 		if !rs.AutoUpdate {
 			continue
 		}

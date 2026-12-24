@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"ferry/internal/telemetry"
 )
 
 // Process owns only the sibling user-mode core. It never elevates or installs services.
@@ -25,6 +27,22 @@ type Process struct {
 	configDir  string
 	done       chan struct{}
 	logs       logSequence
+}
+
+func (p *Process) AdFilterSnapshot(ctx context.Context) (telemetry.AdFilterSnapshot, error) {
+	client, err := p.ensureClient(ctx)
+	if err != nil {
+		return telemetry.AdFilterSnapshot{}, err
+	}
+	return client.AdFilterSnapshot(ctx)
+}
+
+func (p *Process) PreviewAdList(ctx context.Context, content string) (telemetry.AdListImportPreview, error) {
+	client, err := p.ensureClient(ctx)
+	if err != nil {
+		return telemetry.AdListImportPreview{}, err
+	}
+	return client.PreviewAdList(ctx, content)
 }
 
 func NewProcess(executable string, configDir ...string) *Process {

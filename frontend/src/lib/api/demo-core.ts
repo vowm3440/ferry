@@ -122,6 +122,7 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
   const manualOutbounds = new Map<string, string>();
   world.onReset(() => manualOutbounds.clear());
   return {
+    async coreAdFilterSnapshot() { return demoAdFilterSnapshot(world); },
     async coreStatus() {
       return world.coreState();
     },
@@ -387,3 +388,4 @@ export function createDemoCore(world: DemoWorld): CoreApi & NodesApi & SettingsA
     },
   };
 }
+import { demoAdFilterSnapshot } from './demo-adfilter';

@@ -123,6 +123,31 @@ func ipPrefixes(value string) []string {
 	return rangePrefixes(first, last)
 }
 
+// EstimateExpandedHostMatcherBytes conservatively accounts for CIDR output
+// generated from address ranges before several compiled templates retain it.
+func EstimateExpandedHostMatcherBytes(hosts []string) int {
+	var size int
+	for _, host := range hosts {
+		start, _, found := strings.Cut(host, "-")
+		if !found || (!strings.Contains(start, ":") && !ipv4LiteralCandidate(start)) {
+			continue
+		}
+		for _, prefix := range ipPrefixes(host) {
+			size += 2*len(prefix) + 32
+		}
+	}
+	return size
+}
+
+func ipv4LiteralCandidate(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if (value[i] < '0' || value[i] > '9') && value[i] != '.' {
+			return false
+		}
+	}
+	return len(value) > 0
+}
+
 func rangePrefixes(first, last netip.Addr) []string {
 	result := []string{}
 	for first.IsValid() && first.Compare(last) <= 0 {

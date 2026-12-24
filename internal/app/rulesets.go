@@ -37,7 +37,7 @@ func (r *RuleSets) List(ctx context.Context, refresh bool) ([]telemetry.RuleSetI
 		return nil, errors.New("当前内核不支持规则集")
 	}
 	r.session.mu.Lock()
-	sets := slices.Clone(r.session.config.RuleSets)
+	sets := r.session.config.RuleSetDefinitions()
 	gen := r.session.ruleSetSyncGen
 	r.session.mu.Unlock()
 	if err := r.syncCustomToCore(ctx, sets); err != nil {
@@ -78,7 +78,7 @@ func (r *RuleSets) Update(ctx context.Context, ids []string) error {
 }
 
 func (r *RuleSets) update(ctx context.Context, ids []string) error {
-	maxBatch := len(spec.RuleSetCatalogIDs()) + spec.MaxCustomRuleSets
+	maxBatch := len(spec.RuleSetCatalogIDs()) + spec.MaxCustomRuleSets + spec.MaxAdCustomLists
 	if len(ids) == 0 || len(ids) > maxBatch {
 		return errors.New("请选择有效的规则集数量")
 	}
@@ -88,13 +88,13 @@ func (r *RuleSets) update(ctx context.Context, ids []string) error {
 	}
 	r.session.mu.Lock()
 	config := r.session.config
-	config.RuleSets = slices.Clone(config.RuleSets)
+	sets := config.RuleSetDefinitions()
 	mirrorPrefix := r.session.settings.GitHubMirror
 	r.session.mu.Unlock()
 	if err := validateRuleSetBatch(ids, config); err != nil {
 		return err
 	}
-	if err := r.syncCustomToCore(ctx, config.RuleSets); err != nil {
+	if err := r.syncCustomToCore(ctx, sets); err != nil {
 		return err
 	}
 	if mirror, ok := r.session.remote.(ipc.RuleSetMirrorManager); ok {
@@ -142,7 +142,7 @@ func (r *RuleSets) Save(ctx context.Context, rs spec.RuleSet) (spec.RuleSet, err
 		return spec.RuleSet{}, err
 	}
 	err := r.session.commit(next)
-	sets := slices.Clone(next.Config.RuleSets)
+	sets := next.Config.RuleSetDefinitions()
 	version := r.session.revision
 	r.session.mu.Unlock()
 	if err != nil {
@@ -170,7 +170,7 @@ func (r *RuleSets) Remove(ctx context.Context, id string) error {
 	}
 	next.Config.RuleSets = slices.Delete(next.Config.RuleSets, idx, idx+1)
 	err := r.session.commit(next)
-	sets := slices.Clone(next.Config.RuleSets)
+	sets := next.Config.RuleSetDefinitions()
 	version := r.session.revision
 	r.session.mu.Unlock()
 	if err != nil {

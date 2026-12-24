@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"ferry/internal/spec"
 	"ferry/internal/telemetry"
 	"testing"
 	"time"
@@ -50,11 +51,11 @@ func TestSyncRuleSetsIfDueUsesRuleSetManager(t *testing.T) {
 	s.settings.RuleSetAutoUpdate = true
 	now := time.Now()
 	s.syncRuleSetsIfDue(context.Background(), now)
-	if len(r.updated) != 4 {
-		t.Fatalf("expected all 4 catalog rule sets updated, got %d (%v)", len(r.updated), r.updated)
+	if len(r.updated) != len(spec.RuleSetCatalogIDs()) {
+		t.Fatalf("expected all catalog rule sets updated, got %d (%v)", len(r.updated), r.updated)
 	}
 	s.syncRuleSetsIfDue(context.Background(), now.Add(time.Hour))
-	if len(r.updated) != 4 {
+	if len(r.updated) != len(spec.RuleSetCatalogIDs()) {
 		t.Fatalf("expected 24h cooldown to skip duplicate sync, got %d", len(r.updated))
 	}
 }
@@ -112,7 +113,7 @@ func TestManualRuleSetUpdateClearsFailureBackoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.syncRuleSetsIfDue(context.Background(), now.Add(time.Minute))
-	if len(r.updated) != 6 {
+	if len(r.updated) != 2+len(spec.RuleSetCatalogIDs()) {
 		t.Fatalf("manual update did not clear the background retry delay, calls = %d", len(r.updated))
 	}
 }

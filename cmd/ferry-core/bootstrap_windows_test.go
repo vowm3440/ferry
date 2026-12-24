@@ -2,9 +2,24 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"strings"
 	"testing"
 )
+
+func TestServeAndStopCleansCoreAfterPanic(t *testing.T) {
+	stops := 0
+	err := serveAndStop(func() error { panic("token=private-value") }, func(ctx context.Context) error {
+		stops++
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("cleanup has no deadline")
+		}
+		return nil
+	})
+	if err == nil || stops != 1 || strings.Contains(err.Error(), "private-value") {
+		t.Fatalf("panic cleanup err=%v stops=%d", err, stops)
+	}
+}
 
 func TestBootstrapRejectsMissingAndOversizedCredentials(t *testing.T) {
 	for _, input := range []string{"", `{"token":"short"}` + "\n", strings.Repeat("x", 8192) + "\n"} {

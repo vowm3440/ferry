@@ -33,6 +33,7 @@ import type {
 } from './types-inspect';
 import type { AppGroup, ApplyPresetResult, CustomRuleSet, ImportPreview, LazyPresetOptions, PackExportOptions, PackExportReview, PackImportResult, PackPreview, PPXCommitResult, Rule, RuleSetInfo, RuleTestResult } from './types-rules';
 import type { ConnectionStreamApi } from './stream';
+import type { AdFilteringConfig, AdFilterSnapshot, AdListImportPreview, AdListImportCommitResult } from './types-rules';
 
 export type BackendKind = 'wails' | 'demo';
 
@@ -47,6 +48,7 @@ export interface CoreApi {
   coreSetMode(mode: string): Promise<void>;
   coreSelectNode(groupId: string, nodeId: string): Promise<void>;
   coreSnapshot(): Promise<Traffic>;
+  coreAdFilterSnapshot(): Promise<AdFilterSnapshot>;
   /** 开发入口：导入受限 RunSpec（JSON 文本）。 */
   coreConfigure(specJson: string): Promise<void>;
   /** 测速（需要内核运行）。过程中通过 nodes:latency 事件逐批上报；返回 节点 id → 毫秒，-1 为超时。 */
@@ -131,6 +133,12 @@ export interface LogsApi {
 }
 
 export interface RulesApi {
+  rulesGetAdFiltering(): Promise<AdFilteringConfig>;
+  rulesSaveAdFiltering(config: AdFilteringConfig): Promise<AdFilteringConfig>;
+  rulesAllowAdDomain(domain: string): Promise<AdFilteringConfig>;
+  rulesRemoveAllowAdDomain(domain: string): Promise<AdFilteringConfig>;
+  rulesPreviewAdList(text: string): Promise<AdListImportPreview>;
+  rulesImportAdList(text: string, replace: boolean): Promise<AdListImportCommitResult>;
   rulesList(): Promise<Rule[]>;
   /** id 为空串时新建。内核运行中会重建内核。 */
   rulesSave(rule: Rule): Promise<Rule>;

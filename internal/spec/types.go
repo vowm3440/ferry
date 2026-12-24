@@ -19,21 +19,25 @@ const (
 	MaxDNSHosts         = 256
 	MaxDetourHops       = 4
 	MaxExtraInbounds    = 16
+	MaxAdAllowDomains   = 4096
+	MaxAdBlockDomains   = 8192
+	MaxAdCustomLists    = 64
 )
 
 type RunSpec struct {
-	Nodes      []Node           `json:"nodes"`
-	Groups     []Group          `json:"groups"`
-	AppGroups  []AppGroup       `json:"appGroups,omitempty"`
-	RuleSets   []RuleSet        `json:"ruleSets,omitempty"`
-	Rules      []Rule           `json:"rules"`
-	Route      RouteOptions     `json:"route,omitempty"`
-	XrayBridge XrayBridgeConfig `json:"xrayBridge,omitempty"`
-	OMHYBridge XrayBridgeConfig `json:"omhyBridge,omitempty"`
-	DNS        DNS              `json:"dns"`
-	Inbound    Inbound          `json:"inbound"`
-	Mode       string           `json:"mode"`
-	Log        Log              `json:"log"`
+	Nodes       []Node             `json:"nodes"`
+	Groups      []Group            `json:"groups"`
+	AppGroups   []AppGroup         `json:"appGroups,omitempty"`
+	RuleSets    []RuleSet          `json:"ruleSets,omitempty"`
+	AdFiltering *AdFilteringConfig `json:"adFiltering,omitempty"`
+	Rules       []Rule             `json:"rules"`
+	Route       RouteOptions       `json:"route,omitempty"`
+	XrayBridge  XrayBridgeConfig   `json:"xrayBridge,omitempty"`
+	OMHYBridge  XrayBridgeConfig   `json:"omhyBridge,omitempty"`
+	DNS         DNS                `json:"dns"`
+	Inbound     Inbound            `json:"inbound"`
+	Mode        string             `json:"mode"`
+	Log         Log                `json:"log"`
 }
 
 // XrayBridgeConfig pins a sandboxed local auxiliary executable. Xray and
@@ -63,6 +67,23 @@ type RuleSet struct {
 	URL         string `json:"url"`
 	AutoUpdate  bool   `json:"autoUpdate,omitempty"`
 	UpdateHours int    `json:"updateHours,omitempty"`
+}
+
+type AdFilterList struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	Enabled     bool   `json:"enabled"`
+	AutoUpdate  bool   `json:"autoUpdate,omitempty"`
+	UpdateHours int    `json:"updateHours,omitempty"`
+}
+
+type AdFilteringConfig struct {
+	Mode               string         `json:"mode,omitempty"`
+	Categories         []string       `json:"categories"`
+	AllowDomains       []string       `json:"allowDomains,omitempty"`
+	CustomBlockDomains []string       `json:"customBlockDomains,omitempty"`
+	CustomLists        []AdFilterList `json:"customLists,omitempty"`
 }
 
 type Node struct {

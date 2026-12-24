@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -20,11 +21,23 @@ const IPCIdleTimeout = 5 * time.Minute
 // NewServiceHandler builds the IPC route mux without bearer-token middleware;
 // callers wrap it with RequireVerifiedPeer and ServiceConnContext.
 func NewServiceHandler(b Backend) http.Handler {
-	return newRoutes(b, true)
+	return recoverPanic(newRoutes(b, true))
 }
 
 func NewHandler(token string, b Backend) http.Handler {
-	return authenticated(token, newRoutes(b, false))
+	return recoverPanic(authenticated(token, newRoutes(b, false)))
+}
+
+func recoverPanic(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if recover() != nil {
+				log.Print("Ferry IPC handler panic recovered")
+				writeError(w, http.StatusInternalServerError, "内核操作失败，请稍后重试")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 func newRoutes(b Backend, service bool) http.Handler {
@@ -68,6 +81,7 @@ func newRoutes(b Backend, service bool) http.Handler {
 func registerExtraRoutes(mux *http.ServeMux, b Backend) {
 	registerRuleSets(mux, b)
 	registerRules(mux, b)
+	registerAdFilter(mux, b)
 	registerSubscription(mux, b)
 	registerInspection(mux, b)
 	registerLogPages(mux, b)
@@ -149,11 +163,15 @@ func writeJSON(w http.ResponseWriter, code int, value any) {
 		http.Error(w, "响应编码失败", 500)
 		return
 	}
+	writeJSONBytes(w, code, data)
+}
+
+func writeJSONBytes(w http.ResponseWriter, code int, data []byte) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
 	// A write failure means the peer is gone; no response channel remains.
-	if _, err = w.Write(data); err != nil {
+	if _, err := w.Write(data); err != nil {
 		return
 	}
 }

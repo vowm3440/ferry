@@ -10,6 +10,8 @@
 import { appProblem, hostProblem, isValidId, isValidLabel, isValidRuleApp, isValidRuleSetUrl, MAX_APP_GROUPS, MAX_CUSTOM_RULE_SETS, MAX_RULE_ITEMS, MAX_RULES, portProblem } from '../rules-validate';
 import { parseRule } from './parse-rules';
 import { demoPackAPI, importDemoPackAssets } from './demo-pack';
+import { createDemoAdFiltering } from './demo-adfilter';
+import { adCategoriesForMode } from '../ad-filter';
 import type { RulesApi } from './backend';
 import { rejected, unsupported, type DemoWorld } from './demo-world';
 import { EVENT_RULES_APPLIED } from './types';
@@ -217,6 +219,7 @@ export function createDemoRules(world: DemoWorld): RulesApi {
   };
 
   return {
+    ...createDemoAdFiltering(world, () => customSets.map((item) => item.id)),
     async rulesList() {
       return rules.map(cloneRule);
     },
@@ -387,6 +390,7 @@ export function createDemoRules(world: DemoWorld): RulesApi {
       return {
         replaceExisting: true,
         enableAds: true,
+        adMode: 'optimal',
         enableAi: true,
         enableAppleSteam: true,
         enableCnSplit: true,
@@ -397,9 +401,9 @@ export function createDemoRules(world: DemoWorld): RulesApi {
     },
 
     async rulesApplyLazyPreset(opts: LazyPresetOptions) {
+      const adMode = opts.adMode ?? (opts.enableAds ? 'optimal' : 'off');
       const addSets = COMMUNITY_PRESETS.filter(
         (rs) =>
-          (opts.enableAds && rs.id === 'ads') ||
           (opts.enableAi && (rs.id === 'openai' || rs.id === 'anthropic')) ||
           (opts.enableAppleSteam && (rs.id === 'apple-cn' || rs.id === 'steam-cn')),
       );
@@ -414,7 +418,6 @@ export function createDemoRules(world: DemoWorld): RulesApi {
       ];
       const proxyTarget = world.nodeList().groups[0]?.id ?? DEFAULT_TARGET_ID;
       const presetRules: Rule[] = [
-        ...(opts.enableAds ? [{ id: 'preset-ads-block', name: '广告与跟踪拦截', enabled: true, apps: [], hosts: ['ruleset:ads'], ports: [], network: 'any', action: 'block', resolveBefore: false }] : []),
         ...(opts.intranetDomains.length > 0 ? [{ id: 'preset-intranet-direct', name: '公司内网 / 本地域名直连', enabled: true, apps: [], hosts: [...opts.intranetDomains], ports: [], network: 'any', action: 'direct', resolveBefore: false }] : []),
         ...(opts.enableAi ? [{ id: 'preset-ai-apps', name: 'AI 与开发工具代理', enabled: true, apps: ['@group:ag-ai-dev'], hosts: [], ports: [], network: 'any', action: 'proxy', targetId: proxyTarget, resolveBefore: false }, { id: 'preset-ai-domains', name: 'AI 服务分流 (OpenAI / Claude)', enabled: true, apps: [], hosts: ['ruleset:openai', 'ruleset:anthropic'], ports: [], network: 'any', action: 'proxy', targetId: proxyTarget, resolveBefore: false }] : []),
         { id: 'preset-cn-office', name: '国内办公与通讯直连', enabled: true, apps: ['@group:ag-cn-office'], hosts: [], ports: [], network: 'any', action: 'direct', resolveBefore: false },
@@ -423,7 +426,14 @@ export function createDemoRules(world: DemoWorld): RulesApi {
       ];
       const base = opts.replaceExisting ? [] : rules.filter((r) => !isBuiltin(r.id));
       const [lan, def] = builtinRules();
-      await commit([lan!, ...base, ...presetRules, def!], nextGroups);
+      const previousAdFiltering = world.adFiltering;
+      world.adFiltering = { ...previousAdFiltering, mode: adMode, categories: adCategoriesForMode(adMode) };
+      try {
+        await commit([lan!, ...base, ...presetRules, def!], nextGroups);
+      } catch (error: unknown) {
+        world.adFiltering = previousAdFiltering;
+        throw error;
+      }
       return { ruleCount: rules.length, ruleSetCount: customSets.length, appGroupCount: groups.length, dnsRuleCount: opts.enableSplitDns ? 2 : 0, missingRuleSets: [] };
     },
 

@@ -1,6 +1,7 @@
 package ipc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -15,6 +16,17 @@ type routeBackend struct {
 	testBackend
 	fail            bool
 	closedID, level string
+}
+
+type rawConnectionsBackend struct {
+	*routeBackend
+	data  []byte
+	calls int
+}
+
+func (b *rawConnectionsBackend) ConnectionsJSON(context.Context) ([]byte, error) {
+	b.calls++
+	return b.data, nil
 }
 
 func (b *routeBackend) LatencyTest(context.Context, []string) (map[string]int, error) {
@@ -105,6 +117,22 @@ func TestClientReadsInspectionPayloads(t *testing.T) {
 	}
 	if err := c.CloseConnection(ctx, "connection"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestInspectionRouteWritesCachedConnectionJSONDirectly(t *testing.T) {
+	token := strings.Repeat("c", 64)
+	backend := &rawConnectionsBackend{routeBackend: &routeBackend{}, data: []byte("[{\"id\":\"cached\"}]")}
+	response := request(NewHandler(token, backend), "GET", "/v1/connections", token, "")
+	if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), backend.data) || backend.calls != 1 {
+		t.Fatalf("cached JSON route: status=%d body=%s calls=%d", response.Code, response.Body.Bytes(), backend.calls)
+	}
+	server := httptest.NewServer(NewHandler(token, backend))
+	defer server.Close()
+	client := &Client{http: &http.Client{Transport: rewriteTransport{base: server.Client().Transport, url: server.URL}}, token: token}
+	got, err := client.ConnectionsJSON(context.Background())
+	if err != nil || !bytes.Equal(got, backend.data) {
+		t.Fatalf("client raw JSON: body=%s err=%v", got, err)
 	}
 }
 

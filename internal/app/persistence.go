@@ -85,6 +85,9 @@ func (s *Session) snapshot() savedSession {
 }
 
 func (s *Session) commit(state savedSession) error {
+	if s.tunHealing {
+		return errTunRecoveryInProgress
+	}
 	state.Version = sessionVersion
 	if s.storage != nil {
 		data, err := json.Marshal(state)
@@ -106,7 +109,7 @@ func (s *Session) commit(state savedSession) error {
 }
 
 func (s *Session) apply(state savedSession) {
-	if !slices.Equal(s.config.RuleSets, state.Config.RuleSets) {
+	if !slices.Equal(s.config.RuleSetDefinitions(), state.Config.RuleSetDefinitions()) {
 		s.invalidateRuleSetSyncLocked()
 	}
 	s.bootPrefs = state.BootPreferences

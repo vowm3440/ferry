@@ -12,10 +12,12 @@ import (
 	"time"
 )
 
+const routerCloseTimeout = 6 * time.Second
+
 func (r *Router) Close() error {
 	r.lifecycle.Lock()
 	defer r.lifecycle.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), routerCloseTimeout)
 	defer cancel()
 	var stopErr error
 	if r.startUnsettled {
@@ -105,6 +107,33 @@ func (r *Router) start(ctx context.Context, config json.RawMessage, service *boo
 }
 
 func (r *Router) startService(ctx context.Context, svc *Client, config json.RawMessage, exclusive bool) error {
+	if !exclusive {
+		state, err := svc.Status(ctx)
+		if err != nil {
+			return err
+		}
+		if state.Status == "running" {
+			return r.adoptRunningService(svc, state)
+		}
+		if state.Status != "stopped" || !state.ServiceMode {
+			return errUnconfirmedService
+		}
+		exclusive = true
+	}
+	return r.startServiceRequest(ctx, svc, config, exclusive)
+}
+
+func (r *Router) adoptRunningService(svc *Client, state State) error {
+	if err := r.observeService(svc.servicePID, state); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.startedID = state.CoreInstanceID
+	r.mu.Unlock()
+	return r.process.Close()
+}
+
+func (r *Router) startServiceRequest(ctx context.Context, svc *Client, config json.RawMessage, exclusive bool) error {
 	path := "/v1/start-instance"
 	if exclusive {
 		var claim instanceIdentity
@@ -126,7 +155,9 @@ func (r *Router) startService(ctx context.Context, svc *Client, config json.RawM
 		return err
 	}
 	if reply.ID == "" {
-		r.startClaim, r.claimPID = "", 0
+		r.mu.Lock()
+		r.startUnsettled = exclusive
+		r.mu.Unlock()
 		return errUnconfirmedService
 	}
 	r.mu.Lock()
@@ -324,7 +355,16 @@ func (r *Router) ConfirmServiceRetired(ctx context.Context) error {
 func (r *Router) observeService(pid uint32, st State) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.svcOwned && (pid != r.ownerPID || st.Status == "running" && st.CoreInstanceID != r.ownerID) {
+	if r.svcOwned && pid != r.ownerPID {
+		if pid != 0 && st.Status == "stopped" {
+			r.svcOwned, r.svcActive, r.svcReplaced = false, false, true
+			r.ownerPID, r.ownerID, r.startedID = 0, "", ""
+			r.startUnsettled, r.startClaim, r.claimPID = false, "", 0
+			return nil
+		}
+		return errUnconfirmedService
+	}
+	if r.svcOwned && st.Status == "running" && st.CoreInstanceID != r.ownerID {
 		return errUnconfirmedService
 	}
 	if st.Status != "running" {

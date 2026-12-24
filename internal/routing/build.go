@@ -69,12 +69,7 @@ func OutboundTag(s spec.RunSpec, target string) string {
 func otherConditions(r spec.Rule) []map[string]any {
 	conditions := make([]map[string]any, 0, 4)
 	if len(r.Apps) > 0 {
-		expressions := make([]string, 0, len(r.Apps))
-		seen := make(map[string]struct{}, len(r.Apps))
-		for _, app := range r.Apps {
-			expressions = appendUnique(expressions, seen, processPattern(app))
-		}
-		conditions = append(conditions, map[string]any{"process_path_regex": expressions})
+		conditions = append(conditions, map[string]any{"process_path_regex": processPatterns(r.Apps)})
 	}
 	if r.Network != "any" {
 		conditions = append(conditions, map[string]any{"network": []string{r.Network}})
@@ -126,8 +121,7 @@ func DirectProcessRegexes(s spec.RunSpec) []string {
 		if err != nil {
 			continue
 		}
-		for _, app := range apps {
-			pattern := processPattern(app)
+		for _, pattern := range processPatterns(apps) {
 			if !seen[pattern] {
 				seen[pattern] = true
 				out = append(out, pattern)
@@ -135,6 +129,27 @@ func DirectProcessRegexes(s spec.RunSpec) []string {
 		}
 	}
 	return out
+}
+
+func processPatterns(apps []string) []string {
+	basenameExpressions := make([]string, 0, len(apps))
+	basenameSeen := make(map[string]struct{}, len(apps))
+	pathPatterns := make([]string, 0, len(apps))
+	pathSeen := make(map[string]struct{}, len(apps))
+	for _, app := range apps {
+		normalized := strings.ReplaceAll(app, "/", `\`)
+		if !strings.Contains(normalized, `\`) {
+			basenameExpressions = appendUnique(basenameExpressions, basenameSeen, globPattern(normalized))
+			continue
+		}
+		pattern := processPattern(normalized)
+		pathPatterns = appendUnique(pathPatterns, pathSeen, pattern)
+	}
+	if len(basenameExpressions) == 0 {
+		return pathPatterns
+	}
+	merged := "(?i)(?:^|\\\\)(?:" + strings.Join(basenameExpressions, "|") + ")$"
+	return append([]string{merged}, pathPatterns...)
 }
 
 func logical(mode string, rules []map[string]any) map[string]any {

@@ -3,8 +3,10 @@ package host
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"ferry/internal/spec"
@@ -34,6 +36,174 @@ func TestRuleTesterStopsBeforeLoadingLaterRuleSet(t *testing.T) {
 	}
 }
 
+func TestRulePlansReuseCanonicalConfigAndIsolateCallerMutation(t *testing.T) {
+	h := New()
+	config := spec.Default()
+	config.Rules = []spec.Rule{{ID: "one", Name: "One", Enabled: true, Network: "tcp", Hosts: []string{"first.example"}, Action: "block"}}
+	a, err := h.testPlans.get(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := h.testPlans.get(config)
+	if err != nil || a != b {
+		t.Fatal("identical configuration did not reuse a plan")
+	}
+	config.Rules[0].Hosts[0] = "second.example"
+	c, err := h.testPlans.get(config)
+	if err != nil || c == a || !bytes.Contains(a.encoded, []byte("first.example")) || bytes.Contains(a.encoded, []byte("second.example")) {
+		t.Fatal("caller mutation changed cached plan")
+	}
+}
+
+func TestRulePlanBuildsOnlyStepsThroughMatchedRule(t *testing.T) {
+	h := New()
+	config := spec.Default()
+	config.Rules = []spec.Rule{
+		{ID: "first", Name: "First", Enabled: true, Network: "any", Hosts: []string{"192.0.2.0/24"}, ResolveBefore: true, Action: "block"},
+		{ID: "later", Name: "Later", Enabled: true, Network: "any", Hosts: []string{"later.example"}, Action: "block"},
+	}
+	input := telemetry.RuleTestRequest{Config: config, Host: "192.0.2.5", Port: 443, Network: "tcp"}
+	result, err := h.TestRule(context.Background(), input)
+	if err != nil || result.MatchedRuleID != "first" {
+		t.Fatalf("unexpected rule result: %+v, %v", result, err)
+	}
+	plan, err := h.testPlans.get(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var matched, resolved, later bool
+	for i := range plan.rules {
+		switch plan.rules[i].rule(config).ID {
+		case "first":
+			matched = plan.rules[i].match.encoded != nil
+			resolved = plan.rules[i].resolve.encoded != nil
+		case "later":
+			later = plan.rules[i].match.encoded != nil
+		}
+	}
+	if !matched || resolved || later {
+		t.Fatalf("plan prepared past the matched stage: matched=%t resolved=%t later=%t", matched, resolved, later)
+	}
+}
+
+func TestRulePlanConcurrentLazyPreparation(t *testing.T) {
+	h := New()
+	config := spec.Default()
+	config.Rules = []spec.Rule{{ID: "first", Name: "First", Enabled: true, Network: "any", Hosts: []string{"match.example"}, Action: "block"}}
+	input := telemetry.RuleTestRequest{Config: config, Host: "match.example", Port: 443, Network: "tcp"}
+	const workers = 16
+	results := make(chan struct {
+		result telemetry.RuleTestResult
+		err    error
+	}, workers)
+	var group sync.WaitGroup
+	group.Add(workers)
+	for range workers {
+		go func() {
+			defer group.Done()
+			result, err := h.TestRule(context.Background(), input)
+			results <- struct {
+				result telemetry.RuleTestResult
+				err    error
+			}{result, err}
+		}()
+	}
+	group.Wait()
+	close(results)
+	for item := range results {
+		if item.err != nil || item.result.MatchedRuleID != "first" {
+			t.Fatalf("concurrent TestRule result: %+v, %v", item.result, item.err)
+		}
+	}
+}
+
+func TestTestPlanCacheAccountsExpandedAppTemplates(t *testing.T) {
+	apps := make([]string, spec.MaxRuleItems)
+	for i := range apps {
+		apps[i] = fmt.Sprintf("%01020d.exe", i)
+	}
+	config := spec.Default()
+	config.AppGroups = []spec.AppGroup{{ID: "large", Name: "Large", Apps: apps}}
+	config.Rules = make([]spec.Rule, 64)
+	for i := range config.Rules {
+		config.Rules[i] = spec.Rule{
+			ID: fmt.Sprintf("rule-%d", i), Name: "Large app group", Enabled: true,
+			Apps: []string{"@group:large"}, Hosts: []string{"example.com"}, Network: "any", Action: "block",
+		}
+	}
+	cache := &testPlanCache{}
+	plan, err := cache.get(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained := len(plan.encoded)
+	for i := range plan.rules {
+		step := &plan.rules[i]
+		if step.ruleIndex < 0 {
+			continue
+		}
+		rule := step.rule(config)
+		if err := step.prepareReject(config, rule); err != nil {
+			t.Fatal(err)
+		}
+		if err := step.prepareMatch(config, rule); err != nil {
+			t.Fatal(err)
+		}
+		retained += len(step.match.encoded) + len(step.reject.encoded) + len(step.resolve.encoded)
+	}
+	if retained <= maxTestPlanBytes {
+		t.Fatalf("test configuration retained only %d bytes; expected an oversized plan", retained)
+	}
+	if cache.bytes > maxTestPlanBytes || len(cache.entries) != 0 {
+		t.Fatalf("oversized prepared plan remained cached: bytes=%d entries=%d retained=%d", cache.bytes, len(cache.entries), retained)
+	}
+}
+
+func TestTestPlanCacheAccountsExpandedHostRanges(t *testing.T) {
+	hosts := make([]string, spec.MaxRuleItems)
+	for i := range hosts[:len(hosts)-1] {
+		hosts[i] = fmt.Sprintf("2001:%04x::1-2001:%04x:ffff:ffff:ffff:ffff:ffff:fffe", i, i)
+	}
+	hosts[len(hosts)-1] = "trigger.example"
+	config := spec.Default()
+	config.Rules = make([]spec.Rule, 6)
+	for i := range config.Rules {
+		config.Rules[i] = spec.Rule{
+			ID: fmt.Sprintf("range-%d", i), Name: "Expanded ranges", Enabled: true,
+			Hosts: append([]string(nil), hosts...), Ports: []string{"443"}, Network: "any", Action: "direct_fragment",
+		}
+	}
+	cache := &testPlanCache{}
+	plan, err := cache.get(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained := len(plan.encoded)
+	for i := range plan.rules {
+		step := &plan.rules[i]
+		if step.ruleIndex < 0 {
+			continue
+		}
+		rule := step.rule(config)
+		if err := step.prepareReject(config, rule); err != nil {
+			t.Fatal(err)
+		}
+		if err := step.prepareMatch(config, rule); err != nil {
+			t.Fatal(err)
+		}
+		if err := step.prepareResolve(config, rule); err != nil {
+			t.Fatal(err)
+		}
+		retained += len(step.match.encoded) + len(step.reject.encoded) + len(step.resolve.encoded)
+	}
+	if retained <= maxTestPlanBytes {
+		t.Fatalf("test configuration retained only %d bytes; expected an oversized plan", retained)
+	}
+	if cache.bytes > maxTestPlanBytes || len(cache.entries) != 0 {
+		t.Fatalf("oversized prepared plan remained cached: bytes=%d entries=%d retained=%d", cache.bytes, len(cache.entries), retained)
+	}
+}
+
 func TestRuleTestContextCachesSetsAndClosesRules(t *testing.T) {
 	root := t.TempDir()
 	h := NewWithRuleSets(root)
@@ -56,6 +226,64 @@ func TestRuleTestContextCachesSetsAndClosesRules(t *testing.T) {
 	state.sets["tracked"] = []adapter.HeadlessRule{closeTrackingHeadlessRule{closed: &closed}}
 	if err := state.Close(); err != nil || !closed {
 		t.Fatalf("compiled rule cleanup failed: closed=%v err=%v", closed, err)
+	}
+}
+
+func TestRuleSetMatchersAreReusedAcrossRequestsAndChangeWithDigest(t *testing.T) {
+	root := t.TempDir()
+	h := NewWithRuleSets(root)
+	hostRuleSet(t, root, "geosite-cn", option.DefaultHeadlessRule{Domain: []string{"example.cn"}})
+	input := telemetry.RuleTestRequest{Config: spec.Default(), Host: "example.cn", Port: 443, Network: "tcp"}
+	ctx, first, _ := h.ruleTestContext(context.Background(), input.Config, input)
+	a, err := first.load(ctx, "geosite-cn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	ctx, second, _ := h.ruleTestContext(context.Background(), input.Config, input)
+	b, err := second.load(ctx, "geosite-cn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if a[0] != b[0] {
+		t.Fatal("headless matchers were rebuilt for unchanged exact bytes")
+	}
+	hostRuleSet(t, root, "geosite-cn", option.DefaultHeadlessRule{Domain: []string{"changed.cn"}})
+	ctx, third, _ := h.ruleTestContext(context.Background(), input.Config, input)
+	c, err := third.load(ctx, "geosite-cn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer third.Close()
+	if a[0] == c[0] {
+		t.Fatal("changed exact bytes reused stale matcher")
+	}
+}
+
+func TestTestRuleCacheKeysIncludeRuleSetMatchState(t *testing.T) {
+	root := t.TempDir()
+	hostRuleSet(t, root, "geosite-cn", option.DefaultHeadlessRule{Domain: []string{"example.cn"}})
+	host := NewWithRuleSets(root)
+	config := spec.Default()
+	config.Rules = []spec.Rule{{
+		ID: "set", Name: "Rule set", Enabled: true,
+		Hosts: []string{"geosite:cn"}, Network: "any", Action: "block",
+	}}
+	matched, err := host.TestRule(context.Background(), telemetry.RuleTestRequest{
+		Config: config, Host: "example.cn", Port: 443, Network: "tcp",
+	})
+	if err != nil || matched.MatchedRuleID != "set" {
+		t.Fatalf("matching rule-set result = %+v, %v", matched, err)
+	}
+	unmatched, err := host.TestRule(context.Background(), telemetry.RuleTestRequest{
+		Config: config, Host: "other.com", Port: 443, Network: "tcp",
+	})
+	if err != nil || unmatched.MatchedRuleID != spec.BuiltinDefaultRuleID {
+		t.Fatalf("non-matching rule-set result = %+v, %v", unmatched, err)
+	}
+	if len(host.ruleCache.entries) != 3 {
+		t.Fatalf("cache collapsed distinct rule-set states: got %d compiled rules", len(host.ruleCache.entries))
 	}
 }
 

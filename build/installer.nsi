@@ -1,12 +1,12 @@
 ; Ferry NSIS Installer Script (LZMA Solid)
-; Build with: makensis /DVERSION=1.2.0 /DOUTFILE=..\dist\Ferry-1.2.0-windows-amd64-setup.exe installer.nsi
+; Build with: makensis /DVERSION=1.3.0 /DOUTFILE=..\dist\Ferry-1.3.0-windows-amd64-setup.exe installer.nsi
 
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.2.0"
+  !define VERSION "1.3.0"
 !endif
 !ifndef BINDIR
   !define BINDIR "..\bin"

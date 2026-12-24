@@ -135,6 +135,7 @@ export interface CustomRuleSet {
 export interface LazyPresetOptions {
   replaceExisting: boolean;
   enableAds: boolean;
+  adMode?: AdFilterMode;
   enableAi: boolean;
   createAiGroup?: boolean;
   enableAppleSteam: boolean;
@@ -143,6 +144,62 @@ export interface LazyPresetOptions {
   enableFakeIpFilter?: boolean;
   intranetDns: string;
   intranetDomains: string[];
+}
+
+export const AD_FILTER_MODES = ['off', 'basic', 'optimal', 'complete'] as const;
+export type AdFilterMode = (typeof AD_FILTER_MODES)[number];
+export const AD_FILTER_CATEGORIES = ['ads', 'privacy', 'malware', 'annoyances', 'cn'] as const;
+export type AdFilterCategory = (typeof AD_FILTER_CATEGORIES)[number];
+
+export interface AdFilterList extends CustomRuleSet {
+  enabled: boolean;
+}
+
+export interface AdFilteringConfig {
+  mode: AdFilterMode;
+  categories: AdFilterCategory[];
+  allowDomains: string[];
+  customBlockDomains: string[];
+  customLists: AdFilterList[];
+}
+
+export interface AdBlockEvent {
+  time: string;
+  domain: string;
+  layer: string;
+  category: string;
+}
+
+export interface AdBlockedDomain {
+  domain: string;
+  count: number;
+  lastSeen: string;
+  lastLayer: string;
+}
+
+export interface AdFilterSnapshot {
+  mode: AdFilterMode;
+  categories: AdFilterCategory[];
+  dnsBlocked: number;
+  routeBlocked: number;
+  totalBlocked: number;
+  recent: AdBlockEvent[];
+  topDomains: AdBlockedDomain[];
+  overflowEvents: number;
+  updatedAt: string;
+}
+
+export interface AdListImportCommitResult {
+  blockImported: number;
+  allowImported: number;
+}
+
+export interface AdListImportPreview extends AdListImportCommitResult {
+  ignored: number;
+  rejected: number;
+  samples: string[];
+  blockDomains: string[];
+  allowDomains: string[];
 }
 
 /** Rules.ApplyLazyPreset() 的返回值。 */

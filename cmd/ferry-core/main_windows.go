@@ -87,10 +87,29 @@ func run() error {
 	backend := &adapter{core: host.NewWithRuleSets(root)}
 	memctl.ReclaimAsync()
 	go memctl.StartBackgroundTrimmer(ctx, 30*time.Second)
-	serveErr := ipc.Serve(ctx, listener, ipc.NewHandler(credentials.Token, backend))
-	stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer stopCancel()
-	return errors.Join(serveErr, backend.Stop(stopCtx))
+	return serveAndStop(func() error {
+		return ipc.Serve(ctx, listener, ipc.NewHandler(credentials.Token, backend))
+	}, backend.Stop)
+}
+
+func serveAndStop(serve func() error, stop func(context.Context) error) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.Join(errors.New("内核宿主发生异常"), stopWithDeadline(stop))
+		}
+	}()
+	return errors.Join(serve(), stopWithDeadline(stop))
+}
+
+func stopWithDeadline(stop func(context.Context) error) (err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	defer func() {
+		if recover() != nil {
+			err = errors.New("内核关闭异常")
+		}
+	}()
+	return stop(ctx)
 }
 
 func userCacheRoot() (string, error) {

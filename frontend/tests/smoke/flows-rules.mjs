@@ -210,6 +210,35 @@ async function testerSection(page) {
   check('R6 后端拒绝时原样显示说明', await has(page, RESULT, '规则测试的应用、主机、端口或网络类型无效'));
 }
 
+async function adFilteringSection(page) {
+  console.log('\n== R 去广告管理 ==');
+  check('R 去广告摘要直接读取 Core 遥测，无需访问连接页', (await has(page, '[data-ad-summary]', '7')) && countCalls('Core.AdFilterSnapshot') > 0 && countCalls('Connections.Snapshot') === 0);
+  await page.click('[data-ad-open]');
+  await page.waitFor(`document.querySelector('[name="ad-mode"]') !== null && !document.querySelector('[name="ad-mode"]').disabled`);
+  check('R 去广告管理独立对话框显示排行', await has(page, DIALOG, 'ads.example.invalid'));
+  await page.eval(`(() => { const el = document.querySelector('[name="ad-mode"]'); el.value = 'complete'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  check('R 选择完整模式后更新表单分类', await page.waitFor(`document.querySelector('[name="ad-mode"]').value === 'complete' && [...document.querySelectorAll('[role="dialog"] fieldset.categories input[type="checkbox"]')].every((item) => item.checked)`), await page.eval(`JSON.stringify({ mode: document.querySelector('[name="ad-mode"]')?.value, categories: [...document.querySelectorAll('[role="dialog"] fieldset.categories input[type="checkbox"]')].map((item) => item.checked) })`));
+  await typeInto(page, '[name="ad-allow-domain"]', 'SAFE.Example.Invalid.');
+  await page.click('[data-ad-allow-add]');
+  check('R 放行域名标准化并即时保存', await page.waitFor(`document.querySelector('[data-ad-allow-list]')?.innerText.includes('safe.example.invalid') === true`) && fake.s.adFiltering.allowDomains.includes('safe.example.invalid'));
+  await page.click('button[aria-label="移除放行 safe.example.invalid"]');
+  check('R 可撤销域名放行', await page.waitFor(`document.querySelector('[data-ad-allow-list]')?.innerText.includes('safe.example.invalid') === false`) && fake.s.adFiltering.allowDomains.length === 0);
+  const text = '||ads.import.example^\n@@||safe.import.example^$document\n##.banner\n||path.example/file.js\nbad input';
+  await typeInto(page, '[name="ad-import-text"]', text);
+  await page.click('[data-ad-preview]');
+  check('R 导入预览分别显示拦截、放行、忽略、拒绝计数', (await has(page, '[data-ad-preview-result]', '拦截 1')) && (await has(page, '[data-ad-preview-result]', '放行 1')) && (await has(page, '[data-ad-preview-result]', '忽略 2')) && (await has(page, '[data-ad-preview-result]', '拒绝 1')) && fake.s.adFiltering.customBlockDomains.length === 0);
+  await page.click('[data-ad-import]');
+  check('R 确认后调用专用导入事务', (await toastHas(page, '已导入广告列表')) && same(lastCall('Rules.ImportAdList')?.args, [text, false]) && fake.s.adFiltering.customBlockDomains.includes('ads.import.example'));
+  await page.viewport(620, 700);
+  await sleep(300);
+  check('R 去广告对话框窄屏无页面溢出', await page.eval(NO_OVERFLOW));
+  await page.shot('ad-filter-dialog-620');
+  await page.click('[data-ad-save]');
+  await gone(page, DIALOG);
+  check('R 保存模式与分类并保留导入结果', fake.s.adFiltering.mode === 'complete' && same(fake.s.adFiltering.categories, ['ads', 'privacy', 'malware', 'annoyances', 'cn']) && fake.s.adFiltering.customBlockDomains.includes('ads.import.example'), JSON.stringify({ config: fake.s.adFiltering, saveArgs: lastCall('Rules.SaveAdFiltering')?.args }));
+  await page.viewport(1280, 800);
+}
+
 async function importSection(page) {
   console.log('\n== R7 导入 ==');
   const content = `${DIALOG} textarea[name="import-content"]`;
@@ -519,6 +548,7 @@ try {
   await page.eval(FILE_INPUT_STUB);
 
   await tableSection(page);
+  await adFilteringSection(page);
   await packExportSection(page);
   await testerSection(page);
   await importSection(page);

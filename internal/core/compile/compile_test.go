@@ -1,6 +1,7 @@
 package compile
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -50,6 +51,22 @@ func TestCompileGoldenAndPure(t *testing.T) {
 	after, _ := json.Marshal(s)
 	if string(before) != string(after) {
 		t.Fatal("编译器修改了输入")
+	}
+}
+
+func TestCompileRawMessageIncludesTypedRoute(t *testing.T) {
+	options, err := Compile(fixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Route json.RawMessage `json:"route"`
+	}
+	if err := json.Unmarshal(options.RawMessage, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Route) == 0 || !bytes.Contains(raw.Route, []byte(`"rules"`)) {
+		t.Fatalf("raw options omitted typed route: %s", options.RawMessage)
 	}
 }
 

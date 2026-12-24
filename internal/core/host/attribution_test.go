@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"ferry/internal/spec"
-	F "github.com/sagernet/sing/common/format"
+	"github.com/sagernet/sing-box/adapter"
 )
 
 func TestBuildRuleLookupAttributesFerryRules(t *testing.T) {
@@ -36,19 +36,18 @@ func TestBuildRuleLookupAttributesFerryRules(t *testing.T) {
 	if inst == nil || len(inst.ruleLookup) < 3 {
 		t.Fatalf("ruleLookup not populated: %+v", inst)
 	}
-	var cursorKey string
+	var cursorRule adapter.Rule
 	for _, r := range inst.box.Router().Rules() {
-		key := F.ToString(r, " => ", r.Action())
-		if meta, ok := inst.ruleLookup[key]; ok && meta.RuleID == "r-cursor" {
-			cursorKey = key
+		if meta, ok := inst.ruleLookup[r]; ok && meta.RuleID == "r-cursor" {
+			cursorRule = r
 			break
 		}
 	}
-	if cursorKey == "" {
+	if cursorRule == nil {
 		t.Fatalf("failed to map compiled rule back to r-cursor: %+v", inst.ruleLookup)
 	}
-	raw := rawConnection{ID: "11111111-2222-4333-8444-555555555555", Rule: cursorKey, Chains: []string{"proxy"}}
-	raw.Metadata.DestinationPort = "443"
+	raw := rawConnection{ID: "11111111-2222-4333-8444-555555555555", Rule: cursorRule, Chains: []string{"proxy"}}
+	raw.Metadata.DestinationPort = 443
 	raw.Metadata.Host = "api2.cursor.sh"
 	raw.Metadata.ProcessPath = `C:\Users\dev\Cursor.exe`
 	raw.Metadata.Network = "tcp"
@@ -56,7 +55,7 @@ func TestBuildRuleLookupAttributesFerryRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mapped.RuleID != "r-cursor" || mapped.RuleName != "Cursor 代理" || mapped.RuleDetail != cursorKey || mapped.Network != "tcp" {
+	if mapped.RuleID != "r-cursor" || mapped.RuleName != "Cursor 代理" || mapped.RuleDetail != trackerRule(cursorRule) || mapped.Network != "tcp" {
 		t.Fatalf("attribution mismatch: %+v", mapped)
 	}
 }

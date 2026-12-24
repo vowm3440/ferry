@@ -11,7 +11,6 @@ import (
 	"ferry/internal/routing"
 	"ferry/internal/spec"
 	"github.com/sagernet/sing-box/option"
-	corejson "github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service"
 )
 
@@ -33,6 +32,8 @@ type Plan struct {
 }
 
 func Prepare(config spec.RunSpec) (*Plan, error) {
+	config = config.Clone()
+	config.NormalizeAdFiltering()
 	validated, err := config.ValidateAndParse()
 	if err != nil {
 		return nil, err
@@ -90,7 +91,8 @@ func (plan *Plan) Build(ctx context.Context, bridges map[string]BridgeEndpoint, 
 		}
 	}
 	outbounds, endpoints := compileOutbounds(plan.Nodes, s.Groups, bridges)
-	route, meta, err := compileRouteWithApps(s, plan.bridgeBypasses(s), plan.expandedApps)
+	outbounds = append(outbounds, adFilterOutbounds(s)...)
+	route, rawRoute, meta, err := compileRouteWithApps(s, plan.bridgeBypasses(s), plan.expandedApps)
 	if err != nil {
 		return option.Options{}, nil, err
 	}
@@ -98,7 +100,7 @@ func (plan *Plan) Build(ctx context.Context, bridges map[string]BridgeEndpoint, 
 	config := map[string]any{
 		"log":       map[string]any{"level": s.Log.Level},
 		"inbounds":  inbounds,
-		"outbounds": outbounds, "route": route, "dns": compileDNS(s, plan.Nodes),
+		"outbounds": outbounds, "dns": compileDNS(s, plan.Nodes),
 	}
 	if len(endpoints) > 0 {
 		config["endpoints"] = endpoints
@@ -107,13 +109,15 @@ func (plan *Plan) Build(ctx context.Context, bridges map[string]BridgeEndpoint, 
 	if err != nil {
 		return option.Options{}, nil, errors.New("无法生成内核配置")
 	}
-	var options option.Options
 	// Protocol registration writes into the service registry. Keep those writes
 	// local while sharing the caller's services, including deprecated.Manager.
 	ctx = include.Context(service.ExtendContext(ctx))
-	if err := corejson.UnmarshalContext(ctx, data, &options); err != nil {
+	options, err := typedControlOptions(ctx, config)
+	if err != nil {
 		return option.Options{}, nil, errors.New("当前内核不支持此节点配置")
 	}
+	options.Route = &route
+	options.RawMessage = appendRouteRawMessage(data, rawRoute)
 	return options, meta, nil
 }
 

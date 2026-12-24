@@ -22,6 +22,13 @@ func (p *Process) Connections(ctx context.Context) ([]telemetry.Connection, erro
 	}
 	return client.Connections(ctx)
 }
+func (p *Process) ConnectionsJSON(ctx context.Context) ([]byte, error) {
+	client := p.currentClient()
+	if client == nil {
+		return []byte("[]"), nil
+	}
+	return client.ConnectionsJSON(ctx)
+}
 func (p *Process) CloseConnection(ctx context.Context, id string) error {
 	client := p.currentClient()
 	if client == nil {

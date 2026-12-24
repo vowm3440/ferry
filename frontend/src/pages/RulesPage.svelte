@@ -26,6 +26,8 @@
   import RuleSetsTab from './rules/RuleSetsTab.svelte';
   import RuleTester from './rules/RuleTester.svelte';
   import RulesTable from './rules/RulesTable.svelte';
+  import AdFilteringSummary from './rules/AdFilteringSummary.svelte';
+  import AdFilteringDialog from './rules/AdFilteringDialog.svelte';
 
   const loadImport = lazyComponent(() => import('./rules/ImportDialog.svelte'));
   const loadPack = lazyComponent(() => import('./rules/PackDialog.svelte'));
@@ -39,6 +41,7 @@
   let applicationPickerOpen = $state(false);
   let presetOpen = $state(false);
   let packOpen = $state(false);
+  let adFilterOpen = $state(false);
   let highlightedId = $state('');
   let removing = $state.raw<Rule | null>(null);
   let removeBusy = $state(false);
@@ -201,6 +204,7 @@
           {/if}
         </div>
       {:else}
+        <AdFilteringSummary onopen={() => (adFilterOpen = true)} />
         {#if rules.error !== ''}
           <div class="inline-error gap" role="alert">
             <Icon name="alert" />
@@ -234,6 +238,9 @@
       <LazyView load={loadPack} title={tr('配置包', 'Packs')} onclose={() => (packOpen = false)}>
         {#snippet children(PackDialog)}<PackDialog onclose={() => (packOpen = false)} />{/snippet}
       </LazyView>
+    {/if}
+    {#if adFilterOpen}
+      <AdFilteringDialog onclose={() => (adFilterOpen = false)} />
     {/if}
     {#if removing !== null}
     <ConfirmDialog

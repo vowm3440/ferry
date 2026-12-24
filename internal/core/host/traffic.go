@@ -20,18 +20,21 @@ const connectionsCacheTTL = 450 * time.Millisecond
 
 type trafficController interface {
 	Total() (int64, int64)
+	ConnectionsLen() int
 	Connections() []*trafficcontrol.TrackerMetadata
 	Connection(uuid.UUID) trafficcontrol.Tracker
 	CloseAllConnections()
 }
 
 type rawConnectionsPayload struct {
-	UploadTotal   int64           `json:"uploadTotal"`
-	DownloadTotal int64           `json:"downloadTotal"`
-	Memory        int64           `json:"memory"`
-	Connections   []rawConnection `json:"connections"`
+	UploadTotal   int64 `json:"uploadTotal"`
+	DownloadTotal int64 `json:"downloadTotal"`
+	Memory        int64 `json:"memory"`
+	connections   []connectionSnapshotSource
+	active        int64
 	topApps       []AppUsage
 	generation    uint64
+	projection    *connectionProjection
 }
 
 type connectionFlight struct {
@@ -39,6 +42,11 @@ type connectionFlight struct {
 	cancel  context.CancelFunc
 	payload rawConnectionsPayload
 	err     error
+}
+
+type connectionSnapshotSource struct {
+	metadata         *trafficcontrol.TrackerMetadata
+	upload, download int64
 }
 
 type connectionSnapshot struct {
@@ -117,7 +125,8 @@ func (i *instance) snapshotConnections(ctx context.Context) (rawConnectionsPaylo
 		return rawConnectionsPayload{}, errCanceled
 	}
 	payload := rawConnectionsPayload{UploadTotal: up, DownloadTotal: down,
-		Memory: goMemoryBytes(), Connections: make([]rawConnection, 0, len(metadata))}
+		Memory: goMemoryBytes(), connections: make([]connectionSnapshotSource, 0, len(metadata)),
+		projection: new(connectionProjection)}
 	apps := make(topAppAccumulator, min(len(metadata), 32))
 	for _, item := range metadata {
 		if ctx.Err() != nil {
@@ -126,24 +135,25 @@ func (i *instance) snapshotConnections(ctx context.Context) (rawConnectionsPaylo
 		if item == nil || item.OutboundType == C.TypeDNS {
 			continue
 		}
-		connection := rawConnectionFromTracker(item)
-		payload.Connections = append(payload.Connections, connection)
-		apps.add(connection)
+		upload, download := item.Upload.Load(), item.Download.Load()
+		payload.connections = append(payload.connections, connectionSnapshotSource{metadata: item, upload: upload, download: download})
+		payload.active++
+		apps.addUsage(trackerProcessPath(item.Metadata.ProcessInfo), upload, download)
 	}
 	payload.topApps = apps.result()
 	return payload, nil
 }
 
-func rawConnectionFromTracker(item *trafficcontrol.TrackerMetadata) rawConnection {
-	connection := rawConnection{ID: item.ID.String(), Upload: item.Upload.Load(), Download: item.Download.Load(),
-		Start: item.CreatedAt, Chains: slices.Clone(item.Chain), Rule: trackerRule(item.Rule)}
+func rawConnectionFromTracker(item *trafficcontrol.TrackerMetadata, upload, download int64) rawConnection {
+	connection := rawConnection{ID: item.ID.String(), Upload: upload, Download: download,
+		Start: item.CreatedAt, Chains: item.Chain, Rule: item.Rule}
 	connection.Metadata.Network = item.Metadata.Network
 	connection.Metadata.Host = item.Metadata.Domain
 	if connection.Metadata.Host == "" {
 		connection.Metadata.Host = item.Metadata.Destination.Fqdn
 	}
 	connection.Metadata.DestinationIP = item.Metadata.Destination.Addr.String()
-	connection.Metadata.DestinationPort = F.ToString(item.Metadata.Destination.Port)
+	connection.Metadata.DestinationPort = item.Metadata.Destination.Port
 	connection.Metadata.ProcessPath = trackerProcessPath(item.Metadata.ProcessInfo)
 	connection.Metadata.InboundName = trackerInbound(item.Metadata)
 	return connection
@@ -219,7 +229,7 @@ func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
 		return zeroTraffic(), errCanceled
 	}
 	snapshot := connectionSnapshot{UploadTotal: payload.UploadTotal, DownloadTotal: payload.DownloadTotal,
-		Memory: payload.Memory, ActiveConns: int64(len(payload.Connections))}
+		Memory: payload.Memory, ActiveConns: payload.active}
 	if running.proxyTraffic != nil {
 		snapshot.ProxyUploadTotal = running.proxyTraffic.Upload()
 		snapshot.ProxyDownloadTotal = running.proxyTraffic.Download()
@@ -236,13 +246,17 @@ func (h *Host) Snapshot(ctx context.Context) (Traffic, error) {
 type topAppAccumulator map[string]AppUsage
 
 func (a topAppAccumulator) add(connection rawConnection) {
-	name := strings.TrimSpace(connection.Metadata.ProcessPath)
+	a.addUsage(connection.Metadata.ProcessPath, connection.Upload, connection.Download)
+}
+
+func (a topAppAccumulator) addUsage(path string, upload, download int64) {
+	name := strings.TrimSpace(path)
 	if name != "" {
 		name = filepath.Base(name)
 	}
 	usage := a[name]
 	usage.Name = name
-	usage.TotalBytes += max(int64(0), connection.Upload) + max(int64(0), connection.Download)
+	usage.TotalBytes += max(int64(0), upload) + max(int64(0), download)
 	usage.Conns++
 	a[name] = usage
 }

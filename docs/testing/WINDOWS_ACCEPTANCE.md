@@ -45,7 +45,7 @@ All three gates are mandatory and automatic failures block packaging and publish
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/acceptance.ps1 -MatrixOnly
-powershell -ExecutionPolicy Bypass -File scripts/acceptance.ps1 -Version 1.2.0
+powershell -ExecutionPolicy Bypass -File scripts/acceptance.ps1 -Version 1.3.0
 powershell -ExecutionPolicy Bypass -File scripts/verify-machine.ps1 -CheckTunExitClean -BaselineJson <baseline.json> -AfterJson <after.json>
 ```
 

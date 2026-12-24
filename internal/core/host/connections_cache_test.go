@@ -1,7 +1,9 @@
 package host
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -42,6 +44,12 @@ func (f *testTrafficController) Connections() []*trafficcontrol.TrackerMetadata 
 		return read(reads)
 	}
 	return metadata
+}
+
+func (f *testTrafficController) ConnectionsLen() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.metadata)
 }
 
 func (f *testTrafficController) Connection(id uuid.UUID) trafficcontrol.Tracker {
@@ -95,7 +103,7 @@ func testConnectionMetadata(t *testing.T, id string, upload, download int64) *tr
 
 func cacheTestHost(traffic *testTrafficController) (*Host, *instance) {
 	h := New()
-	running := &instance{traffic: traffic, started: time.Now(), ruleLookup: map[string]compile.RuleMeta{}}
+	running := &instance{traffic: traffic, started: time.Now(), ruleLookup: map[adapter.Rule]compile.RuleMeta{}}
 	h.current = running
 	return h, running
 }
@@ -141,6 +149,9 @@ func TestConnectionsShareSnapshotAcrossCallersAndIsolateResults(t *testing.T) {
 			if err != nil || len(connections) != 1 || connections[0].OutboundTag != "test" {
 				t.Fatalf("connections: %+v, %v", connections, err)
 			}
+			if len(connections[0].Chain) != 1 || connections[0].Chain[0] != "test" {
+				t.Fatalf("connection chain was changed by a prior caller: %+v", connections[0].Chain)
+			}
 			connections[0].Chain[0] = "mutated"
 		}
 		if traffic.reads != 1 {
@@ -151,6 +162,78 @@ func TestConnectionsShareSnapshotAcrossCallersAndIsolateResults(t *testing.T) {
 			t.Fatalf("snapshot expiry: reads=%d, err=%v", traffic.reads, err)
 		}
 	})
+}
+
+type countingRuleAction struct{}
+
+func (countingRuleAction) Type() string   { return "route" }
+func (countingRuleAction) String() string { return "route" }
+
+type countingConnectionRule struct{ actions atomic.Int32 }
+
+func (*countingConnectionRule) Match(*adapter.InboundContext) bool { return true }
+func (*countingConnectionRule) String() string                     { return "benchmark-rule" }
+func (*countingConnectionRule) Start() error                       { return nil }
+func (*countingConnectionRule) Close() error                       { return nil }
+func (*countingConnectionRule) Type() string                       { return "logical" }
+func (r *countingConnectionRule) Action() adapter.RuleAction {
+	r.actions.Add(1)
+	return countingRuleAction{}
+}
+
+func TestConnectionRuleDetailIsFormattedOnce(t *testing.T) {
+	rule := &countingConnectionRule{}
+	_, err := mapRawConnection(rawConnection{Rule: rule}, map[adapter.Rule]compile.RuleMeta{
+		rule: {RuleID: "r-test", RuleName: "Test rule", Kind: "rule"},
+	})
+	if err != nil || rule.actions.Load() != 1 {
+		t.Fatalf("rule detail formatting calls=%d, err=%v; want one call", rule.actions.Load(), err)
+	}
+}
+
+func TestConnectionsJSONMatchesProjectionAndReturnsOwnedBytes(t *testing.T) {
+	metadata := testConnectionMetadata(t, "11111111-2222-4333-8444-555555555555", 8, 3)
+	h, _ := cacheTestHost(&testTrafficController{metadata: []*trafficcontrol.TrackerMetadata{metadata}})
+	connections, err := h.Connections(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(connections)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := h.ConnectionsJSON(t.Context())
+	if err != nil || !bytes.Equal(first, want) {
+		t.Fatalf("JSON projection differs: got=%s want=%s err=%v", first, want, err)
+	}
+	first[0] = 'x'
+	second, err := h.ConnectionsJSON(t.Context())
+	if err != nil || !bytes.Equal(second, want) {
+		t.Fatalf("JSON bytes are shared with caller: got=%s want=%s err=%v", second, want, err)
+	}
+}
+
+func TestConnectionsJSONInvalidatesWithTrafficSnapshot(t *testing.T) {
+	first := testConnectionMetadata(t, "11111111-2222-4333-8444-555555555555", 1, 1)
+	second := testConnectionMetadata(t, "22222222-3333-4444-8555-666666666666", 2, 2)
+	traffic := &testTrafficController{read: func(call int) []*trafficcontrol.TrackerMetadata {
+		if call == 1 {
+			return []*trafficcontrol.TrackerMetadata{first}
+		}
+		return []*trafficcontrol.TrackerMetadata{second}
+	}}
+	h, _ := cacheTestHost(traffic)
+	initial, err := h.ConnectionsJSON(t.Context())
+	if err != nil || !bytes.Contains(initial, []byte(first.ID.String())) {
+		t.Fatalf("initial JSON snapshot: %s, %v", initial, err)
+	}
+	if err := h.CloseConnection(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := h.ConnectionsJSON(t.Context())
+	if err != nil || !bytes.Contains(updated, []byte(second.ID.String())) || traffic.reads != 2 {
+		t.Fatalf("invalidated JSON snapshot: reads=%d body=%s err=%v", traffic.reads, updated, err)
+	}
 }
 
 func TestCloseInvalidatesPendingSnapshot(t *testing.T) {
@@ -279,7 +362,7 @@ func TestLateCloseDoesNotInvalidateReplacementInstance(t *testing.T) {
 		synctest.Wait()
 		h.detach()
 		newTraffic := &testTrafficController{}
-		replacement := &instance{traffic: newTraffic, started: time.Now(), ruleLookup: map[string]compile.RuleMeta{}}
+		replacement := &instance{traffic: newTraffic, started: time.Now(), ruleLookup: map[adapter.Rule]compile.RuleMeta{}}
 		h.current = replacement
 		close(release)
 		if err := <-closed; err != nil {

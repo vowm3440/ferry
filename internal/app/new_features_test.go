@@ -66,6 +66,21 @@ func TestCustomRuleSetsLifecycleAndScheduledSync(t *testing.T) {
 	}
 }
 
+func TestRuleSetListSyncIncludesAdFilterCustomLists(t *testing.T) {
+	s, _ := emptySession()
+	remote := &customRuleSetRemote{}
+	s.remote = remote
+	s.mu.Lock()
+	s.config.AdFiltering = &spec.AdFilteringConfig{Mode: "basic", CustomLists: []spec.AdFilterList{{ID: "private-feed", Name: "Private feed", URL: "https://example.com/feed.txt", Enabled: true}}}
+	s.mu.Unlock()
+	if _, err := s.RuleSets().List(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if len(remote.synced) != 1 || remote.synced[0].ID != "private-feed" {
+		t.Fatalf("custom lists not synchronized: %+v", remote.synced)
+	}
+}
+
 func TestAppGroupAddAppAndLazyPresetAndSplitDNSSettings(t *testing.T) {
 	s, _ := emptySession()
 	remote := &customRuleSetRemote{}

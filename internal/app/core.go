@@ -9,9 +9,35 @@ import (
 
 	"ferry/internal/ipc"
 	"ferry/internal/spec"
+	"ferry/internal/telemetry"
 )
 
 type Core struct{ session *Session }
+
+func (c *Core) AdFilterSnapshot(ctx context.Context) (telemetry.AdFilterSnapshot, error) {
+	c.session.mu.Lock()
+	config := c.session.declaredSnapshot().Config
+	c.session.mu.Unlock()
+	fallback := configAdFilterSnapshot(config)
+	state, err := c.session.remote.Status(ctx)
+	if err != nil || state.Status != "running" {
+		return fallback, nil
+	}
+	reader, ok := c.session.remote.(ipc.AdFilterSnapshotter)
+	if !ok {
+		return fallback, nil
+	}
+	snapshot, err := reader.AdFilterSnapshot(ctx)
+	if err != nil {
+		return telemetry.AdFilterSnapshot{}, err
+	}
+	snapshot.Mode = config.EffectiveAdMode()
+	snapshot.Categories = config.EffectiveAdCategories()
+	if snapshot.Categories == nil {
+		snapshot.Categories = []string{}
+	}
+	return snapshot, nil
+}
 
 func (c *Core) Status(ctx context.Context) ipc.State {
 	c.session.mu.Lock()
@@ -29,6 +55,9 @@ func (c *Core) Configure(ctx context.Context, specJSON string) error {
 	}
 	c.session.mu.Lock()
 	defer c.session.mu.Unlock()
+	if c.session.tunHealing {
+		return errTunRecoveryInProgress
+	}
 	if err := c.session.requireStopped(ctx, "请先停止内核，再导入配置"); err != nil {
 		return err
 	}
@@ -46,6 +75,9 @@ func (c *Core) Configure(ctx context.Context, specJSON string) error {
 func (c *Core) Start(ctx context.Context) error {
 	c.session.mu.Lock()
 	defer c.session.mu.Unlock()
+	if c.session.tunHealing {
+		return errTunRecoveryInProgress
+	}
 	if err := c.start(ctx); err != nil {
 		return err
 	}
@@ -115,23 +147,40 @@ func (s *Session) restoreStartupSelections(ctx context.Context) error {
 func (c *Core) Stop(ctx context.Context) error {
 	c.session.mu.Lock()
 	defer c.session.mu.Unlock()
-	c.session.recovery.desired = false
-	c.session.recovery.proxyWanted = false
-	err := c.session.remote.Stop(ctx)
-	if c.session.proxy != nil {
-		err = errors.Join(err, c.session.proxy.Disable())
+	if c.session.tunHealing {
+		return errTunRecoveryInProgress
 	}
-	return err
+	err := c.session.remote.Stop(ctx)
+	stopped := err == nil
+	if !stopped {
+		state, statusErr := c.session.remote.Status(ctx)
+		stopped = statusErr == nil && state.Status == "stopped"
+		err = errors.Join(err, statusErr)
+	}
+	var proxyErr error
+	if c.session.proxy != nil {
+		proxyErr = c.session.proxy.Disable()
+		if proxyErr == nil {
+			c.session.recovery.proxyWanted = false
+		}
+	}
+	if stopped {
+		c.session.recovery.desired = false
+	}
+	return errors.Join(err, proxyErr)
 }
 
 func (c *Core) Restart(ctx context.Context) error {
 	c.session.mu.Lock()
 	defer c.session.mu.Unlock()
+	if c.session.tunHealing {
+		return errTunRecoveryInProgress
+	}
 	if err := c.session.remote.Stop(ctx); err != nil {
 		return err
 	}
 	if err := c.start(ctx); err != nil {
-		return err
+		return errors.Join(err, c.disableProxyAfterRestartFailure())
 	}
 	c.session.recovery.desired = true
 	c.session.recovery.attempts = nil
@@ -144,11 +193,26 @@ func (c *Core) Restart(ctx context.Context) error {
 	return nil
 }
 
+func (c *Core) disableProxyAfterRestartFailure() error {
+	if c.session.proxy == nil {
+		return nil
+	}
+	if err := c.session.proxy.Disable(); err != nil {
+		return err
+	}
+	c.session.recovery.proxyWanted = false
+	return nil
+}
+
 func (c *Core) SetMode(ctx context.Context, mode string) error {
 	if mode != "rule" && mode != "global" && mode != "direct" {
 		return errors.New("代理模式无效")
 	}
 	c.session.mu.Lock()
+	if c.session.tunHealing {
+		c.session.mu.Unlock()
+		return errTunRecoveryInProgress
+	}
 	status, err := c.session.knownStatus(ctx)
 	if err != nil {
 		c.session.mu.Unlock()
@@ -186,6 +250,10 @@ func (c *Core) SetMode(ctx context.Context, mode string) error {
 func (c *Core) SelectNode(ctx context.Context, groupID, nodeID string) error {
 	s := c.session
 	s.mu.Lock()
+	if s.tunHealing {
+		s.mu.Unlock()
+		return errTunRecoveryInProgress
+	}
 	if err := s.changeSelection(ctx, groupID, nodeID); err != nil {
 		s.mu.Unlock()
 		return err
@@ -197,6 +265,9 @@ func (c *Core) SelectNode(ctx context.Context, groupID, nodeID string) error {
 }
 
 func (s *Session) changeSelection(ctx context.Context, groupID, nodeID string) error {
+	if s.tunHealing {
+		return errTunRecoveryInProgress
+	}
 	if err := s.validateSelectionLocked(groupID, nodeID); err != nil {
 		return err
 	}

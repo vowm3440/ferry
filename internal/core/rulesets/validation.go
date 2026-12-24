@@ -22,45 +22,50 @@ func validateSRS(data []byte) (rules option.PlainRuleSet, err error) {
 }
 
 func validateSRSContext(ctx context.Context, data []byte) (rules option.PlainRuleSet, err error) {
+	rules, _, err = validateSRSContextSized(ctx, data)
+	return rules, err
+}
+
+func validateSRSContextSized(ctx context.Context, data []byte) (rules option.PlainRuleSet, decodedBytes uint64, err error) {
 	// Keep malformed upstream binaries from turning a decoder panic into a core
 	// crash. Size/count checks below run before the official allocating decoder.
 	defer func() {
 		if recover() != nil {
-			rules, err = option.PlainRuleSet{}, errInvalidSRS
+			rules, decodedBytes, err = option.PlainRuleSet{}, 0, errInvalidSRS
 		}
 	}()
-	if err = scanDecompressedSRS(ctx, data); err != nil {
-		return rules, err
+	if decodedBytes, err = scanDecompressedSRS(ctx, data); err != nil {
+		return rules, 0, err
 	}
 	if err = ctx.Err(); err != nil {
-		return rules, err
+		return rules, 0, err
 	}
 	decoded, err := srs.Read(bytes.NewReader(data), false)
 	if err != nil || len(decoded.Options.Rules) == 0 {
-		return rules, errInvalidSRS
+		return rules, 0, errInvalidSRS
 	}
 	budget := 65536
 	if err = checkRegexes(decoded.Options.Rules, &budget); err != nil {
-		return rules, err
+		return rules, 0, err
 	}
-	return decoded.Options, ctx.Err()
+	return decoded.Options, decodedBytes, ctx.Err()
 }
 
-func scanDecompressedSRS(ctx context.Context, data []byte) error {
+func scanDecompressedSRS(ctx context.Context, data []byte) (uint64, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	payload, err := decompressSRS(ctx, data)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err = scanPayload(ctx, payload); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
-		return errInvalidSRS
+		return 0, errInvalidSRS
 	}
-	return nil
+	return uint64(len(payload)), nil
 }
 
 // readVerifiedSRS decodes a cached .srs binary whose exact digest already

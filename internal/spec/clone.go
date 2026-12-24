@@ -12,6 +12,14 @@ func (s RunSpec) Clone() RunSpec {
 		s.AppGroups[i].Apps = slices.Clone(s.AppGroups[i].Apps)
 	}
 	s.RuleSets = slices.Clone(s.RuleSets)
+	if s.AdFiltering != nil {
+		ad := *s.AdFiltering
+		ad.Categories = slices.Clone(ad.Categories)
+		ad.AllowDomains = slices.Clone(ad.AllowDomains)
+		ad.CustomBlockDomains = slices.Clone(ad.CustomBlockDomains)
+		ad.CustomLists = slices.Clone(ad.CustomLists)
+		s.AdFiltering = &ad
+	}
 	s.Inbound.Tun.Excludes = slices.Clone(s.Inbound.Tun.Excludes)
 	s.Inbound.ExtraInbounds = slices.Clone(s.Inbound.ExtraInbounds)
 	s.DNS = s.DNS.Clone()

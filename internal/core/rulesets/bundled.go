@@ -23,6 +23,7 @@ type bundledManifest struct {
 type bundledEntry struct {
 	ID            string `json:"id"`
 	URL           string `json:"url"`
+	SourceProject string `json:"sourceProject"`
 	SHA256        string `json:"sha256"`
 	SizeBytes     int64  `json:"sizeBytes"`
 	SourceLicense string `json:"sourceLicense"`
@@ -89,26 +90,43 @@ func loadBundledManifest() {
 }
 
 func (m *Manager) loadBundled(item Info) (option.PlainRuleSet, error) {
+	plain, _, err := m.loadBundledSnapshot(item)
+	return plain, err
+}
+
+func (m *Manager) loadBundledSnapshot(item Info) (option.PlainRuleSet, [sha256.Size]byte, error) {
+	data, err := m.bundledData(item)
+	if err != nil {
+		return option.PlainRuleSet{}, [sha256.Size]byte{}, err
+	}
+	plain, err := m.checkedContents(item.ID, data, true)
+	return plain, sha256.Sum256(data), err
+}
+
+func (m *Manager) bundledData(item Info) ([]byte, error) {
 	if !m.bundledFallback {
-		return option.PlainRuleSet{}, os.ErrNotExist
+		return nil, os.ErrNotExist
 	}
 	entry, ok := bundledEntryFor(item.ID)
 	if bundledErr != nil {
-		return option.PlainRuleSet{}, bundledErr
+		return nil, bundledErr
 	}
 	if !ok || !bundledIdentityMatches(item, entry) {
-		return option.PlainRuleSet{}, os.ErrNotExist
+		return nil, os.ErrNotExist
 	}
 	if data, err := m.readPackaged(item.ID); err == nil {
-		if plain, err := m.checkedContents(item.ID, data, true); err == nil {
-			return plain, nil
+		if _, err := m.checkedContents(item.ID, data, false); err == nil {
+			return data, nil
 		}
 	}
 	data, err := bundledFiles.ReadFile("bundled/" + item.ID + ".srs")
 	if err != nil {
-		return option.PlainRuleSet{}, err
+		return nil, err
 	}
-	return m.checkedContents(item.ID, data, true)
+	if _, err := m.checkedContents(item.ID, data, false); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 func (m *Manager) inspectBundled(item Info) (string, int64, int64) {

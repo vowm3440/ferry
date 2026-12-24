@@ -3,12 +3,30 @@
 package sysproxy
 
 import (
+	"errors"
 	"ferry/internal/store"
 	"path/filepath"
 	"testing"
 
 	"ferry/internal/testutil/reghive"
 )
+
+func TestWindowsRegistryRetriesTransientWinINetNotification(t *testing.T) {
+	calls := 0
+	reg := windowsRegistry{root: reghive.New(t), keyPath: settingsKey, notify: func() error {
+		calls++
+		if calls == 1 {
+			return errors.New("synthetic notification failure")
+		}
+		return nil
+	}}
+	if err := reg.Write(Config{Enabled: 1, Server: "127.0.0.1:7890", Present: 3}); err != nil {
+		t.Fatalf("transient notification failure was not retried: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("notification attempts=%d, want 2", calls)
+	}
+}
 
 func TestWindowsRegistryIsolatedKeyRoundTrip(t *testing.T) {
 	reg := windowsRegistry{root: reghive.New(t), keyPath: settingsKey}

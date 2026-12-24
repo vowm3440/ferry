@@ -91,7 +91,7 @@ func (h *Host) loadRuleSets(s spec.RunSpec, options *option.Options, needsBridge
 		if h.ruleSets == nil {
 			return userError("规则引用的离线资源未安装，请先下载规则集")
 		}
-		plain, err := h.ruleSets.LoadForSpec(id, s.RuleSets)
+		plain, err := h.ruleSets.LoadForSpec(id, s.RuleSetDefinitions())
 		// Preserve offline bootstrap for a standalone core. A child process
 		// requires every referenced set to be available before it starts.
 		if !needsBridge && errors.Is(err, os.ErrNotExist) && !spec.ValidRuleSetID(id) {

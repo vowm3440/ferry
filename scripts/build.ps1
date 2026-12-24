@@ -1,4 +1,4 @@
-param([string]$Version = '1.2.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$DevTools)
+param([string]$Version = '1.3.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$DevTools)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw "Invalid build version: $Version" }
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -81,7 +81,16 @@ try {
     }
     $bundledRuleSets = Join-Path $projectRoot 'internal\core\rulesets\bundled'
     $ruleSetFiles = @(Get-ChildItem -LiteralPath $bundledRuleSets -Filter '*.srs' -File)
-    if ($ruleSetFiles.Count -ne 14) { throw "Expected 14 bundled rule sets, found $($ruleSetFiles.Count)." }
+    $manifestPath = Join-Path $bundledRuleSets 'manifest.json'
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $manifestIDs = @($manifest.ruleSets | ForEach-Object { [string]$_.id })
+    $fileIDs = @($ruleSetFiles | ForEach-Object { $_.BaseName })
+    if ($manifestIDs.Count -eq 0 -or @($manifestIDs | Sort-Object -Unique).Count -ne $manifestIDs.Count) {
+        throw 'Bundled rule-set manifest must contain unique IDs.'
+    }
+    if ($fileIDs.Count -ne $manifestIDs.Count -or @($manifestIDs | Where-Object { $_ -notin $fileIDs }).Count -gt 0) {
+        throw "Bundled rule-set files do not match the manifest (manifest: $($manifestIDs.Count), files: $($fileIDs.Count))."
+    }
     $ruleSetTarget = Join-Path $resolvedBin 'rulesets'
     New-Item -ItemType Directory -Path $ruleSetTarget -Force | Out-Null
     foreach ($ruleSetFile in $ruleSetFiles) {

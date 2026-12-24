@@ -429,4 +429,39 @@
   1. **规则系统、SRS 快路径与 PPX 线性化**：校验阶段预建 O(1) 索引并消除重复 `ExpandApps`/校验；`RuleSets.List()` 命中内置 `manifest.json` 精确 SHA-256 直走元数据快路径；离线 `TestRule` 改为请求内按需懒加载与 `defer Close` 复用（首条命中较规则集命中提速 7.3×）；修复未提交 Proxifier `.ppx` 导入的 O(N²) 克隆与规则归一化热点；支持运行中应用快选（`internal/winapps`）与单节点规则目标选择。
   2. **`ferry-core` 无回环 Clash 控制与软件内存治理**：关闭回环 Clash API HTTP 监听（`ExternalController: ""`）并消除 `log.Options.Observable` 与每秒 STW `ReadMemStats`，改为进程内直连 `trafficcontrol.Manager`/`clashmode.Manager`/`urltest.HistoryStorage` 并用 `runtime/metrics` 采样内存；`box.New` 后立即释放 `options` 内联规则集切片；非 FakeIP 省略 `bbolt` 并关闭 `StoreDNS`；修复 `app/logs.go` `trimLogs` 切片偏移重分配、清理过期延迟缓存、对齐服务 IPC `IdleTimeout`（5m）；在 `window_effects_windows.go` 加入 `trimAndReclaim` 并重置 `memctl.go` 活动检测基线，实机验证 `Ferry.exe` 冷启动私有工作集由 `8.60 MiB` 降至 `1.53–1.74 MiB`。
   3. **WebView2 与前端首屏/GPU/虚拟化减负**：修复 `--js-flags` 逗号语法静默失效（实机命令行确认生效）；显式传入 `Windows.Theme` 绕过 Wails v3.1.0 `SystemThemeChanged` 窗体强引用泄漏；补齐非轻量隐藏态裁剪 + EcoQoS，非概览空闲页轮询放宽至 3s；移除弹窗全屏 `backdrop-filter: blur(2px)`、`Sparkline` 缓存颜色渐变、前端冷启动 Overview 静态 JS 闭包缩减 33.0%（`SettingsPage` 缩减 60.7%）、`LogList` 缓存前缀和与零分配换行计数、`ImportPreviewList` 接入虚拟滚动；实机最小化 5s 双进程 + WebView2 合计私有工作集由 `23.84 MiB` 降至 `4.68 MiB`（-80.4%），冷启动 V8 堆仅 `2.68 MiB`。
-  4. **实机验证与防御性代码清理**：全量 18/18 实机 E2E（真实 `Ferry-devtools.exe` + `ferry-core.exe` 零回环端口 + 4 份 `.srs` + 50 并发连接）通过后，在不削弱任何安全红线的前提下清理了 `Session.ReleaseHiddenCaches()`、`instance.externalController`、已退役 Clash HTTP 测试辅助、零调用包装函数、`RuleEditor.svelte` 死分支、`ImportDialog.svelte` 过期注释与 `harness.mjs` 临时沙箱开关，并复跑 `.\scripts\test.ps1 -Isolated`（307 单测 + 576 冒烟 + 全标签 Go 测试 + 三大发版门禁）100% 通过。
+   4. **实机验证与防御性代码清理**：全量 18/18 实机 E2E（真实 `Ferry-devtools.exe` + `ferry-core.exe` 零回环端口 + 4 份 `.srs` + 50 并发连接）通过后，在不削弱任何安全红线的前提下清理了 `Session.ReleaseHiddenCaches()`、`instance.externalController`、已退役 Clash HTTP 测试辅助、零调用包装函数、`RuleEditor.svelte` 死分支、`ImportDialog.svelte` 过期注释与 `harness.mjs` 临时沙箱开关，并复跑 `.\scripts\test.ps1 -Isolated`（307 单测 + 576 冒烟 + 全标签 Go 测试 + 三大发版门禁）100% 通过。
+
+## 2026-12-24 — TUN/系统代理双模式休眠唤醒、关闭后 DNS 残留、代理残留、崩溃恢复与连接遥测/内核性能治理
+
+- **症状（Symptom）**：
+  1. 关闭应用/停止内核或 TUN 启停失败时，存在服务启动丢响应导致退出未停后台 `FerryCore`（`FerryTun` + WFP 53 端口阻断持续劫持 DNS）、慢连接拖延 `box.Close()` 超出 3 秒停机预算、以及关闭 TUN 后 Windows `Dnscache` 残留 FakeIP 的风险。
+  2. 异常路径存在系统代理残留：`Core.Stop` 在远端确认停止前清零 `desired`、`Core.Restart` 停核成功但重启失败不关系统代理、`replaceRunning` 修改 `MixedPort` 未迁移系统代理且回滚失败不清理代理、`RecoverCore` 恢复选择失败遗留半启动核心、WinINet `InternetSetOptionW` 偶发失败无重试。
+  3. 睡眠唤醒、网络接口重建或路由短暂变更后，系统代理模式完全跳过刷新；TUN 模式持 `Session.mu` 阻塞最长 15 秒冻结 UI，若处于冷却期或网络指纹尚未完整，恢复事件被消耗导致后续断网，且重启失败未清理 Ferry 自有系统代理。
+  4. `FerryCore` 服务崩溃并被 SCM 重启换新 PID（`stopped`）后，`Router.observeService` 因旧 `ownerPID` 不匹配永久返回 `errUnconfirmedService` 锁死启停；IPC HTTP handler 与核心入口缺少 panic 恢复与崩溃兜底停核。
+  5. 连接检查列表为每条连接重复格式化规则详情并逐条克隆 `Chain`，IPC 每次重新编码 JSON（10k 连接缓存读取约 766 µs、约 10k 次分配，重建约 3.31 ms、50k 次分配）；`memctl.Reclaim()` 先调 `runtime.GC()` 又调会触发 GC 的 `debug.FreeOSMemory()` 且活动源附着时未立即切入活跃内存策略；全局路由嗅探超时为 300 ms。
+- **复现与验证边界（Reproduction）**：
+  1. `internal/app/{services,recovery,reconfigure,tun_heal}_test.go`、`internal/ipc/{router_owner_windows,server,inspection_routes}_test.go`、`internal/sysproxy/registry_windows_test.go`、`internal/core/host/{connections_cache,stop_instance}_test.go` 与 `internal/core/winsvc/shutdown_windows_test.go` 均通过注入假对象/fake SCM/fake registry/fake clock/mock DNS flush 覆盖全部故障场景，不触碰真实 `FerryCore` 服务、`FerryTun` 网卡、HKCU WinINet 或宿主机系统 DNS。
+  2. 混合代理基准仅绑定 `127.0.0.1`，上游 SOCKS 和 HTTP 目标均为本地测试监听器。实机 S0ix/S3 睡眠与真实 TUN 路由/DNS 清理仍遵循铁律六由独立 VM/硬件验收，不以单测替代。
+- **根因（Root Cause）**：
+  1. 非 exclusive `startService` 丢响应未置 `startUnsettled` 导致 `Router.Close()` 跳过停服务；`Host.stop()` 关闭核心前未先断开活跃连接、停机超时预算偏短（3s）且缺少 TUN 停止后的显式 DNS 缓存刷新钩子。
+  2. `Core.Stop`/`Restart`/`RecoverCore`/`replaceRunning` 状态与代理补偿边界未闭合；WinINet 通知无重试；`Router.observeService` 未区分“旧 PID 已退且新匹配服务为 `stopped`”的安全退役场景；IPC/核心缺少 panic recover 护栏。
+  3. 唤醒处理未覆盖系统代理模式、持大锁执行重启、且网络事件批处理未将冷却期/不完整指纹状态保留为待恢复任务。
+  4. 遥测投影对每个 `Chain` 分别克隆、重复格式化规则细节，IPC 无法复用同一快照的 JSON 编码结果；`memctl` 存在重复 GC 与活跃策略延迟生效；sniff 超时常量与 golden fixture 为 300 ms。
+- **解决方案（Solution）**：
+  1. **DNS 零劫持与优雅停机**：`Host.stop()` 在 `running.close()` 前先关闭追踪连接加速释放，TUN 成功停止后通过可注入的 `dnsapi.dll!DnsFlushResolverCache` 执行 DNS 缓存刷新；`Router.Close()` 预算提至 6s、`winsvc` 停机步预算提至 5s（`WaitHint=10000`）；非 exclusive 空闲启动统一经 `reserve-start` + `start-if-idle` 凭据路径避免响应丢失遗留未托管服务实例。
+  2. **崩溃解锁、Panic 防护与零代理残留**：`Router.observeService()` 在核验匹配新 PID 且状态为 `stopped` 时安全退役旧 owner 并置 `svcReplaced=true`（不削弱跨 GUI 隔离与热交接边界）；IPC handler 增加 panic recover 中间件返回 500 脱敏错误，`ferry-core` 用户态与服务态增加顶层 panic 兜底停核；补齐 `Core.Stop`、`Core.Restart`、`RecoverCore` 与 `replaceRunning`（含 `MixedPort` 热迁移与回滚失败清理）全路径自有系统代理补偿；`sysproxy` WinINet 通知增加 3 次短退避重试。
+  3. **双模式分级休眠唤醒**：解除 `HealTunOnNetworkEvent` 持 `Session.mu` 阻塞（引入 `tunHealing` 互斥守卫）；唤醒恢复按模式分流（系统代理模式触发内核 `CloseAllConnections + ResetNetwork` 并刷新自有 WinINet 代理；TUN 模式保留稳定指纹并将冷却期/指纹未齐事件记为待恢复，后续网络事件续跑，重启失败只清理自有系统代理）。
+  4. **遥测、内存与嗅探性能优化**：投影阶段将 `Chain` 写入连续 arena（公开 DTO 仅复制一次）、预计算规则详情、新增按流量快照缓存的 `ConnectionsJSON` 供 IPC 直出；移除 `memctl.reclaim()` 重复 `runtime.GC()`、附着活动源即切入活跃策略（`activeGCPercent=100`、`activeHeapHeadroom=64 MiB`）；全局 sniff 超时降至 `100ms` 并同步更新 golden 夹具；短无凭据日志走 0-alloc 快路径；代理计数保持 cache-line padding 隔离。
+- **性能证据（Windows amd64，AMD Ryzen 9 7940HX，`CGO_ENABLED=0`，三次运行中位数）**：
+  1. 10k 连接结构化缓存投影：765.619 µs、2,491,127 B、10,053 allocs → 603.170 µs、2,493,520 B、20 allocs；重建：3.310 ms、6,022,792 B、50,016 allocs → 3.004 ms、5,870,540 B、20,018 allocs。缓存 JSON 为 187.343 µs、2,945,397 B、7 allocs；同一最终基准中“结构化复制后再 Marshal”为 5.125 ms、7,090,033 B、191 allocs。
+  2. `-cpu=8` 计数写入：TCP 5.747 → 5.181 ns，UDP 5.381 → 4.947 ns；TCP 包装 168.6 → 168.9 ns（无可见变化），UDP 包装 99.09 → 89.36 ns。合成 cache-line 对比中位数约为未填充 7.399 ns、填充 2.691 ns；未采用 sharding。
+  3. 普通短日志写入 16.87 → 16.48 ns（均为 0 B / 0 allocs）；含凭据的脱敏日志 1.698 → 1.699 µs、260 B、6 allocs，基本持平。活动检查基准显示旧式直接谓词约 1.05 ns，新采样路径约 6.36 ns，增加约 5.3 ns 且不分配；这是锁/采样路径微基准，内存策略变更的收益主要是行为正确性，未声称该路径更快。嗅探等待上限由 300 ms 降至 100 ms（减少 200 ms）；编译嗅探路由基准为 16.94 µs、20,914 B、144 allocs。该路由编译基准与混合代理基准在 Wave 2 前不存在，因此没有可比的历史实测值。
+  4. 本地 64 KiB HTTP 响应经 mixed inbound 与本地 SOCKS 上游：无 keep-alive 中位数 1.502 ms、43.62 MB/s；keep-alive 中位数 1.588 ms、41.27 MB/s。纯 TCP connect/close 中位数 196.1 µs。该组是新建基准的首轮测量，没有旧基线。
+  5. 完整输出保存在 `C:\Users\ILH\AppData\Local\Temp\wave2-baseline.txt`、`wave2-host-final-bench.txt`、`wave2-proxy-counters-before.txt`、`wave2-proxy-counters-after.txt`、`wave2-logs-before.txt`、`wave2-logs-after.txt`、`wave2-memctl-after-comparison.txt`、`wave2-sniff-routing-after.txt`、`wave2-mixed-after-clean.txt` 与 `wave2-isolated-gate-final.txt`。
+- **验证结果（Verification）**：
+  `go run ./scripts/check-source.go` 通过，源码行数/函数大小与导入门禁零违规；`TestSingBox114ZeroDeprecationWarningsOnCompileAndNew` 通过且零警告；`powershell -ExecutionPolicy Bypass -File .\scripts\test.ps1 -Isolated` 最终通过，包含全量 Go 测试、前端检查/构建/测试、隔离 Windows 测试与发布门禁。首次隔离运行发现 `internal/core/compile/testdata/minimal.golden.json` 仍期待 300 ms；改为 100 ms 后聚焦 golden/deprecation 测试及完整隔离门禁均通过。
+- **上游说明（Upstream Notes）**：
+  1. 当前 `sing v0.9.7-0.20261206004712-46da6330808e` 的 `bufio.CounterConn` / `CounterPacketConn` 保留扩展连接与 upstream 链，计数覆盖成功的缓冲写与向量化写；通过 `common.Top` 的回归测试确认最终上游仍是原连接，无需修改上游依赖。
+  2. 审查锁定依赖 `sing-tun v0.9.7-0.20261210153310-9920e8469dfc` 时另发现两处上游资源路径边界（暂不在本地修改 module cache，持续跟踪上游修复）：`tun_windows.go` 中 `New()` 在 `StartSession()` 失败时未关闭已创建/打开的 Wintun `adapter`；`stack_system.go` 中 `acceptLoop` 在 NAT 会话未命中时直接 `continue` 未关闭已接收的 TCP 连接。
+- **预防措施（Prevention）**：
+  保留唤醒恢复的注入假对象回归测试、连续链 arena/JSON 缓存失效与字节所有权测试；继续使用本地回环 mixed-proxy 基准并记录三次运行结果。sniff 常量变化必须同步更新精确断言与 golden 配置；隔离门禁、源码门禁和零废弃警告测试继续作为交付条件。所有 Wave 2 改动留在工作区，未创建提交。

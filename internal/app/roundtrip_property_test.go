@@ -75,6 +75,7 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 		{Domain: "github.com", IPs: []string{"140.82.114.4"}},
 	}
 	cfg.DNS.FakeIPFilter = []string{"*.weixin.qq.com", "time.windows.com"}
+	cfg.AdFiltering = &spec.AdFilteringConfig{Mode: "optimal", Categories: []string{}, AllowDomains: []string{"safe.example"}, CustomBlockDomains: []string{"ads.example"}, CustomLists: []spec.AdFilterList{{ID: "saved-list", Name: "Saved list", URL: "https://example.com/ads.txt", Enabled: false}}}
 	cfg.Tun.DNSMode = "native"
 	cfg.AutoStartCore = true
 	cfg.BlockQUIC = true
@@ -107,6 +108,16 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 		}
 	}
 	checkBridge("Settings.Set")
+	assertAdFiltering := func(step string) {
+		t.Helper()
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		ad := session.config.AdFiltering
+		if ad == nil || ad.Mode != "optimal" || ad.Categories == nil || len(ad.AllowDomains) != 1 || ad.AllowDomains[0] != "safe.example" || len(ad.CustomBlockDomains) != 1 || ad.CustomBlockDomains[0] != "ads.example" || len(ad.CustomLists) != 1 || ad.CustomLists[0].ID != "saved-list" {
+			t.Fatalf("%s lost ad filtering config: %+v", step, ad)
+		}
+	}
+	assertAdFiltering("Settings.Set")
 
 	// Property 1: Settings.Set preserved Tun.Enabled, Aliases, Detours, Dynamic Fallback Group, Hosts, Mirror.
 	session.mu.Lock()
@@ -158,6 +169,7 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 	}
 	gotCfg, _ := settings.Get(ctx)
 	checkBridge("EvaluateScene")
+	assertAdFiltering("EvaluateScene")
 	for _, dr := range gotCfg.DNS.Rules {
 		if dr.ID == "dns-preset-cn" && !dr.Enabled {
 			t.Fatal("EvaluateScene(EnableIntranetDNS=false) wrongly disabled domestic dns-preset-cn rule")
@@ -182,6 +194,7 @@ func TestRoundTripPropertyPartialViewsPreserveCoreState(t *testing.T) {
 		t.Fatalf("ImportPack: %v", err)
 	}
 	checkBridge("ImportPack")
+	assertAdFiltering("ImportPack")
 	// Property 4: OMHYBridge.Disabled survives partial view updates and Settings.Set ignores read-only OMHYBundledReady.
 	disabledBridge := spec.XrayBridgeConfig{Disabled: true}
 	cfg2, err := settings.Get(ctx)
@@ -224,6 +237,9 @@ func TestRoundTripPropertySubUpdatePreservesAliasesDetoursAndDynamicGroups(t *te
 	defer srv.Close()
 
 	session := NewSession(&remoteFixture{})
+	session.mu.Lock()
+	session.config.AdFiltering = &spec.AdFilteringConfig{Mode: "basic", AllowDomains: []string{"safe.example"}, CustomBlockDomains: []string{"ads.example"}, CustomLists: []spec.AdFilterList{{ID: "saved-list", Name: "Saved list", URL: "https://example.com/ads.txt", Enabled: false}}}
+	session.mu.Unlock()
 	subs := session.Subs()
 	_, nodes, _ := session.Services()
 
@@ -259,6 +275,12 @@ func TestRoundTripPropertySubUpdatePreservesAliasesDetoursAndDynamicGroups(t *te
 	if err := subs.Update(ctx, sub.ID); err != nil {
 		t.Fatalf("Subs.Update: %v", err)
 	}
+	session.mu.Lock()
+	if ad := session.config.AdFiltering; ad == nil || ad.Mode != "basic" || len(ad.AllowDomains) != 1 || len(ad.CustomBlockDomains) != 1 || len(ad.CustomLists) != 1 || ad.CustomLists[0].ID != "saved-list" {
+		session.mu.Unlock()
+		t.Fatalf("Subs.Update lost ad filtering config: %+v", ad)
+	}
+	session.mu.Unlock()
 
 	list2, _ := nodes.List(ctx)
 	var newHK, newJP Node

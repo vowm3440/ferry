@@ -2,6 +2,7 @@ package host
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
 	"ferry/internal/spec"
@@ -113,5 +114,67 @@ func TestLogRedactorRebuildsConfiguredReplacer(t *testing.T) {
 	}
 	if !strings.Contains(entries[1].Message, "shared-secret") || strings.Contains(entries[1].Message, "fresh-secret") {
 		t.Fatal("reconfiguration did not refresh the secret replacer")
+	}
+}
+
+func TestDefaultLogRedactionPreservesURLAndFingerprintChecks(t *testing.T) {
+	redactor := &logRedactor{}
+	urlMessage := "connected to https://user:pass@example.com/path"
+	if got := redactor.redactMessage(urlMessage); strings.Contains(got, "user:pass") {
+		t.Fatalf("URL credentials leaked through the no-secret path: %q", got)
+	}
+	fingerprint := strings.Repeat("ab", 32)
+	if got := redactor.redactMessage("certificate pin=" + fingerprint); strings.Contains(got, fingerprint) {
+		t.Fatalf("certificate fingerprint leaked through the no-secret path: %q", got)
+	}
+}
+
+func TestLogRotationRejectsInFlightOldRedaction(t *testing.T) {
+	buffer := newLogBuffer()
+	before := buffer.redaction.Load()
+	buffer.configure("info", []spec.ParsedNode{{Fields: map[string]any{"password": "new-private-secret"}}})
+	if buffer.commitMessage(before, log.LevelInfo, "new-private-secret") {
+		t.Fatal("committed a log redacted before the credential rotation")
+	}
+	buffer.WriteMessage(log.LevelInfo, "new-private-secret")
+	entries := buffer.snapshot(0, 10)
+	if len(entries) != 1 || strings.Contains(entries[0].Message, "new-private-secret") {
+		t.Fatal("rotation leaked new secret or lost retried entry")
+	}
+}
+
+func TestConcurrentLogWritesStayRedactedDuringCredentialRotation(t *testing.T) {
+	buffer := newLogBuffer()
+	configure := func() {
+		buffer.configure("info", []spec.ParsedNode{{Fields: map[string]any{
+			"password": "rotation-old-secret", "token": "rotation-new-secret",
+		}}})
+	}
+	configure()
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Add(5)
+	go func() {
+		defer workers.Done()
+		<-start
+		for range 40 {
+			configure()
+		}
+	}()
+	for range 4 {
+		go func() {
+			defer workers.Done()
+			<-start
+			for range 40 {
+				buffer.WriteMessage(log.LevelInfo, "auth rotation-old-secret rotation-new-secret")
+			}
+		}()
+	}
+	close(start)
+	workers.Wait()
+	for _, entry := range buffer.snapshot(0, 1000) {
+		if strings.Contains(entry.Message, "rotation-old-secret") || strings.Contains(entry.Message, "rotation-new-secret") {
+			t.Fatalf("credential leaked during rotation: %q", entry.Message)
+		}
 	}
 }

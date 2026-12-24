@@ -54,7 +54,7 @@ jobs:
 
       - name: Run isolated seven-dimension acceptance and release gates
         shell: pwsh
-        run: .\scripts\acceptance.ps1 -Version 1.2.0-ci -BinDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-bin') -OutReportDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-report')
+        run: .\scripts\acceptance.ps1 -Version 1.3.0-ci -BinDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-bin') -OutReportDir (Join-Path $env:RUNNER_TEMP 'ferry-ci-report')
 
       - name: Upload CI packages and acceptance reports
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

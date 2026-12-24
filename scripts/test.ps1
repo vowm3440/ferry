@@ -1,4 +1,4 @@
-param([string]$Version = '1.2.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$SkipSmoke, [switch]$Isolated)
+param([string]$Version = '1.3.0', [string]$BinDir = 'bin', [switch]$SkipFrontend, [switch]$SkipSmoke, [switch]$Isolated)
 $ErrorActionPreference = 'Stop'
 $binDirWasSpecified = $PSBoundParameters.ContainsKey('BinDir')
 $projectRoot = Split-Path -Parent $PSScriptRoot

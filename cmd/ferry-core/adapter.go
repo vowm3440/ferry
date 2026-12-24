@@ -7,9 +7,18 @@ import (
 	"ferry/internal/core/host"
 	"ferry/internal/ipc"
 	"ferry/internal/spec"
+	"ferry/internal/telemetry"
 )
 
 type adapter struct{ core *host.Host }
+
+func (a *adapter) AdFilterSnapshot(ctx context.Context) (telemetry.AdFilterSnapshot, error) {
+	return a.core.AdFilterSnapshot(ctx)
+}
+
+func (a *adapter) PreviewAdList(ctx context.Context, content string) (telemetry.AdListImportPreview, error) {
+	return a.core.PreviewAdList(ctx, []byte(content))
+}
 
 func (a *adapter) Status() ipc.State {
 	s := a.core.Status()

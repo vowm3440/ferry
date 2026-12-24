@@ -14,6 +14,10 @@ import {
   EVENT_RULES_APPLIED,
   messageOfError,
   type AppGroup,
+  type AdFilteringConfig,
+  type AdFilterSnapshot,
+  type AdListImportPreview,
+  type AdListImportCommitResult,
   type ApplyPresetResult,
   type Backend,
   type CustomRuleSet,
@@ -32,7 +36,7 @@ import { caps } from './caps.svelte';
 import { nodes } from './nodes.svelte';
 
 /** 进行中的改动；空串表示空闲。 */
-export type RulesPending = '' | 'save' | 'remove' | 'toggle' | 'move' | 'import' | 'ppx-import' | 'group' | 'sets' | 'preset';
+export type RulesPending = '' | 'save' | 'remove' | 'toggle' | 'move' | 'import' | 'ppx-import' | 'group' | 'sets' | 'preset' | 'adfilter';
 
 /** 带返回值的读取结果。 */
 export type Outcome<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly message: string };
@@ -41,6 +45,11 @@ const notConnected = (): string => tr('未连接到桌面后端', 'Not connected
 const busyMsg = (): string => tr('上一个操作还在进行中，请稍候', 'Previous operation in progress; please wait');
 
 class RulesStore {
+  adConfig = $state.raw<AdFilteringConfig | null>(null);
+  adSnapshot = $state.raw<AdFilterSnapshot | null>(null);
+  adError = $state('');
+  adLoading = $state(false);
+  #adSeq = 0;
   list = $state.raw<readonly Rule[]>([]);
   groups = $state.raw<readonly AppGroup[]>([]);
   sets = $state.raw<readonly RuleSetInfo[]>([]);
@@ -76,6 +85,7 @@ class RulesStore {
       backend.on(EVENT_RULES_APPLIED, () => {
         // 自己发起的改动结束时会重新读取，不必读两遍；未加载过时不抢跑拉取。
         if (this.pending === '' && this.loaded) void this.refresh();
+        if (this.pending === '' && this.adConfig !== null) void this.loadAdFiltering();
       }),
     ];
   }
@@ -97,6 +107,7 @@ class RulesStore {
   }
 
   detach(): void {
+    this.releaseAdFiltering();
     this.#cancelPendingReorder();
     for (const off of this.#offs) off();
     this.#offs = [];
@@ -114,6 +125,53 @@ class RulesStore {
     this.setsError = '';
     this.pending = '';
     this.pendingId = '';
+  }
+
+  releaseAdFiltering(): void {
+    this.#adSeq += 1;
+    this.adConfig = null;
+    this.adSnapshot = null;
+    this.adError = '';
+    this.adLoading = false;
+  }
+
+  async loadAdFiltering(): Promise<void> {
+    const backend = this.#backend;
+    if (backend === null || !caps.has(CAP_RULES)) return;
+    const seq = ++this.#adSeq;
+    this.adLoading = true;
+    const [cfg, snapshot] = await Promise.allSettled([backend.rulesGetAdFiltering(), backend.coreAdFilterSnapshot()]);
+    if (this.#backend !== backend || this.#adSeq !== seq) return;
+    if (cfg.status === 'fulfilled') this.adConfig = cfg.value;
+    if (snapshot.status === 'fulfilled') this.adSnapshot = snapshot.value;
+    const failed = [cfg, snapshot].find((result) => result.status === 'rejected');
+    this.adError = failed?.status === 'rejected' ? messageOfError(failed.reason) : '';
+    this.adLoading = false;
+  }
+
+  saveAdFiltering(config: AdFilteringConfig): Promise<ActionResult> {
+    return this.#mutate('adfilter', '', async (backend) => { await backend.rulesSaveAdFiltering(config); });
+  }
+
+  allowAdDomain(domain: string): Promise<ActionResult> {
+    return this.#mutate('adfilter', domain, async (backend) => { await backend.rulesAllowAdDomain(domain); });
+  }
+
+  removeAllowAdDomain(domain: string): Promise<ActionResult> {
+    return this.#mutate('adfilter', domain, async (backend) => { await backend.rulesRemoveAllowAdDomain(domain); });
+  }
+
+  async previewAdList(text: string): Promise<Outcome<AdListImportPreview>> {
+    const backend = this.#backend;
+    if (backend === null) return { ok: false, message: notConnected() };
+    try { return { ok: true, value: await backend.rulesPreviewAdList(text) }; }
+    catch (error: unknown) { return { ok: false, message: messageOfError(error) }; }
+  }
+
+  async importAdList(text: string, replace: boolean): Promise<Outcome<AdListImportCommitResult>> {
+    let value: AdListImportCommitResult | null = null;
+    const result = await this.#mutate('adfilter', '', async (backend) => { value = await backend.rulesImportAdList(text, replace); });
+    return result.ok && value !== null ? { ok: true, value } : { ok: false, message: result.ok ? notConnected() : result.message };
   }
 
   /** 重新读取规则与应用分组；规则集只在读过之后才跟着刷新。 */
@@ -181,6 +239,7 @@ class RulesStore {
     if (this.#backend !== backend) return result;
     // 失败后也重新读取：列表可能已经被别处改过（例如「规则不存在」）。
     await (kind === 'sets' ? this.loadSets(true) : this.refresh());
+    if (kind === 'adfilter' || (kind === 'preset' && this.adConfig !== null)) await this.loadAdFiltering();
     if (this.#backend === backend) {
       this.pending = '';
       this.pendingId = '';
@@ -380,6 +439,7 @@ class RulesStore {
       if (this.#backend === backend) {
         await this.refresh();
         if (caps.has(CAP_RULE_SETS)) await this.loadSets(true);
+        if (this.adConfig !== null) await this.loadAdFiltering();
       }
       return { ok: true, value };
     } catch (error: unknown) {

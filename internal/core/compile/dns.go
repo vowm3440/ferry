@@ -11,17 +11,15 @@ import (
 
 func compileDNS(s spec.RunSpec, nodes []spec.ParsedNode) map[string]any {
 	servers, rules := initialDNSConfig(s, nodes)
+	if server := adFilterDNSServer(s); server != nil {
+		servers = append(servers, server)
+	}
 	inbounds, qtypes := fakeIPTargets(s)
 	rules = append(rules, map[string]any{"clash_mode": "direct", "action": "route", "server": "__dns_direct"})
-	if s.DNS.Mode == "fakeip" {
-		rules = append(rules,
-			map[string]any{"clash_mode": "global", "inbound": inbounds, "query_type": qtypes, "action": "route", "server": "__dns_fakeip"},
-			map[string]any{"clash_mode": "global", "inbound": inbounds, "query_type": []string{"HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"},
-			map[string]any{"clash_mode": "global", "action": "route", "server": "__dns_remote"},
-		)
-	} else {
-		rules = append(rules, map[string]any{"clash_mode": "global", "action": "route", "server": "__dns_remote"})
+	if rule := adFilterDNSRule(s); rule != nil {
+		rules = append(rules, rule)
 	}
+	rules = appendModeDNSRules(s, rules, inbounds, qtypes)
 	if procs := routing.DirectProcessRegexes(s); len(procs) > 0 {
 		rules = append(rules, map[string]any{"process_path_regex": procs, "action": "route", "server": "__dns_direct"})
 	}
@@ -36,22 +34,26 @@ func compileDNS(s spec.RunSpec, nodes []spec.ParsedNode) map[string]any {
 	if s.DNS.Mode == "fakeip" {
 		if len(s.DNS.FakeIPFilter) > 0 {
 			bypass := routing.BuildDNSDomains(s, s.DNS.FakeIPFilter)
-			bypass["action"] = "route"
-			bypass["server"] = "__dns_direct"
+			bypass["action"], bypass["server"] = "route", "__dns_direct"
 			rules = append(rules, bypass)
 		}
 		servers = append(servers, compileFakeIPServer(s.DNS.Strategy))
-		rules = append(rules, map[string]any{"inbound": inbounds, "query_type": qtypes, "action": "route", "server": "__dns_fakeip"})
-		rules = append(rules, fakeIPServiceBindingRule(inbounds))
+		rules = append(rules, map[string]any{"inbound": inbounds, "query_type": qtypes, "action": "route", "server": "__dns_fakeip"}, fakeIPServiceBindingRule(inbounds))
 	} else if s.Inbound.Tun.Enabled && s.DNS.Strategy == "ipv4_only" {
 		rules = append(rules, fakeIPServiceBindingRule([]string{"__tun"}))
 	}
-	return map[string]any{
-		"servers":    servers,
-		"rules":      rules,
-		"final":      "__dns_remote",
-		"strategy":   s.DNS.Strategy,
-		"optimistic": true,
+	return map[string]any{"servers": servers, "rules": rules, "final": "__dns_remote", "strategy": s.DNS.Strategy, "optimistic": true}
+}
+
+func appendModeDNSRules(s spec.RunSpec, rules []any, inbounds, qtypes []string) []any {
+	if s.DNS.Mode == "fakeip" {
+		return append(rules,
+			map[string]any{"clash_mode": "global", "inbound": inbounds, "query_type": qtypes, "action": "route", "server": "__dns_fakeip"},
+			map[string]any{"clash_mode": "global", "inbound": inbounds, "query_type": []string{"HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"},
+			map[string]any{"clash_mode": "global", "action": "route", "server": "__dns_remote"},
+		)
+	} else {
+		return append(rules, map[string]any{"clash_mode": "global", "action": "route", "server": "__dns_remote"})
 	}
 }
 

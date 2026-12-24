@@ -12,7 +12,6 @@ import (
 	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/experimental/clashmode"
 	"github.com/sagernet/sing-box/option"
-	F "github.com/sagernet/sing/common/format"
 	"github.com/sagernet/sing/service"
 	"os"
 	"path/filepath"
@@ -43,8 +42,9 @@ type instance struct {
 	probeLatency    func(context.Context, string) (uint16, error)
 	groups          map[string]map[string]bool
 	nodes           map[string]bool
-	ruleLookup      map[string]compile.RuleMeta
+	ruleLookup      map[adapter.Rule]compile.RuleMeta
 	proxyTraffic    *proxyTrafficTracker
+	adFilter        *adFilterTelemetry
 	started         time.Time
 }
 
@@ -66,7 +66,9 @@ func startInstanceOnce(config *instanceConfig, s spec.RunSpec, logs *logBuffer, 
 	options.Experimental = &option.ExperimentalOptions{ClashAPI: &option.ClashAPIOptions{DefaultMode: s.Mode},
 		CacheFile: buildCacheFileOptions(cachePath, s.DNS.Mode == "fakeip")}
 	resolvers := include.ProbeResolvers{Remote: s.DNS.Remote, Bootstrap: s.DNS.Direct}
-	ctx, cancel := context.WithCancel(include.WithProbeResolvers(service.ExtendContext(include.Context(context.Background())), resolvers))
+	adFilter := newAdFilterTelemetry(s.EffectiveAdMode(), s.EffectiveAdCategories())
+	ctx := include.WithAdFilterRecorder(context.Background(), adFilter)
+	ctx, cancel := context.WithCancel(include.WithProbeResolvers(service.ExtendContext(include.Context(ctx)), resolvers))
 	core, err := box.New(box.Options{Context: ctx, Options: options})
 	if err != nil {
 		cancel()
@@ -96,7 +98,7 @@ func startInstanceOnce(config *instanceConfig, s spec.RunSpec, logs *logBuffer, 
 		return nil, userError("\u5185\u6838\u542f\u52a8\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u8282\u70b9\u53c2\u6570")
 	}
 	inst := &instance{box: core, cancel: cancel, mixedPort: s.Inbound.MixedPort,
-		defaultProxyTag: compile.DefaultProxy(s), resolvers: resolvers, traffic: traffic,
+		defaultProxyTag: compile.DefaultProxy(s), resolvers: resolvers, traffic: traffic, adFilter: adFilter,
 		mode: mode, history: history, network: network, groups: selectionGroups(s), nodes: nodeSet(s),
 		ruleLookup: buildRuleLookup(core, config.ruleMeta), proxyTraffic: proxyTraffic, started: time.Now(),
 	}
@@ -128,9 +130,9 @@ func buildCacheFileOptions(cachePath string, storeFakeIP bool) *option.CacheFile
 	return &option.CacheFileOptions{Enabled: true, Path: cachePath, StoreFakeIP: true}
 }
 
-func buildRuleLookup(core *box.Box, meta []compile.RuleMeta) map[string]compile.RuleMeta {
-	lookup := map[string]compile.RuleMeta{
-		"final": {RuleID: spec.BuiltinDefaultRuleID, RuleName: "\u9ed8\u8ba4\u89c4\u5219", Kind: "rule"},
+func buildRuleLookup(core *box.Box, meta []compile.RuleMeta) map[adapter.Rule]compile.RuleMeta {
+	lookup := map[adapter.Rule]compile.RuleMeta{
+		nil: {RuleID: spec.BuiltinDefaultRuleID, RuleName: "\u9ed8\u8ba4\u89c4\u5219", Kind: "rule"},
 	}
 	if core == nil || core.Router() == nil {
 		return lookup
@@ -140,9 +142,8 @@ func buildRuleLookup(core *box.Box, meta []compile.RuleMeta) map[string]compile.
 		if meta[i].Kind == "system" || meta[i].Kind == "resolve" {
 			continue
 		}
-		key := F.ToString(compiled[i], " => ", compiled[i].Action())
-		if _, exists := lookup[key]; !exists {
-			lookup[key] = meta[i]
+		if _, exists := lookup[compiled[i]]; !exists {
+			lookup[compiled[i]] = meta[i]
 		}
 	}
 	return lookup

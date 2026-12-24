@@ -22,7 +22,7 @@ func TestServiceShutdownGivesCoreIndependentDeadline(t *testing.T) {
 		called := false
 		shutdown := func(ctx context.Context) error {
 			d, ok := ctx.Deadline()
-			if !ok || time.Until(d) != 3*time.Second {
+			if !ok || time.Until(d) != 5*time.Second {
 				t.Fatalf("invalid shutdown deadline %v", d)
 			}
 			<-ctx.Done()
@@ -31,7 +31,7 @@ func TestServiceShutdownGivesCoreIndependentDeadline(t *testing.T) {
 		stop := func(ctx context.Context) error {
 			called = true
 			d, ok := ctx.Deadline()
-			if !ok || time.Until(d) != 3*time.Second || ctx.Err() != nil {
+			if !ok || time.Until(d) != 5*time.Second || ctx.Err() != nil {
 				t.Fatalf("invalid core deadline %v: %v", d, ctx.Err())
 			}
 			return nil
@@ -65,6 +65,19 @@ func TestServiceExitCodesDistinguishFailures(t *testing.T) {
 		if code != tc.code || specific != (tc.code != 0) {
 			t.Fatalf("want %d, got (%v,%d)", tc.code, specific, code)
 		}
+	}
+}
+
+func TestShutdownPanicDoesNotSkipCoreStop(t *testing.T) {
+	stopCalled := false
+	panicShutdown := func(context.Context) error { panic("private shutdown detail") }
+	stop := func(context.Context) error {
+		stopCalled = true
+		return nil
+	}
+	specific, code := shutdownService(false, nil, panicShutdown, stop)
+	if !stopCalled || !specific || code != shutdownFailed {
+		t.Fatalf("shutdown panic skipped core stop or lost failure: stop=%t result=(%t,%d)", stopCalled, specific, code)
 	}
 }
 

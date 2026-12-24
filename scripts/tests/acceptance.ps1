@@ -44,7 +44,7 @@ function Assert-ProtectedTreeUnchanged($Before) {
 }
 
 function Assert-ReportSchema($Report) {
-    if ($Report.schemaVersion -ne 1 -or -not $Report.generatedAt -or -not $Report.gitCommit -or -not $Report.windowsBuild -or $Report.version -ne '1.2.0') {
+    if ($Report.schemaVersion -ne 1 -or -not $Report.generatedAt -or -not $Report.gitCommit -or -not $Report.windowsBuild -or $Report.version -ne '1.3.0') {
         throw 'Acceptance report metadata schema is incomplete.'
     }
     if ($null -eq $Report.artifacts -or @($Report.gates).Count -ne 3) { throw 'Acceptance report must include artifacts and all three gates.' }

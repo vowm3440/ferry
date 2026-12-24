@@ -198,6 +198,48 @@ func TestTransactionalStartLostReplyCanStopOnlyItsOwnCore(t *testing.T) {
 	}
 }
 
+func TestNormalStartLostReplyCanBeSettledByClose(t *testing.T) {
+	ctx := context.Background()
+	b := newFakeSvcBackend()
+	pid := uint32(214)
+	mux := NewServiceHandler(b)
+	r := ownershipHTTPRouter(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/v1/start-instance" || strings.HasPrefix(req.URL.Path, "/v1/start-if-idle/") {
+			mux.ServeHTTP(httptest.NewRecorder(), req)
+			writeJSON(w, 200, []int{1})
+			return
+		}
+		mux.ServeHTTP(w, req)
+	}), &pid)
+	if err := r.Start(ctx, json.RawMessage(`{}`)); err == nil || b.Status().Status != "running" {
+		t.Fatalf("expected a lost acknowledgement after service start, err=%v state=%+v", err, b.Status())
+	}
+	if err := r.Close(); err != nil || b.Status().Status != "stopped" || b.stops.Load() != 1 {
+		t.Fatalf("Close did not settle the started instance: err=%v state=%+v stops=%d", err, b.Status(), b.stops.Load())
+	}
+}
+
+func TestNewStoppedServicePIDRetiresOldOwner(t *testing.T) {
+	ctx := context.Background()
+	b := newFakeSvcBackend()
+	pid := uint32(214)
+	r := ownershipRouter(t, b, &pid)
+	if err := r.Start(ctx, json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pid = 215
+	state, err := r.Status(ctx)
+	if err != nil || state.Status != "stopped" || r.hasServiceOwner() {
+		t.Fatalf("new stopped service PID did not retire owner: state=%+v err=%v owner=%t", state, err, r.hasServiceOwner())
+	}
+	if !r.Exited() {
+		t.Fatal("retired service owner did not surface one exit event")
+	}
+}
+
 func TestRejectedSecondStartCannotRollBackPreviousSuccessfulClaim(t *testing.T) {
 	ctx := context.Background()
 	b, pid := newFakeSvcBackend(), uint32(49)

@@ -6,6 +6,7 @@ import { consoleReport, createTicker, dispatch, openBridgePage } from './bridge-
 import { appendLogs, connectionsEvent, fakeInspect, makeConnection } from './fake-inspect.mjs';
 import { streamSection } from './stream-inspect.mjs';
 import { legacyDemandConnections } from './legacy-demand-conns.mjs';
+import { fakeAdFiltering } from './fake-adfilter.mjs';
 
 const { check, summary } = createChecks();
 const NODES = [
@@ -287,6 +288,8 @@ async function ruleSection(browser, server) {
   console.log('\n== I7 据此创建规则 ==');
   const draft = () => ({ id: '', name: 'chrome.exe → www.example.invalid', enabled: true, apps: ['chrome.exe'], hosts: ['www.example.invalid'], ports: [], network: 'any', action: 'proxy', targetId: 'proxy', resolveBefore: true });
   const fakeRules = ({ s, Rejected }) => ({
+    ...fakeAdFiltering({ s, Rejected }),
+    'Rules.List': () => [],
     'Rules.CreateFromConnection': (id) => {
       if (!s.conns.some((conn) => conn.id === id)) throw new Rejected('连接已结束或不存在');
       return draft();
@@ -303,6 +306,9 @@ async function ruleSection(browser, server) {
   await page.waitFor(`document.querySelector('main h1') !== null`);
   await goPage(page, 5);
   check('I7 有规则功能时每行都有「据此创建规则」', await page.waitFor(`document.querySelectorAll('button[title="据此创建规则"]').length === 4`));
+  check('I7 域名连接提供放行名单操作，不给 IP 目标显示此按钮', (await page.eval(`document.querySelector('button[aria-label="放行广告域名：ads.example.invalid"]') !== null && document.querySelector('button[aria-label="放行广告域名：192.168.1.20"]') === null`)) === true);
+  await page.click('button[aria-label="放行广告域名：ads.example.invalid"]');
+  check('I7 连接行放行调用规则 API 并提示结果', (await toastHas(page, '已放行 ads.example.invalid')) && JSON.stringify(lastCall('Rules.AllowAdDomain')?.args) === '["ads.example.invalid"]', JSON.stringify(lastCall('Rules.AllowAdDomain')?.args));
   fake.s.conns = fake.s.conns.filter((conn) => conn.id !== 'c2');
   await page.click('button[aria-label^="据此创建规则：Code.exe"]');
   check('I7 连接已结束时提示后端原文并留在连接页', (await toastHas(page, '连接已结束或不存在')) && (await page.eval(H1)) === '连接');

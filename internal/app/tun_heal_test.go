@@ -18,6 +18,74 @@ type failingStartRemote struct {
 	failStart bool
 }
 
+type blockingStopRemote struct {
+	remoteFixture
+	entered chan struct{}
+	release chan struct{}
+}
+
+type wakeProxyFixture struct {
+	enabled  bool
+	port     int
+	enables  int
+	disables int
+}
+
+func (p *wakeProxyFixture) Status() (bool, string, error) { return p.enabled, "127.0.0.1:7890", nil }
+func (p *wakeProxyFixture) Enable(port int) error {
+	p.enabled, p.port = true, port
+	p.enables++
+	return nil
+}
+func (p *wakeProxyFixture) Disable() error {
+	p.enabled = false
+	p.disables++
+	return nil
+}
+
+func (r *blockingStopRemote) Stop(ctx context.Context) error {
+	close(r.entered)
+	select {
+	case <-r.release:
+		return r.remoteFixture.Stop(ctx)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestTunHealingReleasesSessionLockDuringRemoteStop(t *testing.T) {
+	s, fixture := configured(t)
+	remote := &blockingStopRemote{remoteFixture: *fixture, entered: make(chan struct{}), release: make(chan struct{})}
+	remote.state.Status = "running"
+	s.remote = remote
+	s.config.Inbound.Tun.Enabled = true
+	s.recovery.desired = true
+	s.SetServiceController(&fakeServiceController{installed: true, running: true})
+	s.ensureTunHealer().cooldown = 0
+	healDone := make(chan error, 1)
+	go func() { healDone <- s.HealTunOnNetworkEvent(context.Background(), netmon.ReasonPowerResume) }()
+	<-remote.entered
+	statusDone := make(chan error, 1)
+	go func() {
+		_, err := s.Scenes().Status(context.Background())
+		statusDone <- err
+	}()
+	select {
+	case err := <-statusDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(100 * time.Millisecond):
+		close(remote.release)
+		<-healDone
+		t.Fatal("session lock remained held during remote TUN stop")
+	}
+	close(remote.release)
+	if err := <-healDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f *failingStartRemote) Start(ctx context.Context, data json.RawMessage) error {
 	if f.failStart {
 		return errors.New("tun start failed")
@@ -181,4 +249,117 @@ func TestNetworkEventsAvoidStartupSelfKillAndDoubleRestart(t *testing.T) {
 	tunHealthy.Store(false)
 	events <- netmon.Event{Reason: netmon.ReasonRouteChange}
 	waitStarts(startsBefore + 3)
+}
+
+func TestPowerResumeRefreshesOwnedSystemProxy(t *testing.T) {
+	s, _ := configured(t)
+	if err := (&Core{s}).Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	proxy := &wakeProxyFixture{}
+	s.SetProxyController(proxy)
+	s.mu.Lock()
+	s.recovery.proxyWanted = true
+	fp := netmon.NetworkFingerprint{SSID: "home", Hash: "home-hash"}
+	rt := s.ensureSceneRuntimeLocked()
+	rt.lastFingerprint = fp
+	rt.fingerprintFn = func() netmon.NetworkFingerprint { return fp }
+	s.mu.Unlock()
+
+	s.handleNetworkEventBatch(t.Context(), netmon.ReasonPowerResume, fp.Hash)
+	if !proxy.enabled || proxy.enables != 1 || proxy.port != 7890 {
+		t.Fatalf("wake did not refresh owned system proxy: enabled=%t calls=%d port=%d", proxy.enabled, proxy.enables, proxy.port)
+	}
+}
+
+func TestPendingTunWakeWaitsForCooldownAndCompleteFingerprint(t *testing.T) {
+	newSession := func(t *testing.T) (*Session, *failingStartRemote, *tunHealer, *netmon.NetworkFingerprint) {
+		t.Helper()
+		s, fixture := configured(t)
+		remote := &failingStartRemote{remoteFixture: *fixture}
+		s.remote = remote
+		s.mu.Lock()
+		s.config.Inbound.Tun.Enabled = true
+		s.recovery.desired = true
+		s.mu.Unlock()
+		s.SetServiceController(&fakeServiceController{installed: true, running: true})
+		h := s.ensureTunHealer()
+		h.tunHealthy = func() bool { return true }
+		fp := &netmon.NetworkFingerprint{SSID: "home", Hash: "home-hash"}
+		s.mu.Lock()
+		rt := s.ensureSceneRuntimeLocked()
+		rt.lastFingerprint = *fp
+		rt.fingerprintFn = func() netmon.NetworkFingerprint { return *fp }
+		s.mu.Unlock()
+		return s, remote, h, fp
+	}
+
+	t.Run("cooldown", func(t *testing.T) {
+		s, remote, h, _ := newSession(t)
+		h.cooldown = 80 * time.Millisecond
+		if err := s.HealTunOnNetworkEvent(t.Context(), netmon.ReasonRouteChange); err != nil {
+			t.Fatal(err)
+		}
+		starts := remote.starts
+		ctx, cancel := context.WithCancel(t.Context())
+		events := make(chan netmon.Event, 1)
+		done := make(chan struct{})
+		go func() {
+			s.consumeNetworkEvents(ctx, events, 5*time.Millisecond, 5*time.Millisecond)
+			close(done)
+		}()
+		events <- netmon.Event{Reason: netmon.ReasonPowerResume}
+		want := starts + 1
+		deadline := time.Now().Add(time.Second)
+		for remote.starts < want && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+		<-done
+		if remote.starts != want {
+			t.Fatalf("pending wake did not heal when cooldown expired: starts=%d want=%d", remote.starts, want)
+		}
+	})
+
+	t.Run("incomplete-fingerprint", func(t *testing.T) {
+		s, remote, h, fp := newSession(t)
+		h.cooldown = 0
+		starts := remote.starts
+		*fp = netmon.NetworkFingerprint{}
+		s.handleNetworkEventBatch(t.Context(), netmon.ReasonPowerResume, "home-hash")
+		if remote.starts != starts {
+			t.Fatalf("incomplete fingerprint restarted immediately: starts=%d want=%d", remote.starts, starts)
+		}
+		if got := s.sceneRT.lastFingerprint.Hash; got != "home-hash" {
+			t.Fatalf("incomplete fingerprint replaced the last stable value: %q", got)
+		}
+		*fp = netmon.NetworkFingerprint{SSID: "office", Hash: "office-hash"}
+		s.handleNetworkEventBatch(t.Context(), netmon.ReasonInterfaceChange, "home-hash")
+		if remote.starts != starts+1 {
+			t.Fatalf("pending wake did not heal after fingerprint recovered: starts=%d want=%d", remote.starts, starts+1)
+		}
+	})
+}
+
+func TestFailedTunWakeDisablesOwnedSystemProxy(t *testing.T) {
+	s, fixture := configured(t)
+	remote := &failingStartRemote{remoteFixture: *fixture, failStart: true}
+	remote.state.Status = "running"
+	s.remote = remote
+	s.mu.Lock()
+	s.config.Inbound.Tun.Enabled = true
+	s.recovery.desired = true
+	s.recovery.proxyWanted = true
+	s.mu.Unlock()
+	s.SetServiceController(&fakeServiceController{installed: true, running: true})
+	proxy := &wakeProxyFixture{enabled: true, port: 7890}
+	s.SetProxyController(proxy)
+	s.ensureTunHealer().cooldown = 0
+
+	if err := s.HealTunOnNetworkEvent(t.Context(), netmon.ReasonPowerResume); err == nil {
+		t.Fatal("failed TUN restart was hidden")
+	}
+	if proxy.enabled || proxy.disables != 1 || s.recovery.proxyWanted {
+		t.Fatalf("failed TUN restart left owned proxy active: enabled=%t disables=%d wanted=%t", proxy.enabled, proxy.disables, s.recovery.proxyWanted)
+	}
 }

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"slices"
 
 	"ferry/internal/ipc"
 	"ferry/internal/routing"
@@ -55,7 +54,7 @@ func (r *Rules) preparePresetRuleSets(ctx context.Context, config spec.RunSpec) 
 	if !ok {
 		return []string{}, nil
 	}
-	_ = r.session.RuleSets().syncCustomToCore(ctx, config.RuleSets)
+	_ = r.session.RuleSets().syncCustomToCore(ctx, config.RuleSetDefinitions())
 	list, err := manager.RuleSetList(ctx)
 	if err != nil {
 		return []string{}, nil
@@ -102,7 +101,7 @@ func (r *Rules) commitPreset(ctx context.Context, opts routing.LazyPresetOptions
 		err = r.session.reconfigureDeclared(ctx, next)
 	}
 	version := r.session.revision
-	sets := slices.Clone(next.Config.RuleSets)
+	sets := next.Config.RuleSetDefinitions()
 	r.session.mu.Unlock()
 	if err != nil {
 		return spec.RunSpec{}, err

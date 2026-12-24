@@ -203,6 +203,11 @@ func (s *Session) evaluateObservedScene(ctx context.Context, fp netmon.NetworkFi
 		s.mu.Unlock()
 		return status, false, nil
 	}
+	if fp.Hash == "" {
+		status := s.buildSceneStatusLocked()
+		s.mu.Unlock()
+		return status, false, nil
+	}
 	rt.observe(fp)
 	status, reloaded, publish, err := s.evaluateMatchedSceneLocked(ctx, fp, force)
 	s.mu.Unlock()
@@ -419,6 +424,10 @@ func (s *Session) consumeNetworkEvents(ctx context.Context, events <-chan netmon
 			pendingReason = ""
 			if reason != "" {
 				prevHash = s.handleNetworkEventBatch(ctx, reason, prevHash)
+				if retry := s.pendingTunHealRetryDelay(); retry > 0 {
+					pendingReason = netmon.ReasonPowerResume
+					timer, timerC = resetDebounce(timer, retry)
+				}
 			}
 		}
 	}
@@ -430,22 +439,54 @@ func (s *Session) handleNetworkEventBatch(ctx context.Context, reason, prevHash 
 	if prevHash == "" {
 		prevHash = rt.lastFingerprint.Hash
 	}
+	rt.request++
+	request, fingerprint, tunEnabled := rt.request, rt.fingerprintFn, s.config.Inbound.Tun.Enabled
 	s.mu.Unlock()
 	evalCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	status, reconfigured, _ := s.evaluateCurrentScene(evalCtx, false)
-	fp := status.Network
+	fp := fingerprint()
+	_, reconfigured, _ := s.evaluateObservedScene(evalCtx, fp, false, request)
 	cancel()
 	fpChanged := prevHash != "" && fp.Hash != "" && fp.Hash != prevHash
-	needsHeal := reason == netmon.ReasonPowerResume || fpChanged || !s.isTunAdapterHealthy() || !s.isCoreResponsive(ctx)
-	if !reconfigured && needsHeal {
-		healCtx, healCancel := context.WithTimeout(ctx, 15*time.Second)
-		_ = s.HealTunOnNetworkEvent(healCtx, reason)
-		healCancel()
+	if reason == netmon.ReasonPowerResume && !tunEnabled {
+		if err := s.refreshOwnedProxyAfterWake(); err != nil {
+			s.AppendAppLog("warn", fmt.Sprintf("[系统代理恢复] 唤醒后刷新失败：%v", err))
+		}
+	}
+	if tunEnabled {
+		s.healTunAfterNetworkBatch(ctx, reason, fp, fpChanged, reconfigured)
 	}
 	if fp.Hash != "" {
 		return fp.Hash
 	}
 	return prevHash
+}
+
+func (s *Session) healTunAfterNetworkBatch(ctx context.Context, reason string, fp netmon.NetworkFingerprint, fpChanged, reconfigured bool) {
+	h := s.ensureTunHealer()
+	if reason == netmon.ReasonPowerResume && fp.Hash == "" {
+		h.queueHeal(reason)
+		return
+	}
+	if reconfigured {
+		return
+	}
+	needsHeal := reason == netmon.ReasonPowerResume || fpChanged || !s.isTunAdapterHealthy() || !s.isCoreResponsive(ctx) || h.healPending()
+	if !needsHeal {
+		return
+	}
+	if fp.Hash == "" {
+		h.queueHeal(reason)
+		return
+	}
+	healReason := h.pendingHealReason(reason)
+	healCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	_ = s.HealTunOnNetworkEvent(healCtx, healReason)
+}
+
+func (s *Session) pendingTunHealRetryDelay() time.Duration {
+	h := s.ensureTunHealer()
+	return h.pendingRetryDelay(h.now())
 }
 
 func resetDebounce(t *time.Timer, d time.Duration) (*time.Timer, <-chan time.Time) {

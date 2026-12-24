@@ -31,8 +31,18 @@ func TestRuleSetCacheThroughRealProcess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	list, err := s.RuleSets().List(ctx, true)
-	if err != nil || len(list) != 4 || list[0].Status != "ready" {
+	if err != nil {
 		t.Fatalf("catalogue: %+v %v", list, err)
+	}
+	geositeReady := false
+	for _, item := range list {
+		if item.ID == "geosite-cn" {
+			geositeReady = item.Status == "ready"
+			break
+		}
+	}
+	if !geositeReady {
+		t.Fatalf("geosite-cn cache is not ready in catalogue: %+v", list)
 	}
 	if _, err := s.Subs().AddFromText(ctx, "test", "socks5://127.0.0.1:1080"); err != nil {
 		t.Fatal(err)

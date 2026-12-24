@@ -4,6 +4,7 @@
  */
 
 import { asRecord, isRecord, readArray, readBool, readNumber, readString, readStringArray } from '../guard';
+import { parseAdMode } from './parse-adfilter';
 import type {
   AppGroup,
   ApplyPresetResult,
@@ -193,6 +194,7 @@ export function parseLazyPresetOptions(value: unknown): LazyPresetOptions {
   return {
     replaceExisting: readBool(source, 'replaceExisting', true),
     enableAds: readBool(source, 'enableAds', true),
+    ...(typeof source.adMode === 'string' && source.adMode !== '' ? { adMode: parseAdMode(source.adMode) } : {}),
     enableAi: readBool(source, 'enableAi', true),
     createAiGroup: readBool(source, 'createAiGroup', false),
     enableAppleSteam: readBool(source, 'enableAppleSteam', true),

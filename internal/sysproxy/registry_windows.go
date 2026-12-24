@@ -6,9 +6,11 @@ import (
 	"errors"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+	"time"
 )
 
 const settingsKey = `Software\Microsoft\Windows\CurrentVersion\Internet Settings`
+const notifyAttempts = 3
 
 type windowsRegistry struct {
 	root    registry.Key
@@ -88,9 +90,22 @@ func (r windowsRegistry) Write(value Config) error {
 		}
 	}
 	if r.notify != nil {
-		return r.notify()
+		return notifyWithRetry(r.notify)
 	}
 	return nil
+}
+
+func notifyWithRetry(notify func() error) error {
+	var err error
+	for attempt := range notifyAttempts {
+		if err = notify(); err == nil {
+			return nil
+		}
+		if attempt+1 < notifyAttempts {
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	return err
 }
 
 func deleteValue(key registry.Key, name string) error {

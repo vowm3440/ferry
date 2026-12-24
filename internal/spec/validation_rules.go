@@ -156,7 +156,7 @@ func newRuleValidationIndexes(s RunSpec) ruleValidationIndexes {
 	for _, group := range s.Groups {
 		i.groups[group.ID] = true
 	}
-	for _, set := range s.RuleSets {
+	for _, set := range s.RuleSetDefinitions() {
 		i.ruleSets[set.ID] = true
 	}
 	for _, group := range s.AppGroups {
@@ -170,7 +170,7 @@ func ruleSetID(reference string, custom map[string]bool) (string, bool) {
 		return id, true
 	}
 	id, ok := strings.CutPrefix(reference, CustomRuleSetPrefix)
-	return id, ok && validID(id) && custom[id]
+	return id, ok && validID(id) && (custom[id] || ValidRuleSetID(id))
 }
 
 func validRuleText(value string, limit int) bool {
